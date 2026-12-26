@@ -107,9 +107,13 @@ export class TodoStore {
   }
 
   /** `reminderUsed`: the Todo's reminder already went off elsewhere (decision 0083: a device that joined this computer alerted it before handing it over). */
-  async create(value: unknown, key: string, origin?: { conversationId: number }, options: { reminderUsed?: boolean } = {}) {
+  async create(value: unknown, key: string, origin?: { conversationId: number }, options: { reminderUsed?: boolean; verify?: () => void } = {}) {
     const prepared = this.prepare(value, key, origin);
-    return this.harness.commit(async tx => this.insert(validate(await tx.doc(Todos)), prepared, options, await this.editsIn(tx)), context);
+    return this.harness.commit(async tx => {
+      const state = validate(await tx.doc(Todos)), edits = await this.editsIn(tx);
+      options.verify?.();
+      return this.insert(state, prepared, options, edits);
+    }, context);
   }
 
   private prepare(value: unknown, key: string, origin?: { conversationId: number }) {

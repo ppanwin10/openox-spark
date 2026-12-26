@@ -8882,6 +8882,156 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许分享这个窗口吗？" } }
       }
     },
+    "Allow this background task?": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "授权这项后台任务吗？" } }
+      }
+    },
+    "Allow for this task": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "授权此任务" } }
+      }
+    },
+    "Task permissions": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "任务权限" } }
+      }
+    },
+    "Revoke access and stop": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "撤销授权并停止" } }
+      }
+    },
+    "Access revoked": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "授权已撤销" } }
+      }
+    },
+    "Couldn’t confirm revocation. Reopen the task to check.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法确认是否已撤销，请重新打开任务查看。" } }
+      }
+    },
+    "Each new match:": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每次满足以下条件时执行：" } }
+      }
+    },
+    "At every scheduled run:": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每次按时执行：" } }
+      }
+    },
+    "Until you revoke access.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有效期至你撤销授权。" } }
+      }
+    },
+    "Access ends (UTC):": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "授权截止时间（UTC）：" } }
+      }
+    },
+    "Run the selected model and save results in this task:": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "调用所选模型，并在任务中记录结果：" } }
+      }
+    },
+    "App and window:": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "应用和窗口：" } }
+      }
+    },
+    "No app or window access.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "不访问其他应用或窗口。" } }
+      }
+    },
+    "Read visible text in this window": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "读取该窗口中的可见文字" } }
+      }
+    },
+    "Scroll this window": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "滚动该窗口" } }
+      }
+    },
+    "Read local to-dos": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "读取本地待办" } }
+      }
+    },
+    "Read local goals": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "读取本地目标" } }
+      }
+    },
+    "Add local to-dos without reminders": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加不带提醒的本地待办" } }
+      }
+    },
+    "Notify me of results": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有结果时通知我" } }
+      }
+    },
+    "These permissions apply only to this task. You can revoke them at any time.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "权限仅限此任务，可随时撤销。" } }
+      }
+    },
+    "Other actions are skipped and recorded. No passwords, payments, sending or deletion.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "超出范围的操作会跳过并记录原因。不会输入密码、付款、发送或删除。" } }
+      }
+    },
+    "Skipped: this action is outside the task authorization.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已跳过：操作超出任务授权范围。" } }
+      }
+    },
+    "Skipped: high-risk actions cannot run in the background.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已跳过：高风险操作不能在后台执行。" } }
+      }
+    },
+    "Skipped: the authorized window could not be verified.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已跳过：无法确认是已授权的窗口。" } }
+      }
+    },
+    "Skipped: a required permission is no longer available.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已跳过：所需权限已不可用。" } }
+      }
+    },
+    "Skipped: the event was not verified.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已跳过：未确认新事件。" } }
+      }
+    },
+    "Skipped: the Mac was locked or unavailable.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已跳过：Mac 已锁定或不可用。" } }
+      }
+    },
+    "Skipped: this task reached its time limit.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已跳过：本次运行超时。" } }
+      }
+    },
+    "Waiting for a new event.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待下一次触发。" } }
+      }
+    },
+    "Access revoked.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "授权已撤销。" } }
+      }
+    },
     "Allow one Terminal step?": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许在终端里执行一次操作吗？" } }

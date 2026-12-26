@@ -200,8 +200,9 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
     icon("info", 18)) : null;
   const keeps = (option: string) => context.keeps?.(kind, { answer: option }) === true;
   const terminal = kind.title === "Allow one Terminal step?";
-  const scopedRead = terminal || kind.title === "Read a folder for this request" || kind.title === "Check Spaces and updates" || kind.title === "Share one window?";
-  const card = h("div", { className: `request-card${watch ? " watch-approval" : scopedRead ? " roomy scoped-read" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null,
+  const recurring = kind.title === "Allow this background task?";
+  const scopedRead = recurring || terminal || kind.title === "Read a folder for this request" || kind.title === "Check Spaces and updates" || kind.title === "Share one window?";
+  const card = h("div", { className: `request-card${watch ? " watch-approval" : scopedRead ? " roomy scoped-read" : ""}${recurring ? " task-review" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null,
     "data-chat": kind.options.includes("Approve for this chat") ? "" : null },
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" },
       sourceLine(hostText(kind.title) || t("approve")), spaces ? h("span", { className: "space-read-filter", "data-testid": "space-read-filter" },
@@ -211,7 +212,7 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
   card.append(h("div", { className: "request-options" }, ...kind.options.filter(option => option in approvalLabels).map(option => h("button", { type: "button",
     className: `button ${option === "Approve" || option === "Approve once" || option === "Let OpenOx try" ? "primary" : "secondary"}`, "data-testid": `approval-${option.toLowerCase().replaceAll("'", "").replaceAll(" ", "-")}`,
     "data-keeps": keeps(option) ? "" : null, onclick: () => void respond(context, card, { promptId: kind.promptId, answer: option }) },
-    kind.persistentScope === "site" && option === "Always approve" ? t("ppAllowSite")
+    recurring && option === "Approve" ? t("taskGrantAllow") : kind.persistentScope === "site" && option === "Always approve" ? t("ppAllowSite")
       : spaces && option === "Always approve" ? t("spaceReadAlways") : (spaces || terminal) && option === "Approve" ? t("approveOnce") : approvalLabels[option]!()))));
   return card;
 }

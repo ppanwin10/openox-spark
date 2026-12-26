@@ -1,5 +1,6 @@
 import { contentRevision, type DesktopCheck, type TerminalCheck } from "@openox/agent/linux";
 import { terminalProgressEnabled } from "../config";
+import type { TaskRun, TaskView } from "./task-authorization";
 
 /** Decision 0057, follow-through: what a quiet check or the final step of a follow-through found, shared by the schedules and computer-use modules. */
 export type Blocker = "locked" | "bridge" | "screen" | "accessibility" | "off";
@@ -66,7 +67,7 @@ export function desktopStatus(watch: DesktopWatch, reply: string): DesktopCheck[
  * `askedDone`: the asked-for step
  * was used, or something else was done in that app, which may have changed what's on its line, so the rest of this step asks as usual. */
 type Run = { schedule: string; chat: number; phase: "check" | "final"; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
-  token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean; terminal?: TerminalWatch; desktop?: DesktopWatch };
+  token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean; terminal?: TerminalWatch; desktop?: DesktopWatch; task?: TaskRun };
 type Named = { name: string; bundleID?: string | null };
 // Spaces at either end of a terminal line don't change the command.
 const spaces = (text: string) => text.replace(/^ +| +$/g, "");
@@ -88,9 +89,11 @@ export class FollowThroughRuns {
   private readonly runs = new Map<number, Run>();
   candidate?: { conversation: number; request: string; id: string; view: DesktopView };
   terminalCandidate?: { conversation: number; request: string; view: TerminalView };
+  taskCandidate?: { conversation: number; request: string; id: string; view: TaskView };
   clearCandidate(conversation: number) {
     if (this.candidate?.conversation === conversation) this.candidate = undefined;
     if (this.terminalCandidate?.conversation === conversation) this.terminalCandidate = undefined;
+    if (this.taskCandidate?.conversation === conversation) this.taskCandidate = undefined;
   }
   begin(conversation: number, run: Run) { this.runs.set(conversation, run); return run; }
   end(conversation: number, run: Run) { if (this.runs.get(conversation) === run) this.runs.delete(conversation); }

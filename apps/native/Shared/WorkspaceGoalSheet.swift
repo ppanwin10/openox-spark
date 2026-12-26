@@ -209,7 +209,7 @@ private struct GoalDetail: View {
             }
         }
         .sheet(item: $task) { item in
-            WorkspaceTaskDetail(item: item)
+            WorkspaceTaskDetail(item: item, session: session, client: client)
         }
     }
 }
@@ -227,7 +227,8 @@ extension WorkspaceClient.ScheduledTask.Run {
 
 extension WorkspaceClient.ScheduledTask {
     func stateTitle(_ ui: WorkspaceStrings) -> String {
-        switch state {
+        if authorization?.revokedAt != nil { return ui("Access revoked") }
+        return switch state {
         case "paused": ui("Paused")
         case "running": ui("Running")
         case "completed": ui("Completed")

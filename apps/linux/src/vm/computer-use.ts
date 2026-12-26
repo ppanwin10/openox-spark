@@ -1,8 +1,8 @@
-import { OxError, windowImageAction, type FunctionCall, type PromptAnswer, type PromptRequest, type TransientImage } from "@openox/agent/linux";
+import { contentRevision, OxError, windowImageAction, type FunctionCall, type PromptAnswer, type PromptRequest, type TransientImage } from "@openox/agent/linux";
 import { localDeviceID } from "../auth";
 import { clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
-import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled, terminalProgressEnabled, visibleTerminalEnabled, watchPreflightEnabled, windowViewEnabled, windowViewRequested } from "../config";
+import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled, taskGrantsEnabled, terminalProgressEnabled, visibleTerminalEnabled, watchPreflightEnabled, windowViewEnabled, windowViewRequested } from "../config";
 import { unlink } from "node:fs/promises";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -378,6 +378,12 @@ export const computerUseModule: VMFactory = context => {
     const follow = follows.get(call.conversationId);
     if (follow) follows.usedComputer(call.conversationId);
     follows.clearCandidate(call.conversationId);
+    if (follow?.task) {
+      follow.task.check();
+      if (op === "observe") follow.task.view = undefined;
+      if (op === "open_app" || op === "act" && call.args.action !== "scroll") follow.task.skip("outside");
+      return;
+    }
     if (follow?.terminal?.scope && (!follow.terminal.scope.active() || context.relayOrigin?.(call.conversationId) ||
         op === "open_app" && !["Terminal", "com.apple.Terminal"].includes(String(call.args.app)) ||
         op === "observe" && (call.name !== "ox.computer.observe" || call.args.screenshot !== false) ||
@@ -510,7 +516,7 @@ export const computerUseModule: VMFactory = context => {
   const unlockFor = async (call: FunctionCall, computer: Computer, asked = false) => {
     const follow = follows.get(call.conversationId), chat = follow?.chat ?? call.conversationId, quiet = follow?.phase === "check" || !!follow?.terminal?.scope;
     let note = "", missed = false;
-    if (follow?.terminal?.scope?.unlock === false) return;
+    if (follow?.task || follow?.terminal?.scope?.unlock === false) return;
     if (computer.desktop.unlockSaved) {
       const outcome = await computer.unlock();
       log(call, "unlock", null, ` result=${outcome}`);
@@ -637,6 +643,8 @@ export const computerUseModule: VMFactory = context => {
   const send = (call: FunctionCall, computer: Computer, task: AgentTask, op: string, args: Record<string, unknown>) =>
     call.untimed(() => new Promise<CommandResult | "stopped">((resolve, reject) => {
       const cancel = new AbortController();
+      const job = follows.get(call.conversationId)?.task;
+      job?.check();
       const abort = () => {
         reject(new OxError("cancelled", "The run stopped before the computer answered.", "Observe the screen before doing anything else; the step may have happened."));
         cancel.abort();
@@ -645,9 +653,14 @@ export const computerUseModule: VMFactory = context => {
       if (call.signal.aborted) return abort();
       if (task.stopped.aborted) return stop();
       call.signal.addEventListener("abort", abort, { once: true });
+      job?.controller.signal.addEventListener("abort", abort, { once: true });
       task.stopped.addEventListener("abort", stop, { once: true });
       void computer.command(op, args, undefined, cancel.signal).then(resolve)
-        .finally(() => { call.signal.removeEventListener("abort", abort); task.stopped.removeEventListener("abort", stop); });
+        .finally(() => {
+          call.signal.removeEventListener("abort", abort);
+          job?.controller.signal.removeEventListener("abort", abort);
+          task.stopped.removeEventListener("abort", stop);
+        });
     }));
   const queues = new Map<number, Promise<void>>(), holders = new Map<number, FunctionCall>();
   const oneAtATime = (handler: (call: FunctionCall) => Promise<unknown>) => async (call: FunctionCall) => {
@@ -837,15 +850,21 @@ export const computerUseModule: VMFactory = context => {
     const terminal = progress ? follow?.terminal : undefined;
     const watchTerminal = progress && watchPreflightEnabled() && !wanted && !call.page &&
       (!!terminal?.scope || !follow && approvals.byPerson(call) && !approvals.liveSpeech(call) && !context.relayOrigin?.(call.conversationId));
+    const job = follow?.task;
+    const watchWindow = taskGrantsEnabled() && computerTrustEnabled() && computerOutlineOnly() && !wanted && !after && !call.page &&
+      call.name === "ox.computer.observe" && (!!job || !follow && approvals.byPerson(call) && !approvals.liveSpeech(call) && !context.relayOrigin?.(call.conversationId));
     const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements,
       ...visibleTerminalEnabled() ? { visibleTerminal: true } : {},
       ...progress ? { terminalProgress: true } : {},
+      ...watchWindow ? { watchWindow: true } : {},
+      ...job?.grant.window ? { watchIdentity: job.grant.window.identity, pid: job.grant.window.pid } : {},
       ...watchTerminal ? { watchTerminal: true } : {},
       ...review ? { checkedPlan: 1, reviewWindow: true } : {},
       ...run && outlineOnly ? { checkedPlan: 1, ...frame || named ? { checkVisibility: true } : {} } : {} });
     if (result === "stopped") return "stopped" as const;
     if (!result.ok) {
       log(call, "observe", front.app, ` error=${result.error}`);
+      if (job) return job.skip("window");
       throw after ? problem(result.error, "observe", result.message) : failure(call, result.error, "observe", result.message);
     }
     const data = isObject(result.data) ? result.data : {};
@@ -865,6 +884,43 @@ export const computerUseModule: VMFactory = context => {
       observation.elements.set(element.id, element);
     }
     const screenshot = images && jpeg(data.screenshot) ? data.screenshot : undefined;
+    if (watchWindow || job) {
+      const { app, window, id } = observation, at = Date.now(), binding = data.taskWindow;
+      const elements = [...observation.elements.values()];
+      const current = () => taskGrantsEnabled() && latest?.id === id && computer.agentTask === task && !task.stopped.aborted &&
+        task.state.kind !== "paused" && computer.personEpoch === person && computer.planEpoch === bridge && !computer.controllers.length &&
+        computer.agentEnabled && computer.desktop.bridge && !computer.desktop.locked && computer.desktop.screen && computer.desktop.accessibility &&
+        verdict(computer, app) === "allow" && Date.now() - at < 60_000;
+      let view;
+      if (watchWindow && app?.name && app.pid > 0 && /^[A-Za-z0-9.-]{1,200}$/.test(app.bundleID) && app.bundleID !== "com.openox.agent" &&
+          !isInstaller(app) && !isSettings(app) && window?.title.trim() && window.title.length < 300 && !secretField.test(window.title) &&
+          !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(app.name + window.title) && verdict(computer, app) === "allow" &&
+          !truncated && data.truncated === false && Array.isArray(data.elements) && data.elements.length === elements.length && !elements.some(secret) &&
+          typeof binding === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(binding)) {
+        const visible = elements.filter(item => item.width > 0 && item.height > 0 && item.x < 1 && item.y < 1);
+        const areas = visible.filter(item => item.terminalText === "visible" || item.terminalText === "visible-tail");
+        const evidence = desktopView(app, window.title, visible, current);
+        if (evidence && (!isTerminal(app) || app.bundleID === "com.apple.Terminal" && areas.length === 1 && areas[0]?.value?.trim())) {
+          const identity = contentRevision(binding);
+          view = { window: { app: app.name, bundleID: app.bundleID, title: window.title, pid: app.pid, identity, canScroll: data.canScroll === true },
+            binding, sample: evidence.sample, decision: evidence.decision || visible.some(e => secretField.test(e.value ?? "") || /密码|验证码|口令|银行卡号/u.test(e.value ?? "")), current };
+        }
+      }
+      if (job) {
+        job.check();
+        const approved = job.grant.window;
+        if (!view || !approved || view.window.identity !== approved.identity || view.window.bundleID !== approved.bundleID ||
+            view.window.pid !== approved.pid || view.window.title !== approved.title || computer.personEpoch !== person || computer.planEpoch !== bridge) {
+          forget(call.conversationId);
+          return job.skip("window");
+        }
+        if (view.decision) { forget(call.conversationId); job.skip("risk"); }
+        job.view = view;
+      } else {
+        const request = approvals.requestOf(call);
+        if (view && request) follows.taskCandidate = { conversation: call.conversationId, request, id, view };
+      }
+    }
     const desktop = follow?.desktop;
     if (desktop || desktopProgressEnabled() && !follow && !after && !call.page && call.name === "ox.computer.observe" &&
       call.args.screenshot === false && approvals.byPerson(call) && !context.relayOrigin?.(call.conversationId)) {
@@ -1033,6 +1089,19 @@ export const computerUseModule: VMFactory = context => {
       const { computer, task } = begun;
       const action = String(call.args.action), target = isObject(call.args.target) ? call.args.target : undefined;
       const follow = follows.get(call.conversationId), terminal = follow?.terminal;
+      if (follow?.task) {
+        const job = follow.task;
+        await job.verify();
+        const view = job.view;
+        if (!job.ready || !job.grant.operations.includes("scrollWindow") || action !== "scroll" || target || call.args.commits) job.skip("outside");
+        if (!view?.current() || view.decision || !view.window.canScroll || view.window.identity !== job.grant.window?.identity) return job.skip("window");
+        const result = await send(call, computer, task, "task_scroll", { taskWindow: view.binding, pid: view.window.pid, deltaY: call.args.deltaY });
+        job.check();
+        if (result === "stopped" || !result.ok || !isObject(result.data) || result.data.taskWindow !== view.binding || result.data.scrolled !== true)
+          job.skip("window");
+        computer.recordAgent(call.conversationId, front.app, "scroll");
+        return front;
+      }
       const desktop = follow?.desktop;
       const previousInput = desktop?.input;
       const checkDesktop = () => {

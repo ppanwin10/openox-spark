@@ -158,6 +158,12 @@ extension WorkspaceClient {
         let timeZone: String?
         let summary: Recurrence?
         let history: [Run]
+        var authorization: Authorization?
+
+        struct Authorization: Decodable, Equatable, Sendable {
+            let description: String
+            let revokedAt: Double?
+        }
 
         static func zoneName(_ zone: TimeZone) -> String {
             zone.localizedName(for: .shortGeneric, locale: .current) ?? zone.identifier
@@ -167,7 +173,15 @@ extension WorkspaceClient {
             let at: Double
             let outcome: String
             let asleepAt: Double?
+            var note: String?
         }
+    }
+
+    nonisolated func revokeTask(_ task: ScheduledTask) async throws {
+        guard !task.reminder, UUID(uuidString: task.id) != nil, let grant = task.authorization, grant.revokedAt == nil else { throw Issue.replaced }
+        struct Receipt: Decodable { let id: String; let revoked: Bool }
+        let receipt: Receipt = try await write("DELETE", "schedules/\(task.id)/authorization", [String: String]())
+        guard receipt.id == task.id, receipt.revoked else { throw Issue.unconfirmed }
     }
 
     nonisolated func goalTasks(_ original: TrackedGoal) async throws -> [ScheduledTask] {
@@ -217,6 +231,7 @@ extension WorkspaceClient {
             let runs: [ScheduledTask.Run]?
             let lastRunAt: Double?
             let lastOutcome: String?
+            let authorization: ScheduledTask.Authorization?
 
             var group: ScheduledTask.Group {
                 if recurrence.type == "once" { return .reminders }
@@ -257,7 +272,7 @@ extension WorkspaceClient {
             }
             let next = (row.nextFireAt ?? row.recurrence.fireAt).map { Date(timeIntervalSince1970: $0 / 1000) }
             tasks.append(try ScheduledTask(id: row.id, name: row.name, state: row.state, reminder: false, group: row.group, when: next,
-                                           timeZone: row.recurrence.timeZone, summary: row.recurrence.checked(), history: runs))
+                                           timeZone: row.recurrence.timeZone, summary: row.recurrence.checked(), history: runs, authorization: row.authorization))
         }
         guard Set(tasks.map(\.id)).count == tasks.count, tasks.allSatisfy({ UUID(uuidString: $0.id) != nil }) else { throw Issue.incompatible }
         return tasks

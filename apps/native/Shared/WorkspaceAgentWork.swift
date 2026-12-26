@@ -70,7 +70,7 @@ struct WorkspaceAgentWork: View {
                             Text(ui("No scheduled tasks")).font(.callout).foregroundStyle(Theme.secondaryText)
                         }
                     } else {
-                        AgentTaskRows(tasks: index.richPages ? Array(tasks.prefix(3)) : tasks, grouped: false, permissions: permissions)
+                        AgentTaskRows(tasks: index.richPages ? Array(tasks.prefix(3)) : tasks, grouped: false, session: session, client: client, permissions: permissions)
                         if index.richPages && tasks.count > 3 {
                             Button { showingAll = true } label: {
                                 Text(ui("See all scheduled tasks")).font(.callout.weight(.medium))
@@ -145,7 +145,7 @@ struct WorkspaceAgentWork: View {
                 }
                 ScrollView {
                     if let tasks {
-                        AgentTaskRows(tasks: tasks, grouped: true) { item in
+                        AgentTaskRows(tasks: tasks, grouped: true, session: session, client: client) { item in
                             pending = item
                             showingAll = false
                         }
@@ -185,6 +185,8 @@ private struct AgentTaskRows: View {
     @Environment(\.workspaceStrings) private var ui
     let tasks: [WorkspaceClient.ScheduledTask]
     let grouped: Bool
+    let session: WorkspaceSession
+    let client: WorkspaceClient
     let permissions: (WorkspaceClient.ScheduledTask) -> Void
     @State private var selected: WorkspaceClient.ScheduledTask?
     @State private var pending: WorkspaceClient.ScheduledTask?
@@ -202,12 +204,14 @@ private struct AgentTaskRows: View {
             } else { ForEach(tasks) { row($0) } }
         }
         .onChange(of: tasks) { _, current in
-            if let selected, !current.contains(selected) { self.selected = nil }
+            if let selected, !current.contains(selected) {
+                self.selected = selected.authorization == nil ? nil : current.first { $0.id == selected.id }
+            }
         }
         .sheet(item: $selected, onDismiss: {
             if let pending { self.pending = nil; permissions(pending) }
         }) { item in
-            WorkspaceTaskDetail(item: item) { pending = item }
+            WorkspaceTaskDetail(item: item, session: session, client: client) { pending = item }
         }
     }
 
@@ -253,16 +257,21 @@ private extension WorkspaceClient.ScheduledTask.Group {
 struct WorkspaceTaskDetail: View {
     @Environment(\.workspaceStrings) private var ui
     let item: WorkspaceClient.ScheduledTask
+    let session: WorkspaceSession
+    let client: WorkspaceClient
     var permissions: (() -> Void)?
     @State private var expanded = false
     @State private var visible = 5
+    @State private var revoking = false
+    @State private var revoked = false
+    @State private var revokeError = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(verbatim: item.stateTitle(ui)).font(.callout.weight(.semibold))
+                Text(verbatim: revoked ? ui("Access revoked") : item.stateTitle(ui)).font(.callout.weight(.semibold))
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .foregroundStyle(Color.workspaceBackground)
                     .background(Theme.text, in: RoundedRectangle(cornerRadius: 6))
@@ -286,6 +295,25 @@ struct WorkspaceTaskDetail: View {
                                 .accessibilityIdentifier("workspace.task-rule")
                         }
                     }
+                    if let grant = item.authorization {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(ui("Task permissions")).font(.headline).accessibilityAddTraits(.isHeader)
+                            Text(verbatim: ui.taskPermissionText(grant.description)).font(.callout)
+                                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.task-authorization")
+                            if revoked || grant.revokedAt != nil {
+                                Text(ui("Access revoked")).accessibilityIdentifier("workspace.task-revoked")
+                            } else if item.state != "expired" && item.state != "completed" {
+                                Button(role: .destructive) { Task { await revoke() } } label: {
+                                    Text(ui("Revoke access and stop")).font(.body.weight(.medium))
+                                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, minHeight: 44).background(Theme.surface, in: Capsule())
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(WorkspacePress()).disabled(revoking).accessibilityIdentifier("workspace.task-revoke")
+                                if revokeError { Text(ui("Couldn’t confirm revocation. Reopen the task to check.")).font(.callout) }
+                            }
+                        }
+                    }
                     if let permissions {
                         TaskDisclosure(title: ui("Run history"), id: "task-history", expanded: $expanded)
                         if expanded { runs }
@@ -300,18 +328,35 @@ struct WorkspaceTaskDetail: View {
                         Text(ui("Run history")).font(.headline).padding(.top, 12)
                         runs
                     }
-                    Text(ui("Manage this task in the full workspace.")).font(.callout).foregroundStyle(Theme.secondaryText)
-                        .accessibilityIdentifier("workspace.task-guidance")
+                    if item.authorization == nil {
+                        Text(ui("Manage this task in the full workspace.")).font(.callout).foregroundStyle(Theme.secondaryText)
+                            .accessibilityIdentifier("workspace.task-guidance")
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(20).background(Color.workspaceBackground)
         #if os(macOS)
-        .frame(width: 420, height: 320)
+        .frame(width: 420, height: item.authorization == nil ? 320 : 560)
         #else
-        .presentationDetents(typeSize >= .xxLarge ? [.large] : [.height(360), .large])
+        .presentationDetents(typeSize >= .xxLarge || item.authorization != nil ? [.large] : [.height(360), .large])
         .presentationDragIndicator(.visible)
         #endif
+    }
+
+    private func revoke() async {
+        guard !revoking, !revoked else { return }
+        guard session.uses(client) else { revokeError = true; return }
+        revoking = true
+        revokeError = false
+        defer { revoking = false }
+        do {
+            try await client.revokeTask(item)
+            if session.uses(client) { revoked = true }
+        } catch {
+            session.accessFailed(error, from: client)
+            revokeError = true
+        }
     }
 
     @ViewBuilder private var runs: some View {
@@ -322,6 +367,10 @@ struct WorkspaceTaskDetail: View {
         let count = permissions == nil ? item.history.count : visible
         ForEach(Array(item.history.prefix(count).enumerated()), id: \.offset) { _, run in
             Text(verbatim: "\(Date(timeIntervalSince1970: run.at / 1000).formatted()) · \(run.label(ui))")
+            if let note = run.note {
+                Text(verbatim: ui.catalog(note)).font(.callout).foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let due = run.asleepAt {
                 Text(ui("The Mac was asleep at \(Date(timeIntervalSince1970: due / 1000).formatted())."))
                     .font(.footnote).foregroundStyle(Theme.secondaryText)

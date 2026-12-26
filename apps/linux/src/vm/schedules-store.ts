@@ -5,12 +5,13 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { nextOccurrence, validRecurrence, validTimeZone, type Recurrence } from "./schedules-recurrence";
 import { contentState, resetSource, syncContentState } from "./content-state";
-import { desktopProgressEnabled, watchPreflightEnabled } from "../config";
+import { desktopProgressEnabled, taskGrantsEnabled, watchPreflightEnabled } from "../config";
 import { askedInTerminal, sameAskedStep, terminalCondition, terminalLine, type AskedStep, type Blocker, type DesktopTarget } from "./follow-through";
+import { taskBinding, validTaskGrant, type TaskGrant, type TaskScope } from "./task-authorization";
 
 export type ScheduleState = "active" | "running" | "paused" | "completed" | "expired";
 export type SpaceCommit = { fileId: string; requestId: string; revision: number; fingerprint: string; at: string; submissionId: string };
-export type ScheduleOutcome = { kind: "succeeded"; commit?: SpaceCommit; report?: GoalRunReport } | { kind: "cancelled" } | { kind: "failed"; message: string; retryCheck?: true };
+export type ScheduleOutcome = { kind: "succeeded"; commit?: SpaceCommit; report?: GoalRunReport; note?: string } | { kind: "cancelled" } | { kind: "failed"; message: string; retryCheck?: true };
 /** Decision 0057: a condition check the user asked for in a chat; checks run quietly and the step runs in that chat. */
 /** `asked`: decision 0073, the final step the person asked for, which runs without the "Run a command" card. */
 export type FollowThrough = { computer: boolean; blocked: Blocker | null; finishing: boolean; asked?: AskedStep; terminalCheck?: TerminalCheck;
@@ -27,10 +28,11 @@ export interface Schedule {
   /** Newest first; the last `scheduleLimits.runs` runs, for the scheduled-task dialog's run history. */
   runs?: ScheduleRun[];
   followThrough?: FollowThrough;
+  authorization?: TaskGrant;
 }
 /** `asleepAt`: decision 0080, the time the run fell due while the Mac slept (it ran when the Mac woke). */
-export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number };
-export interface ScheduleDraft { name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null; recurrence: Recurrence; space?: SpaceScheduleBinding; goal?: GoalTaskBinding; followThrough?: FollowThrough }
+export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number; note?: string };
+export interface ScheduleDraft { name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null; recurrence: Recurrence; space?: SpaceScheduleBinding; goal?: GoalTaskBinding; followThrough?: FollowThrough; authorization?: TaskScope }
 export interface ScheduleEdit { name: string; prompt: string; condition: string | null; deadline: number | null; recurrence: Recurrence }
 type Verify = () => Promise<void>;
 
@@ -46,12 +48,16 @@ export const scheduleErrors = {
 };
 const interrupted = "The previous check was interrupted. Review its conversation before resuming.";
 const enabled = (schedule: Schedule) => schedule.state === "active" || schedule.state === "running";
-const formatOf = (schedules: readonly Schedule[]) => schedules.some(schedule => schedule.followThrough?.terminalApproval) ? 4
+const formatOf = (schedules: readonly Schedule[]) => schedules.some(schedule => schedule.authorization) ? 5
+  : schedules.some(schedule => schedule.followThrough?.terminalApproval) ? 4
   : schedules.some(schedule => schedule.followThrough?.desktop) ? 3
   : schedules.some(schedule => schedule.goal !== undefined || schedule.lastReport !== undefined
   || schedule.lastOutcome?.kind === "succeeded" && schedule.lastOutcome.report !== undefined) ? 2 : 1;
-function validFormat(version: unknown, schedules: readonly Schedule[]) {
+const scopedIDs = (schedules: readonly Schedule[]) => schedules.filter(s => s.authorization).map(s => s.id).sort();
+function validFormat(version: unknown, schedules: readonly Schedule[], scoped?: unknown) {
   const required = formatOf(schedules);
+  if (version === 5) return required === 5 && JSON.stringify(scoped) === JSON.stringify(scopedIDs(schedules));
+  if (scoped !== undefined) return false;
   return version === 4 ? required === 4 : (version === 1 || version === 2 || version === 3) && version >= required;
 }
 const desktopTargetSchema = Type.Object({
@@ -61,6 +67,8 @@ const desktopTargetSchema = Type.Object({
 }, { additionalProperties: false });
 const newApproval = () => new OxError("conflict", "Start a new Terminal watch in the original chat to approve this step.");
 function requireWatch(schedule: Schedule) {
+  if (schedule.authorization && (!taskGrantsEnabled() || schedule.authorization.revokedAt !== null ||
+      schedule.state === "expired" || schedule.state === "completed")) throw new OxError("conflict", "This task needs new authorization.");
   const approval = schedule.followThrough?.terminalApproval;
   if (approval && (!watchPreflightEnabled() || !approval.text || !enabled(schedule))) throw newApproval();
   if (schedule.followThrough?.desktop && !desktopProgressEnabled())
@@ -111,8 +119,9 @@ function validated(schedules: Schedule[]) {
       && !!schedule.recurrence && validRecurrence(schedule.recurrence)
       && (schedule.runs === undefined || Array.isArray(schedule.runs) && schedule.runs.length <= scheduleLimits.runs
         && schedule.runs.every(run => typeof run?.at === "number" && Number.isFinite(run.at) && ["succeeded", "cancelled", "failed"].includes(run.outcome)
+          && (run.note === undefined || text(run.note, scheduleLimits.outcome))
           && (run.asleepAt === undefined || typeof run.asleepAt === "number" && Number.isFinite(run.asleepAt) && run.asleepAt <= run.at)))
-      && followThroughValid(schedule);
+      && followThroughValid(schedule) && validTaskGrant(schedule);
     if (!valid || schedule.space !== undefined && !Value.Check(spaceScheduleSchema, schedule.space)
       || schedule.lastCommit !== undefined && !Value.Check(commitSchema, schedule.lastCommit)
       || schedule.goal !== undefined && (!Value.Check(goalTaskSchema, schedule.goal) || !validTimeZone(schedule.goal.timeZone) || schedule.space !== undefined || schedule.conversationId !== null)
@@ -152,10 +161,10 @@ export class ScheduleStore {
   async load() {
     try {
       const raw = await readFile(this.path, "utf8").catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; });
-      const stored = raw === undefined ? { version: 1, schedules: [] } : JSON.parse(raw) as { version?: unknown; schedules?: unknown; requests?: unknown };
+      const stored = raw === undefined ? { version: 1, schedules: [] } : JSON.parse(raw) as { version?: unknown; schedules?: unknown; requests?: unknown; scoped?: unknown };
       if (!Array.isArray(stored.schedules)) throw new Error("unsupported storage version");
       const schedules = validated(structuredClone(stored.schedules as Schedule[]));
-      if (!validFormat(stored.version, schedules)) throw new Error("Scoped schedules require their original storage version; no legacy fallback is permitted.");
+      if (!validFormat(stored.version, schedules, stored.scoped)) throw new Error("Scoped schedules require their original storage version; no legacy fallback is permitted.");
       this.schedules = schedules;
       this.requests = receipts(stored.requests);
       this.failure = undefined;
@@ -173,10 +182,10 @@ export class ScheduleStore {
     if (this.failure) throw new OxError("unavailable", "The original schedules owner is unavailable.");
     const file = await contentState(this.path);
     const source = file ? JSON.parse(new TextDecoder().decode(file.data)) : { version: 1, schedules: [] };
-    if (!Array.isArray(source.schedules) || !validFormat(source.version, source.schedules)
+    if (!Array.isArray(source.schedules) || !validFormat(source.version, source.schedules, source.scoped)
       || JSON.stringify(validated(source.schedules)) !== JSON.stringify(this.schedules)
       || JSON.stringify(receipts(source.requests)) !== JSON.stringify(this.requests)) throw new OxError("conflict", "The original schedules file changed.");
-    return { data: { schedules: { version: source.version, schedules: this.list(), requests: structuredClone(this.requests) } },
+    return { data: { schedules: { version: source.version, ...source.scoped ? { scoped: source.scoped } : {}, schedules: this.list(), requests: structuredClone(this.requests) } },
       files: file ? [{ path: "vm/state/schedules.json", data: file.data }] : [] };
   }
   async resetContent(expected: string | null | undefined) {
@@ -217,7 +226,8 @@ export class ScheduleStore {
     receipts(requests);
     await mkdir(join(this.path, ".."), { recursive: true, mode: 0o700 });
     const temporary = `${this.path}.${crypto.randomUUID()}`;
-    await writeFile(temporary, `${JSON.stringify({ version: formatOf(schedules), schedules, ...(Object.keys(requests).length ? { requests } : {}) }, null, 2)}\n`, { mode: 0o600 });
+    const version = formatOf(schedules);
+    await writeFile(temporary, `${JSON.stringify({ version, ...version === 5 ? { scoped: scopedIDs(schedules) } : {}, schedules, ...(Object.keys(requests).length ? { requests } : {}) }, null, 2)}\n`, { mode: 0o600 });
     await rename(temporary, this.path);
     this.schedules = schedules;
     this.requests = structuredClone(requests);
@@ -249,7 +259,9 @@ export class ScheduleStore {
       if (next === undefined || (draft.deadline !== null && draft.deadline <= next)) throw scheduleErrors.future();
       const id = owner?.id ?? crypto.randomUUID().toUpperCase();
       if (schedules.some(schedule => schedule.id === id)) throw new OxError("conflict", "This scheduled task identity already exists.");
-      const schedule: Schedule = { id, ...normalized,
+      const { authorization, ...base } = normalized;
+      const schedule: Schedule = { id, ...base,
+        ...authorization ? { authorization: { ...authorization, binding: taskBinding(id, base, authorization), revokedAt: null } } : {},
         nextFireAt: next, state: owner?.enabled === false ? "paused" : "active", token: null, createdAt: now, lastRunAt: null, lastOutcome: null, lastConversationId: null };
       const requests = { ...this.requests, ...(key && fingerprint ? { [key]: { fingerprint, id: schedule.id } } : {}) };
       await this.save([...schedules, schedule], requests);
@@ -265,6 +277,7 @@ export class ScheduleStore {
       if (schedule.state === "running") throw scheduleErrors.running();
       const name = edit.name.trim(), prompt = edit.prompt.trim(), condition = edit.condition?.trim() || null;
       if (schedule.followThrough?.terminalApproval) throw newApproval();
+      if (schedule.authorization) throw new OxError("conflict", "Create a new task to change the approved scope.");
       if (schedule.followThrough?.desktop && (prompt !== schedule.prompt || condition !== schedule.condition || edit.recurrence.type !== "interval"))
         throw new OxError("conflict", "Start a new desktop check from the original chat to change the task.");
       if (!name || name.length > 500 || !prompt || prompt.length > scheduleLimits.text || (condition !== null && condition.length > scheduleLimits.text)) throw scheduleErrors.invalid();
@@ -287,7 +300,7 @@ export class ScheduleStore {
   rebind(from: number, to: number) {
     return this.mutate(async schedules => {
       if (!schedules.some(schedule => schedule.conversationId === from || schedule.lastConversationId === from)) return;
-      await this.save(schedules.map(schedule => schedule.followThrough?.desktop || schedule.followThrough?.terminalApproval ? schedule : ({ ...schedule, ...(schedule.conversationId === from ? { conversationId: to } : {}),
+      await this.save(schedules.map(schedule => schedule.authorization?.window || schedule.followThrough?.desktop || schedule.followThrough?.terminalApproval ? schedule : ({ ...schedule, ...(schedule.conversationId === from ? { conversationId: to } : {}),
         ...(schedule.lastConversationId === from ? { lastConversationId: to } : {}) })));
     });
   }
@@ -296,13 +309,16 @@ export class ScheduleStore {
    * `to` is asked only when there's something to move (it may start Main chat); without one, nothing moves and the archive is refused. */
   moveRecurring(from: number, to: () => Promise<number | null>) {
     return this.mutate(async schedules => {
-      const moving = schedules.filter(schedule => schedule.conversationId === from && schedule.recurrence.type !== "once" && schedule.followThrough === undefined
+      const moving = schedules.filter(schedule => !schedule.authorization?.window && schedule.conversationId === from && schedule.recurrence.type !== "once" && schedule.followThrough === undefined
         && schedule.goal === undefined && schedule.space === undefined && !["completed", "expired"].includes(schedule.state));
       if (!moving.length) return 0;
       const target = await to();
       if (target === null) throw new OxError("unavailable", "Add a model in Settings first: this chat's recurring tasks need Main chat to move to.");
       if (target === from) return 0;
-      for (const schedule of moving) schedule.conversationId = target;
+      for (const schedule of moving) {
+        schedule.conversationId = target;
+        if (schedule.authorization && schedule.lastConversationId === from) schedule.lastConversationId = target;
+      }
       await this.save(schedules);
       return moving.length;
     });
@@ -312,6 +328,36 @@ export class ScheduleStore {
     return this.mutate(async schedules => {
       ScheduleStore.find(schedules, id);
       await this.save(schedules.filter(schedule => schedule.id !== id));
+    });
+  }
+
+  revoke(id: string, now: number) {
+    return this.mutate(async schedules => {
+      const schedule = ScheduleStore.find(schedules, id);
+      if (!schedule.authorization) throw scheduleErrors.missing();
+      if (schedule.authorization.revokedAt !== null) return;
+      if (schedule.state === "running") {
+        schedule.lastOutcome = { kind: "cancelled" };
+        schedule.lastRunAt = now;
+        schedule.runs = [{ at: now, outcome: "cancelled" as const, note: "Access revoked." }, ...schedule.runs ?? []].slice(0, scheduleLimits.runs);
+      }
+      schedule.authorization.revokedAt = now;
+      Object.assign(schedule, { state: "paused", nextFireAt: null, token: null });
+      await this.save(schedules);
+    });
+  }
+
+  event(id: string, token: string, key: string | undefined, verify: Verify) {
+    return this.mutate(async schedules => {
+      const schedule = ScheduleStore.find(schedules, id);
+      await verify();
+      const grant = schedule.authorization;
+      if (!grant || grant.revokedAt !== null || schedule.state !== "running" || schedule.token !== token ||
+          schedule.deadline !== null && schedule.deadline <= Date.now()) throw scheduleErrors.missing();
+      if (grant.lastEvent === key) return false;
+      grant.lastEvent = key;
+      await this.save(schedules);
+      return key !== undefined;
     });
   }
 
@@ -441,15 +487,17 @@ export class ScheduleStore {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
       if (!schedule) return;
+      if (schedule.authorization && (schedule.token !== token || schedule.state !== "running")) return;
+      const note = schedule.authorization && (outcome.kind === "failed" ? outcome.message : outcome.kind === "succeeded" ? outcome.note : undefined);
       Object.assign(schedule, { lastRunAt: at, lastOutcome: bounded(outcome), lastConversationId: conversationId,
-        runs: [{ at, outcome: outcome.kind, ...asleepAt === undefined ? {} : { asleepAt } }, ...schedule.runs ?? []].slice(0, scheduleLimits.runs) });
+        runs: [{ at, outcome: outcome.kind, ...note ? { note: note.slice(0, scheduleLimits.outcome) } : {}, ...asleepAt === undefined ? {} : { asleepAt } }, ...schedule.runs ?? []].slice(0, scheduleLimits.runs) });
       if (outcome.kind === "succeeded" && outcome.commit) schedule.lastCommit = outcome.commit;
       if (outcome.kind === "succeeded" && outcome.report) schedule.lastReport = outcome.report;
       if (outcome.kind === "succeeded" && outcome.report?.outcome === "updated") schedule.lastProgressReport = outcome.report;
       if (schedule.state === "running" && schedule.token === token) {
         const next = schedule.recurrence.type === "once" ? null : nextOccurrence(schedule.recurrence, at) ?? null;
         schedule.nextFireAt = next === null ? null : Math.max(next, at + gap);
-        const retry = outcome.kind === "failed" && outcome.retryCheck && schedule.followThrough?.desktop;
+        const retry = outcome.kind === "failed" && outcome.retryCheck && (schedule.followThrough?.desktop || schedule.authorization);
         schedule.state = outcome.kind !== "succeeded" && !retry ? "paused" : schedule.nextFireAt === null ? "completed" : "active";
         schedule.token = null;
       }

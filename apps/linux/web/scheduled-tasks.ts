@@ -2,8 +2,8 @@
 import { api, ask, failed, sheet } from "./client";
 import { asleepRunText, runsOn } from "./always-on";
 import { h, icon } from "./dom";
-import { region, t } from "./i18n";
-import { recurrenceText, type ScheduleRow } from "./capabilities";
+import { hostText, region, t } from "./i18n";
+import { recurrenceText, taskAuthorization, type ScheduleRow } from "./capabilities";
 
 export type ReminderTodo = { id: string; title: string; revision: number; dueAt: string | null; timeZone: string | null; reminder: string | null;
   reminderQueuedAt?: string | null; completed: boolean };
@@ -55,14 +55,15 @@ export function taskNext(task: ScheduledTask) {
 }
 function status(task: ScheduledTask) {
   if (task.kind === "reminder") return t(task.todo.completed || task.todo.reminder === "queued" ? "taskEnded" : "taskScheduled");
+  if (task.schedule.authorization?.revokedAt) return t("taskGrantRevoked");
   const state = task.schedule.state;
   return t(state === "paused" ? "taskPaused" : state === "completed" || state === "expired" ? "taskEnded" : "taskScheduled");
 }
-function runs(task: ScheduledTask): { at: number; outcome: string; asleepAt?: number }[] {
+function runs(task: ScheduledTask): { at: number; outcome: string; asleepAt?: number; note?: string }[] {
   if (task.kind === "reminder") { const at = millis(task.todo.reminderQueuedAt); return at === null ? [] : [{ at, outcome: "succeeded" }]; }
   const list = (task.schedule.runs ?? []).flatMap(run => {
     const at = millis(run.at), asleepAt = millis(run.asleepAt);
-    return at === null ? [] : [{ at, outcome: run.outcome, ...asleepAt === null ? {} : { asleepAt } }];
+    return at === null ? [] : [{ at, outcome: run.outcome, note: run.note, ...asleepAt === null ? {} : { asleepAt } }];
   });
   if (list.length) return list;
   const last = millis(task.schedule.lastRunAt), outcome = task.schedule.lastOutcome;
@@ -94,7 +95,7 @@ export function openTaskDialog(task: ScheduledTask, changed: () => void) {
     list.replaceChildren(...history.slice(0, shown).map(run => h("div", { className: `task-run ${run.outcome}`, ...run.asleepAt === undefined ? {} : { "data-asleep": "" } },
       h("span", { className: "task-run-dot", "aria-hidden": "true" }),
       // Decision 0080: a run that fell due while the Mac slept says so.
-      h("span", {}, run.asleepAt === undefined ? `${outcomeLabel(run.outcome)} · ${t("taskTrigger")}` : `${outcomeLabel(run.outcome)} · ${asleepRunText(run.at, run.asleepAt)}`),
+      h("span", {}, run.note ? hostText(run.note) : run.asleepAt === undefined ? `${outcomeLabel(run.outcome)} · ${t("taskTrigger")}` : `${outcomeLabel(run.outcome)} · ${asleepRunText(run.at, run.asleepAt)}`),
       h("time", { datetime: new Date(run.at).toISOString() }, runTime(run.at)))));
     if (shown < history.length) list.append(h("button", { type: "button", className: "task-more", "data-testid": "task-runs-more", onclick: () => { shown += 10; drawRuns(); } }, t("taskSeeMore")));
   };
@@ -108,13 +109,15 @@ export function openTaskDialog(task: ScheduledTask, changed: () => void) {
     await api(path, { method: "DELETE", ...(task.kind === "reminder" ? { json: { expectedRevision: task.todo.revision } } : {}) })
       .then(() => { view.close(); changed(); }, failed);
   };
+  const state = h("span", { className: "task-status", "data-testid": "task-status" }, status(task));
+  const access = task.kind === "schedule" ? taskAuthorization(task.schedule, () => { state.textContent = t("taskGrantRevoked"); changed(); }) : null;
   view.dialog.append(
     h("button", { type: "button", className: "icon-button task-close", "aria-label": t("close"), title: t("close"), "data-testid": "task-close", onclick: () => view.close() }, icon("close", 18)),
-    h("span", { className: "task-status", "data-testid": "task-status" }, status(task)),
+    state,
     h("h2", { className: "task-title", "data-testid": "task-title" }, taskName(task)),
     h("p", { className: "task-when", "data-testid": "task-when" }, taskWhen(task)),
     ...task.kind === "schedule" ? [runsOnLine(() => view.close())].filter(item => item !== null) : [],
-    toggle, list,
+    ...access ? [access] : [], toggle, list,
     h("div", { className: "task-actions" },
       h("button", { type: "button", className: "button secondary", "data-testid": "task-permissions", onclick: () => { view.close(); location.hash = task.kind === "schedule" ? `#/settings/permissions/scheduledTasks/${encodeURIComponent(task.schedule.id)}` : "#/settings/permissions"; } }, t("taskViewPermissions")),
       h("button", { type: "button", className: "button destructive", "data-testid": "task-delete", onclick: () => void remove() }, t("delete"))));

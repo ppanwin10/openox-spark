@@ -20,6 +20,7 @@ export type PermissionChange = { operation: "default"; target: keyof RiskDefault
   | { operation: "protocol"; id: DirectProtocol; enabled: boolean; confirm: true }
   | { operation: "reset"; object: string; confirm: true };
 type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL?: string; detail?: string;
+  taskAuthorization?: boolean;
   browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; once?: boolean; originalAction?: string; standing?: string; explicit?: boolean;
   /** Decision 0118: with the gate on, the card is also answered "Approve for this chat", for commands in this shared folder (the command's card only). */
   chat?: ChatScope;
@@ -648,7 +649,7 @@ export class Approvals {
 
   private async requireMuse(call: FunctionCall, requestedAction: string, fallback: Policy, options: RequireOptions) {
     let action = requestedAction;
-    const once = options.connection || options.once;
+    const once = options.connection || options.once || options.taskAuthorization;
     const parameters = Object.fromEntries(Object.entries(call.args).filter(([key]) => key !== "purpose"));
     const browser = options.browser ? { site: options.browser.site, capability: options.browser.capability } : null;
     const snapshot = await this.serial.run(async () => {
@@ -764,8 +765,8 @@ export class Approvals {
         throw permissionDenied();
       }
       const forChat = answer.text === chatApprovalAnswer;
-      const selected = options.standing ? "action" : answer.text === "Approve for this task" || forChat ? "task" : answer.text === alwaysApproveAnswer ? "action" : "once";
-      await record(answer.text === alwaysApproveAnswer ? "alwaysApproved" : "approved", selected, forChat ? chatLabel() : undefined);
+      const selected = options.standing ? "action" : options.taskAuthorization || answer.text === "Approve for this task" || forChat ? "task" : answer.text === alwaysApproveAnswer ? "action" : "once";
+      await record(answer.text === alwaysApproveAnswer ? "alwaysApproved" : "approved", selected, options.taskAuthorization ? "Authorize a background task" : forChat ? chatLabel() : undefined);
       await this.serial.run(async () => {
         await this.verifyOwnerPolicy();
         if (snapshot.revision !== this.revision || call.signal.aborted || !this.validTask(call, snapshot.task)) throw permissionDenied();

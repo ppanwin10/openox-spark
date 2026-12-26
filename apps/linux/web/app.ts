@@ -870,6 +870,7 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-proactive", proactiveMode());
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
   document.documentElement.toggleAttribute("data-clear-status", clearStatus());
+  document.documentElement.toggleAttribute("data-task-grants", state.settings?.features?.taskGrants === true);
   document.documentElement.toggleAttribute("data-ui-polish", uiPolish());
   document.documentElement.toggleAttribute("data-native-side-chats", state.settings.features?.nativeSideChats === true);
   document.documentElement.toggleAttribute("data-safe-space", safeSpace());
@@ -5479,16 +5480,17 @@ let schedulesRequested = false;
 function createdSchedules(block: Block) {
   return ((block.kind.trace as Trace | undefined)?.entries ?? []).flatMap(entry => {
     const result = entry.invocation?.name === "ox.schedule.create" ? entry.invocation.outcome.succeeded?._0
-      : entry.invocation?.name === "ox_schedule_create" ? followThroughCreated(entry.invocation.outcome.succeeded?._0) : undefined;
+      : entry.invocation?.name === "ox_schedule_create" ? directScheduleCreated(entry.invocation.outcome.succeeded?._0) : undefined;
     return result && typeof result === "object" && typeof (result as { id?: unknown }).id === "string" ? [result as { id: string; name?: string }] : [];
   });
 }
 /** Decision 0057: a follow-through the agent set up with the direct tool shows its card in the chat, with its state and Stop. */
-function followThroughCreated(output: unknown) {
+function directScheduleCreated(output: unknown) {
   if (typeof output !== "string") return undefined;
   try {
-    const value = JSON.parse(output) as { id?: unknown; name?: unknown; followThrough?: unknown };
-    return value.followThrough === true && typeof value.id === "string" ? { id: value.id, ...(typeof value.name === "string" ? { name: value.name } : {}) } : undefined;
+    const value = JSON.parse(output) as { id?: unknown; name?: unknown; followThrough?: unknown; taskOperations?: unknown };
+    return (value.followThrough === true || Array.isArray(value.taskOperations)) && typeof value.id === "string"
+      ? { id: value.id, ...(typeof value.name === "string" ? { name: value.name } : {}) } : undefined;
   } catch { return undefined; }
 }
 
@@ -5499,7 +5501,7 @@ function scheduleRow(key: string, created: { id: string; name?: string }) {
     void loadSchedules().then(() => renderConversation(), () => {});
   }
   const schedule = list ? list.find(row => row.id === created.id) ?? null : undefined;
-  const signature = JSON.stringify([created, runsOn()?.text ?? null, schedule === undefined ? "loading" : schedule && [schedule.name, schedule.state, schedule.recurrence, schedule.summary,
+  const signature = JSON.stringify([created, runsOn()?.text ?? null, schedule === undefined ? "loading" : schedule && [schedule.name, schedule.state, schedule.recurrence, schedule.summary, schedule.authorization?.revokedAt,
     ...schedule.followThrough ? [schedule.followThrough.blocked, schedule.deadline, schedule.followThrough.asked ?? null] : []]]);
   const cached = blockCache.get(key);
   if (cached && cached.signature === signature) return cached.element;

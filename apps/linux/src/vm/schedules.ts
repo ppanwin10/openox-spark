@@ -1,15 +1,16 @@
-import { contentRevision, goalTaskFunctions, goalTaskLimits, OxError, publicSourceURL, stableID, type FunctionCall, type Goal, type GoalRunReport, type GoalTaskBinding, type LinuxProfile, type SpaceScheduleBinding, type TerminalCheck } from "@openox/agent/linux";
+import { contentRevision, goalTaskFunctions, goalTaskLimits, OxError, publicSourceURL, stableID, type FunctionCall, type Goal, type GoalRunReport, type GoalTaskBinding, type LinuxProfile, type SpaceScheduleBinding, type TaskOperation, type TerminalCheck } from "@openox/agent/linux";
 import { HTTPError, json, payload } from "../http";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import type { VMContext, VMFactory } from "./context";
 import { conversationUUID } from "./conversations";
 import { hostTimeZone, isoDate, nextOccurrence, parseISODate, recurrenceSummary, validRecurrence, validTimeZone, weekdays, type Recurrence } from "./schedules-recurrence";
-import { askedFor, scheduleErrors, scheduleLimits, ScheduleStore, type Schedule, type ScheduleEdit, type ScheduleOutcome } from "./schedules-store";
+import { askedFor, scheduleErrors, scheduleLimits, ScheduleStore, type Schedule, type ScheduleDraft, type ScheduleEdit, type ScheduleOutcome } from "./schedules-store";
+import { permittedScope, taskDescription, TaskRun, taskScope, type TaskGrant } from "./task-authorization";
 import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview, replyStart } from "../notifications";
 import { alwaysOnEnabled, assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, followThroughUntilDoneEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled, terminalProgressEnabled } from "../config";
 import { isDesktopKey } from "../computer";
-import { desktopProgressEnabled, finishedLineWindowMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routineLateMs, routinePatienceMs, routineRetryMs, routineSettingsEnabled, watchPreflightEnabled, watchPreflightRequested } from "../config";
+import { desktopProgressEnabled, finishedLineWindowMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routineLateMs, routinePatienceMs, routineRetryMs, routineSettingsEnabled, taskGrantsEnabled, watchPreflightEnabled, watchPreflightRequested } from "../config";
 import { defaultRoutineTimes, parseTime, routineFields, routineId, routineKindOf, routineKinds, routineName, routinePrompt, routineReads, skippedNotice, skippedWhenLate, timeOf, validCity, type RoutineKind, type RoutineLanguage } from "./routines";
 import { askedInTerminal, desktopStatus, FollowThroughRuns, noticeBody, sameAskedStep, terminalCondition, terminalLine, terminalStatus, type AskedStep, type Blocker, type DesktopWatch, type FollowNotice, type TerminalView, type TerminalWatch } from "./follow-through";
 import { Approvals } from "./approvals";
@@ -18,7 +19,7 @@ import { isObject, same } from "./services/support";
 type CreateInput = {
   name: string; prompt: string; frequency: string; fireAt?: string; intervalSeconds?: number; hour?: number; minute?: number; weekday?: string; timeZone?: string;
   condition?: string; deadline?: string; conversation?: "current" | "new"; services?: string[];
-  goalId?: string; asked?: AskedStep; watchObservation?: string;
+  goalId?: string; asked?: AskedStep; watchObservation?: string; operations?: TaskOperation[]; finishAfterFirst?: boolean;
 };
 type GoalRun = { binding: GoalTaskBinding; goal: Goal; revision: number; models: number; operations: number; reads: number;
   sources: Map<string, { url: string; sha256: string }>; submissionId?: string; failure?: string; report?: GoalRunReport;
@@ -135,6 +136,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   const finals = new Set<string>();
   const samples = new Map<string, { sample: string; count: number; at: number }>();
   let unwatch: (() => void) | undefined;
+  let unwatchPermissions: (() => void) | undefined;
   const approvals = FunctionApprovals.for(context.paths.state);
   // Rich answers: one chat's schedule creates run one at a time, so the pending-check count (and its approval) can't be raced by parallel calls.
   const creating = new Map<number, Promise<unknown>>();
@@ -153,12 +155,61 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   const lineTimes: number[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let work: Promise<void> | undefined;
-  let active: { id: string; conversationId?: number; stopped?: boolean } | undefined;
+  let active: { id: string; conversationId?: number; stopped?: boolean; job?: TaskRun } | undefined;
   let started = false, closed = false;
   let chain: Promise<void> = Promise.resolve();
   const log = (error: unknown) => context.logs.warning("schedules", describe(error));
   const uuid = (id: number) => conversationUUID(context.settings().profile.id, id);
   const following = (schedule: Schedule | undefined) => !!schedule?.followThrough && followThroughEnabled();
+  const cancelJob = (id: string) => {
+    if (active?.id !== id || !active.job) return;
+    active.job.controller.abort();
+    if (active.conversationId !== undefined) stop(context.profile(), active.conversationId);
+  };
+  function watchPermissions() {
+    const rules = () => new Set(Object.entries(permissions.stored().actions)
+      .filter(([key, value]) => key.startsWith("ox.schedule.execute:") && value === "allow").map(([key]) => key.slice("ox.schedule.execute:".length)));
+    let previous = rules();
+    return permissions.onChanged(() => {
+      const current = rules();
+      for (const id of previous) {
+        if (current.has(id) || store.get(id)?.authorization?.revokedAt !== null) continue;
+        cancelJob(id);
+        void store.revoke(id, Date.now()).then(refresh, log);
+      }
+      previous = current;
+    });
+  }
+  async function createTask(call: FunctionCall, input: CreateInput, recurrence: Recurrence, deadline: number | null) {
+    const chat = call.conversationId, request = permissions.requestOf(call);
+    if (!request || !permissions.byPerson(call) || permissions.scheduled(call) || call.page || context.relayOrigin?.(chat) ||
+        context.goalTask?.(chat) || await permissions.discoveryRun?.(chat)) throw new OxError("permission_denied", "Authorize this task in your original chat on a direct connection.");
+    if (input.asked || input.services?.length) throw new OxError("invalid_argument", "Recurring tasks cannot authorize arbitrary commands or account services.");
+    const summary = await context.profile().summary(chat);
+    if (summary.temporary || !summary.model) throw scheduleErrors.invalid();
+    const candidate = input.watchObservation ? follows.taskCandidate : undefined;
+    if (input.watchObservation && (!candidate || candidate.conversation !== chat || candidate.request !== request || candidate.id !== input.watchObservation))
+      throw new OxError("invalid_state", "Observe the intended window in this request before asking for access.");
+    const model = context.providers.validChoice(summary.model, { clamp: true });
+    const scope = taskScope(input.operations, model, candidate?.view.window);
+    const draft: ScheduleDraft = { name: input.name.trim(), prompt: input.prompt.trim(), condition: input.condition?.trim() || null,
+      conversationId: chat, recurrence, deadline, services: [], authorization: scope };
+    const verify = async () => {
+      await permissions.guard(call);
+      if (!taskGrantsEnabled() || call.signal.aborted || permissions.requestOf(call) !== request || !permissions.byPerson(call) ||
+          context.relayOrigin?.(chat) || !permittedScope(context, scope) || candidate && (!candidate.view.current() || candidate.view.decision))
+        throw new OxError("permission_denied", "This task or its window is no longer available for authorization.");
+    };
+    await verify();
+    if (candidate) follows.clearCandidate(chat);
+    await permissions.require(call, "ox.schedule.create", "ask", { taskAuthorization: true, explicit: true, grants: true,
+      title: "Allow this background task?", body: taskDescription(draft, scope) });
+    const { schedule } = await store.create(draft, Date.now(), undefined, verify);
+    await permissions.set(`ox.schedule.execute:${schedule.id}`, "allow");
+    context.logs.info("schedules", `task authorized id=${schedule.id} operations=${scope.operations.length}`);
+    void refresh();
+    return result(schedule);
+  }
   /** What keeps a follow-through that uses the Mac from looking at it, without asking the model. */
   const blockerNow = (unlock = true): Blocker | undefined => {
     const computer = context.computer?.();
@@ -219,7 +270,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   }
   function keepAwake() {
     if (!followThroughEnabled() || store.failure) return;
-    context.computer?.()?.keepAwake(store.list().some(schedule => schedule.followThrough?.computer && ["active", "running"].includes(schedule.state)));
+    context.computer?.()?.keepAwake(store.list().some(schedule => (schedule.followThrough?.computer || schedule.authorization?.window && taskGrantsEnabled()) &&
+      ["active", "running"].includes(schedule.state)));
   }
   /** One message in the chat and one notification; the chat renders the message in the reader's language. */
   async function tell(schedule: Schedule, notice: FollowNotice) {
@@ -308,7 +360,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   }
 
   const boundGoal = (goal: GoalTaskBinding) => ({ ...goal, model: context.providers.boundChoice(goal.model) });
-  const nextCheck = (schedule: Schedule) => (schedule.followThrough?.desktop || schedule.followThrough?.terminalApproval) && schedule.deadline !== null &&
+  const nextCheck = (schedule: Schedule) => (schedule.authorization || schedule.followThrough?.desktop || schedule.followThrough?.terminalApproval) && schedule.deadline !== null &&
     schedule.nextFireAt !== null && schedule.nextFireAt >= schedule.deadline ? null : schedule.nextFireAt;
   const result = (schedule: Schedule) => ({
     id: schedule.id, name: schedule.name, prompt: schedule.prompt, status: schedule.state, enabled: schedule.state === "active" || schedule.state === "running",
@@ -322,6 +374,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     ...(schedule.lastConversationId !== null ? { lastConversationId: uuid(schedule.lastConversationId) } : {}),
     ...(schedule.goal ? { goal: boundGoal(schedule.goal) } : {}), ...(schedule.lastReport ? { lastReport: schedule.lastReport } : {}),
     ...(schedule.followThrough ? { followThrough: true, ...(schedule.followThrough.blocked ? { blocked: schedule.followThrough.blocked } : {}) } : {}),
+    ...schedule.authorization ? { taskOperations: schedule.authorization.operations, ...(schedule.authorization.revokedAt !== null ? { revoked: true } : {}) } : {},
     ...terminalProgressEnabled() && schedule.followThrough?.terminalCheck ? { terminalCheck: schedule.followThrough.terminalCheck } : {},
     ...desktopProgressEnabled() && schedule.followThrough?.desktopCheck ? { desktopCheck: schedule.followThrough.desktopCheck } : {},
   });
@@ -331,6 +384,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     lastError: schedule.lastOutcome?.kind === "failed" ? schedule.lastOutcome.message : null, conversationId: schedule.lastConversationId ?? schedule.conversationId,
     // Decision 0080: when a run fell due while the Mac slept, only with its gate on.
     runs: alwaysOnEnabled() ? schedule.runs ?? [] : (schedule.runs ?? []).map(({ asleepAt: _, ...run }) => run),
+    ...schedule.authorization ? { authorization: { operations: schedule.authorization.operations, description: taskDescription(schedule, schedule.authorization),
+      revokedAt: schedule.authorization.revokedAt, approvedAt: schedule.createdAt } } : {},
     // Decision 0073: the step asked for shows only while it would run without asking; Keep waiting only while the wait can start again.
     ...(schedule.followThrough ? { followThrough: { ...schedule.followThrough,
       desktop: undefined, terminalApproval: undefined, ...!desktopProgressEnabled() ? { desktopCheck: undefined } : {},
@@ -761,9 +816,63 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     }
   }
 
+  async function runTask(schedule: Schedule, token: string, grant: TaskGrant): Promise<ScheduleOutcome> {
+    const profile = context.profile(), chat = schedule.conversationId;
+    const live = () => {
+      const current = store.get(schedule.id);
+      return !closed && current?.state === "running" && current.token === token && current.authorization?.revokedAt === null &&
+        current.authorization.binding === grant.binding && (current.deadline === null || current.deadline > Date.now()) &&
+        !context.relayAuthored?.(schedule.id) && !(chat !== null && context.relayOrigin?.(chat));
+    };
+    const job: TaskRun = new TaskRun(context, schedule, grant, live, key => store.event(schedule.id, token, key, () => job.verify()));
+    if (active?.id !== schedule.id || !live()) return { kind: "cancelled" };
+    active.job = job;
+    const timer = setTimeout(() => { job.reason = "Skipped: this task reached its time limit."; cancelJob(schedule.id); },
+      Math.min(goalTaskLimits.milliseconds, (schedule.deadline ?? Infinity) - Date.now()));
+    let worker: number | undefined;
+    try {
+      await job.verify();
+      if (grant.window && (blockerNow(false) || context.computer?.()?.controllers.length)) job.skip("locked");
+      if (chat !== null && !await profile.summary(chat).catch(() => undefined)) return failed("The original chat is missing.");
+      const choice = context.providers.savedChoice(grant.model);
+      if (!choice) return failed("The task's approved model is unavailable.");
+      await permissions.backgroundDecision(context, `ox.schedule.execute:${schedule.id}`, `task:${schedule.id}`, true);
+      job.check();
+      worker = await profile.create(choice, { temporary: true, taskWorker: true });
+      job.check();
+      active.conversationId = worker;
+      const run = follows.begin(worker, { schedule: schedule.id, chat: chat ?? worker, phase: "check", token, task: job });
+      try {
+        const response = await context.submit(worker, job.prompt, [], { schedule: schedule.name }, crypto.randomUUID(),
+          { id: schedule.id, active: live, audit: { key: `task:${schedule.id}`, conversation: chat ?? worker } });
+        await job.verify();
+        if (run.stopped || response.outcome === "cancelled") return { kind: "cancelled" };
+        if (response.outcome !== "completed") return failed("The background task could not finish.");
+        if (!job.finishedCheck) job.skip("event");
+        if (!job.ready) return { kind: "succeeded", note: "Waiting for a new event." };
+        if (grant.window && !job.view) job.skip("window");
+        const note = response.text?.trim().slice(0, scheduleLimits.outcome);
+        if (grant.operations.includes("notify")) context.notify({ tag: `task-${schedule.id}`,
+          url: chat === null ? "/#/schedules" : `/#/c/${chat}`, urgency: "normal",
+          title: () => schedule.name, body: language => language === "zh-Hans" ? "后台任务有了新结果，请查看任务记录。" : "A new result is available in the task history." });
+        return { kind: "succeeded", ...note ? { note } : {} };
+      } finally { follows.end(worker, run); }
+    } catch (error) {
+      if (job.reason) return { kind: "failed", message: job.reason, retryCheck: true };
+      if (job.controller.signal.aborted || !live()) return { kind: "cancelled" };
+      context.logs.warning("schedules", `task failed id=${schedule.id} ${describe(error)}`);
+      return failed("The background task could not finish.");
+    } finally {
+      clearTimeout(timer);
+      job.controller.abort();
+      if (worker !== undefined) await profile.remove(worker).catch(log);
+    }
+  }
+
   async function execute(schedule: Schedule, token: string): Promise<{ outcome: ScheduleOutcome; conversationId?: number; detached?: true; busy?: true }> {
     const profile = context.profile();
     let conversationId: number | undefined;
+    if (schedule.authorization) return { outcome: await runTask(schedule, token, schedule.authorization), conversationId: schedule.conversationId ?? undefined };
     if (following(schedule)) {
       try { return await followCheck(schedule, token); }
       catch (error) { return { outcome: failed(describe(error)), conversationId: schedule.conversationId ?? undefined }; }
@@ -853,7 +962,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       }
       postponed.delete(due.id);
       // With the gate off, a saved follow-through doesn't run as an ordinary schedule; it pauses until the gate is back.
-      if (waiting.followThrough && (!followThroughEnabled() || waiting.followThrough.desktop && !desktopProgressEnabled() ||
+      if (waiting.authorization && !taskGrantsEnabled() || waiting.followThrough && (!followThroughEnabled() || waiting.followThrough.desktop && !desktopProgressEnabled() ||
           waiting.followThrough.terminalApproval && !watchPreflightEnabled())) {
         await store.setEnabled(due.id, false, Date.now()).catch(log);
         continue;
@@ -882,6 +991,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         continue;
       }
       const at = Date.now(), ran = store.get(due.id), mine = ran?.state === "running" && ran.token === token;
+      if (waiting.authorization && !mine) continue;
       const gap = followThroughUntilDoneEnabled() && following(ran) && at - ran!.createdAt > followLimits.slowAfter ? followLimits.slowGap : 0;
       await store.record(due.id, token, outcome, conversationId ?? null, at, gap, asleepAt).catch(log);
       context.logs.info("schedules", `run id=${due.id} conversation=${conversationId ?? "none"} outcome=${outcome.kind}`);
@@ -916,7 +1026,9 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     for (const schedule of expiring) if (store.get(schedule.id)?.state === "expired") await tell(schedule, { kind: "expired" });
     if (active?.conversationId !== undefined) {
       const state = store.get(active.id)?.state;
-      if (state !== "running" && state !== "completed") stop(context.profile(), active.conversationId);
+      if (state !== "running" && state !== "completed") {
+        if (active.job) cancelJob(active.id); else stop(context.profile(), active.conversationId);
+      }
     }
     if (timer) clearTimeout(timer);
     timer = undefined;
@@ -943,7 +1055,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         if (follows.check(call.conversationId)) throw new OxError("permission_denied", "A follow-through check can't set up more work.", "Finish this check; Ox checks again later.");
         if (permissions.liveSpeech(call)) throw new OxError("permission_denied", "Hands-free speech cannot schedule future actions. Ask for a typed request.");
         const input = call.args as CreateInput;
-        if (input.watchObservation !== undefined && (input.goalId !== undefined || input.asked !== undefined || !desktopProgressEnabled()))
+        const repeating = taskGrantsEnabled() && input.goalId === undefined && input.frequency !== "once" && !input.finishAfterFirst;
+        if ((!repeating && input.operations !== undefined) || input.finishAfterFirst && (!input.condition || input.goalId || input.frequency === "once"))
+          throw scheduleErrors.invalid();
+        if (!repeating && input.watchObservation !== undefined && (input.goalId !== undefined || input.asked !== undefined || !desktopProgressEnabled()))
           throw new OxError("invalid_argument", "A desktop check needs its own current observation, not a Goal or an asked step.");
         if (input.goalId !== undefined) {
           if (!proactiveAgentEnabled() || evidenceOnlyEnabled() && !evidenceGoalChecksEnabled()) throw new OxError("not_supported", "Goal follow-through is unavailable in this Host mode.");
@@ -1009,6 +1124,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         if (!validRecurrence(recurrence)) throw scheduleErrors.invalidRecurrence();
         const next = nextOccurrence(recurrence, now);
         if (next === undefined || (deadline !== null && deadline <= next)) throw scheduleErrors.future();
+        if (repeating) return createTask(call, input, recurrence, deadline);
         // Rich answers, like Muse: the agent's own one-time check in this chat runs without a card within 7 days and up to 3 pending; beyond that it asks.
         const pendingChecks = store.list().filter(item => item.conversationId === call.conversationId && item.recurrence.type === "once" && item.state === "active").length;
         // Anything else the agent creates (recurring without a Goal, for another chat) also asks; a Goal watch keeps its own designed scope.
@@ -1080,6 +1196,11 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         void refresh();
         return result(schedule);
       }),
+      ...taskGrantsEnabled() ? { "ox.schedule.event": async (call: FunctionCall) => {
+        const job = follows.get(call.conversationId)?.task;
+        if (!job) throw new OxError("invalid_state", "Only a running task can report its own event.");
+        return job.report(call.args.matched === true);
+      } } : {},
       "ox.schedule.complete": async call => {
         const run = runs.get(call.conversationId);
         if (!run) throw new OxError("invalid_state", "Only an active scheduled check can complete its own schedule.", "If the condition is false, finish this check without calling ox.schedule.complete.");
@@ -1167,16 +1288,23 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         });
       },
       goalTask: (id: number) => runs.get(id)?.goal?.binding,
+    } : {}),
+    ...(proactiveAgentEnabled() || taskGrantsEnabled() ? {
       beforeModelRequest: async (id: number) => {
+        const job = follows.get(id)?.task;
+        if (job) return job.beforeModel();
         const current = scoped(id);
         if (!current) return;
         await verifyGoalScope(current.run, id);
         if (++current.run.models > limits().requests) failScope(current.run, "This Goal check reached its model request limit.", "limit_exceeded");
       },
     } : {}),
-    ...(proactiveAgentEnabled() || desktopProgressEnabled() || watchPreflightEnabled() ? {
+    taskTools: id => follows.get(id)?.task?.tools,
+    hiddenFunctions: id => id !== undefined && follows.get(id)?.task ? [] : ["ox.schedule.event"],
+    ...(proactiveAgentEnabled() || desktopProgressEnabled() || watchPreflightEnabled() || taskGrantsEnabled() ? {
       beforeFunction: async (call: FunctionCall) => {
         const follow = follows.get(call.conversationId);
+        if (follow?.task) return follow.task.before(call);
         if (follow?.terminal?.scope) {
           await permissions.current();
           if (!follow.terminal.scope.active()) throw new OxError("cancelled", "The original Terminal watch is no longer authorized.");
@@ -1226,8 +1354,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         }
       },
     } : {}),
-    ...(proactiveAgentEnabled() ? {
+    ...(proactiveAgentEnabled() || taskGrantsEnabled() ? {
       afterFunction: async (call: FunctionCall, value: unknown) => {
+        const job = follows.get(call.conversationId)?.task;
+        if (job) return job.after(call, value);
         const current = scoped(call.conversationId);
         if (!current || !isObject(value)) return;
         const { run } = current;
@@ -1281,7 +1411,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
             if (!personalAgentEnabled()) throw new HTTPError(404, "Owner schedule creation is not enabled on this Host.");
             ready();
             const body = await payload<Record<string, unknown>>(request);
-            if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => !["name", "prompt", "recurrence", "condition", "deadline", "enabled", ...(museParityEnabled() ? ["space"] : [])].includes(key))
+            if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => !["name", "prompt", "recurrence", "condition", "deadline", "enabled", ...(museParityEnabled() ? ["space"] : []), ...taskGrantsEnabled() ? ["operations"] : []].includes(key))
               || body.enabled !== undefined && typeof body.enabled !== "boolean") throw new HTTPError(400, "Send scheduled-task fields and an optional enabled choice.");
             const edit = editOf(body);
             let space: SpaceScheduleBinding | undefined;
@@ -1294,17 +1424,41 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
               space = await context.profile().spaceBinding(value.id, value.slot, Number(value.expectedRevision), value.entrySha256);
               await context.profile().validateSpaceBinding(space);
             }
-            const created = await store.create({ ...edit, services: [], conversationId: null, ...(space ? { space } : {}) }, Date.now(),
-              { key: request.headers.get("idempotency-key") ?? "", enabled: body.enabled === true });
+            const key = request.headers.get("idempotency-key") ?? "";
+            let authorization;
+            if (body.operations !== undefined) {
+              if (requestChannels.has(request) || !sameOrigin(request) || !encryptedTransport(request)) throw new HTTPError(403, "Authorize the task on a direct connection.");
+              if (space || edit.recurrence.type === "once" || !Array.isArray(body.operations) || !/^[A-Za-z0-9._:-]{1,160}$/.test(key)) throw scheduleErrors.invalid();
+              const model = context.defaultModel();
+              if (!model) throw new HTTPError(409, "Choose a model before authorizing a task.");
+              authorization = taskScope(body.operations, context.providers.validChoice(model, { clamp: true }));
+              await permissions.current();
+              if (!permittedScope(context, authorization)) throw new HTTPError(403, "A required permission is not available.");
+              await permissions.ownerDecision(context, "ox.schedule.create", "ask", key, true, null, { label: "Authorize a background task", strict: true });
+            }
+            const created = await store.create({ ...edit, services: [], conversationId: null, ...(space ? { space } : {}),
+              ...authorization ? { authorization } : {} }, Date.now(), { key, enabled: body.enabled === true });
             // Decision 0084: a task written through the relay starts relay work whenever it runs.
             context.relayTouch?.(request, created.schedule.id);
             // Decision 0094: turning a task on from the person's own page is their consent for it to run by itself.
-            if (proactiveMessagesEnabled() && body.enabled === true) await consent(created.schedule.id);
+            if (authorization) {
+              if (!created.replayed) await permissions.set(`ox.schedule.execute:${created.schedule.id}`, "allow");
+            } else if (proactiveMessagesEnabled() && body.enabled === true) await consent(created.schedule.id);
             context.logs.info("schedules", `create id=${created.schedule.id} replayed=${created.replayed} by=web`);
             void refresh();
             return json({ schedule: row(created.schedule), replayed: created.replayed }, { status: created.replayed ? 200 : 201 });
           }
           const id = parts[0] ?? "";
+          if (parts.length === 2 && parts[1] === "authorization" && request.method === "DELETE") {
+            const task = owned(id);
+            if (!task.authorization) throw new HTTPError(404, "No task authorization is available.");
+            cancelJob(id);
+            await store.revoke(id, Date.now());
+            const action = `ox.schedule.execute:${id}`;
+            if (permissions.stored().actions[action] === "allow") await permissions.set(action, undefined);
+            void refresh();
+            return json({ id, revoked: true });
+          }
           // Decision 0084: a change to a follow-through that arrives through the relay makes its chat relay work, as a message from there does; the chat's own steps then can't use the computer.
           const relayed = () => { const schedule = owned(id); if (schedule.followThrough) context.relayWork?.(request, schedule.conversationId); };
           // Decision 0073: Keep waiting on a follow-through that ran out of time.
@@ -1405,6 +1559,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       follows.spent = spend;
       try {
         await store.load();
+        if (taskGrantsEnabled()) { await permissions.load(); unwatchPermissions = watchPermissions(); }
         // Decision 0094: a note that was being written when the Host stopped is paused with the rest, as interrupted; the routine is put back, for tomorrow.
         const unfinished = proactiveMessagesEnabled() ? routineKinds.map(kind => routineId(profileId(), kind)).filter(id => store.get(id)?.state === "running") : [];
         const recovered = await store.recover(followThroughEnabled());
@@ -1425,8 +1580,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     },
     close: async () => {
       closed = true;
+      if (active?.job) cancelJob(active.id);
       if (follows.spent === spend) follows.spent = undefined;
       unwatch?.();
+      unwatchPermissions?.();
       if (timer) clearTimeout(timer);
       timer = undefined;
       await chain;

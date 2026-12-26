@@ -13,7 +13,8 @@ export type Recurrence = Record<string, unknown> & { kind?: string; type?: strin
 export type ScheduleRow = { id: string; name: string; prompt: string; recurrence: Recurrence | string; summary?: string; state: string; nextFireAt: number | string | null; lastRunAt: number | string | null;
   lastOutcome: string | { outcome?: string; kind?: string; status?: string } | null; lastError?: string | null; conversationId: number | string | null; condition?: string | null; deadline?: number | string | null;
   goal?: import("@openox/agent/linux").GoalTaskBinding; lastReport?: import("@openox/agent/linux").GoalRunReport | null;
-  limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: { at: number | string; outcome: string; asleepAt?: number | string }[];
+  limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: { at: number | string; outcome: string; asleepAt?: number | string; note?: string }[];
+  authorization?: { description: string; operations: string[]; approvedAt: number; revokedAt: number | null };
   followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string };
     desktopCheck?: import("@openox/agent/linux").DesktopCheck }; renewable?: boolean };
 export interface PageHost { main: HTMLElement; topbar(title: string, ...actions: (Node | null)[]): HTMLElement; openPage(id: string): void; draftChat(text: string): void; route(): string }
@@ -407,6 +408,7 @@ const askedLine = (schedule: ScheduleRow | null | undefined) => {
 export function scheduleSummary(schedule: ScheduleRow | null | undefined) {
   if (schedule === undefined) return "";
   if (schedule === null) return t("scheduleUnavailable");
+  if (schedule.authorization && schedule.authorization.revokedAt !== null) return t("taskGrantRevoked");
   // Decision 0057: a follow-through says what it's waiting for, what's in its way, or how it ended.
   const follow = schedule.followThrough;
   if (follow && scheduleOn(schedule)) return follow.blocked ? t(followCard[follow.blocked as keyof typeof followCard] ?? "followCardLocked") : t("followCardWaiting", { time: when(schedule.deadline) });
@@ -444,6 +446,24 @@ const sheetRow = (title: string, options: { value?: string; description?: string
       options.description ? h("div", { className: "setting-description" }, options.description) : null),
     options.value ? h("span", { className: "setting-value" }, options.value) : null);
 
+export function taskAuthorization(schedule: ScheduleRow, changed: () => void) {
+  const grant = schedule.authorization;
+  if (!grant) return null;
+  const revoked = () => h("p", { className: "task-revoked", role: "status", "data-testid": "task-revoked" }, t("taskGrantRevoked"));
+  const revoke = h("button", { type: "button", className: "button secondary task-revoke", "data-testid": "task-revoke", onclick: async () => {
+    revoke.disabled = true;
+    try {
+      const result = await api<{ id: string; revoked: boolean }>(`/api/schedules/${encodeURIComponent(schedule.id)}/authorization`, { method: "DELETE" });
+      if (result.id !== schedule.id || result.revoked !== true) throw new Error(t("taskGrantUnknown"));
+      revoke.replaceWith(revoked());
+      changed();
+    } catch (error) { revoke.disabled = false; failed(error); }
+  } }, t("taskGrantRevoke"));
+  return h("section", { className: "task-authorization", "data-testid": "task-authorization" },
+    h("h3", {}, t("taskGrantTitle")), h("div", { className: "task-scope" }, hostText(grant.description)),
+    grant.revokedAt !== null ? revoked() : schedule.state === "expired" || schedule.state === "completed" ? null : revoke);
+}
+
 export function openScheduleDetails(id: string, fallback: string, onClose?: () => void, protectDraft = false) {
   let stop = () => {};
   const view = sheet({ testID: "schedule-details", className: `schedule-sheet${protectDraft ? " personal-management-sheet" : ""}`, label: fallback, onClose: () => { stop(); onClose?.(); } });
@@ -464,6 +484,7 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
     const body = schedule === undefined ? h("div", { className: "page-loading" }, h("span", { className: "spinner", "aria-hidden": "true" }))
       : schedule === null ? sheetGroup(null, sheetRow(t("scheduleUnavailable"), { testID: "schedule-unavailable", muted: true }))
       : h("div", {},
+        taskAuthorization(schedule, () => void refresh()),
         schedule.goal ? sheetGroup(t("pfGoalFollowing"),
           sheetRow(t("pfGoalModel"), { value: `${schedule.goal.model.provider}/${schedule.goal.model.modelId}`, testID: "schedule-model" }),
           sheetRow(t("pfClockZone", { zone: schedule.goal.timeZone }), { testID: "schedule-goal-zone" }),
@@ -478,12 +499,12 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
           h("span", { className: "setting-title" }, t("openLastRun")), icon("chevron", 16)) : null,
           h("a", { className: "setting-row link-row", href: `#/goals/${schedule.goal.id}`, "data-testid": "schedule-goal-open",
             onclick: () => view.close() }, h("span", { className: "setting-title" }, t("museGoals")), icon("chevron", 16))) : null,
-        schedule.prompt ? sheetGroup(t("schedulePrompt"), h("div", { className: "setting-row" }, h("div", { className: "setting-text" },
+        schedule.prompt && !schedule.authorization ? sheetGroup(t("schedulePrompt"), h("div", { className: "setting-row" }, h("div", { className: "setting-text" },
           h("div", { className: "setting-title schedule-prompt", "data-testid": "schedule-prompt" }, schedule.prompt)))) : null,
         sheetGroup(null,
           check ? sheetRow(t("desktopCheckAt", { time: dateTime(check.at) }), { testID: "schedule-desktop-check",
             description: [t(desktopChecks[check.status]), check.unlockedByHost ? t("desktopUnlocked") : ""].filter(Boolean).join(" ") }) : null,
-          schedule.condition ? sheetRow(t("stopWhen"), { description: schedule.condition, testID: "schedule-condition-row" }) : null,
+          schedule.condition && !schedule.authorization ? sheetRow(t("stopWhen"), { description: schedule.condition, testID: "schedule-condition-row" }) : null,
           schedule.followThrough?.asked ? sheetRow(t("followAskedTitle"), { description: t("followAskedDetail", { app: schedule.followThrough.asked.app,
             key: keyLabel(schedule.followThrough.asked.key) }), testID: "schedule-asked-row" }) : null,
           schedule.deadline !== null && schedule.deadline !== undefined ? sheetRow(t("deadline"), { value: dateTime(schedule.deadline), testID: "schedule-deadline-row" }) : null,
@@ -491,6 +512,8 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
           on && schedule.nextFireAt !== null ? sheetRow(t("nextRunLabel"), { value: dateTime(schedule.nextFireAt, typeof schedule.recurrence === "object" ? schedule.recurrence.timeZone : null),
             testID: "schedule-next-row" }) : null,
           failure ? sheetRow(document.documentElement.hasAttribute("data-muse") ? hostText(failure) : failure, { testID: "schedule-failure", muted: true }) : null),
+        schedule.authorization && schedule.runs?.length ? sheetGroup(t("taskRunHistory"), ...schedule.runs.map(run =>
+          sheetRow(dateTime(run.at), { description: run.note ? hostText(run.note) : translated("outcome", run.outcome), testID: "task-run-note" }))) : null,
         sheetGroup(null, h("button", { type: "button", className: "setting-row link-row destructive", "data-testid": "schedule-details-delete", onclick: async () => {
           if (await ask({ title: t("deleteScheduleQuestion"), message: t("deleteScheduleNote"), confirm: t("deleteSchedule"), destructive: true }) !== "confirm") return;
           await api(path, { method: "DELETE" }).then(() => { view.close(); void refresh(); }, failed);
@@ -498,7 +521,7 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
     view.dialog.replaceChildren(
       h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title", "data-testid": "schedule-title" }, schedule?.name ?? fallback),
         h("div", { className: "sheet-tools" },
-          schedule ? tool("pencil", t("edit"), "schedule-edit", () => void editSchedule(schedule, protectDraft), schedule.state === "running") : null,
+          schedule && !schedule.authorization ? tool("pencil", t("edit"), "schedule-edit", () => void editSchedule(schedule, protectDraft), schedule.state === "running") : null,
           schedule && (schedule.nextFireAt !== null || check) && (on || schedule.state === "paused") ? tool(on ? "pause" : "play", on ? t("pause") : t("resume"), "schedule-pause",
             () => void api(path, { method: "PUT", json: { enabled: !on } }).then(refresh, failed)) : null,
           tool("close", t("close"), "schedule-close", () => view.close()))),
@@ -620,6 +643,21 @@ export async function editSchedule(schedule?: ScheduleRow, protectDraft = false,
   const hasDeadline = h("input", { type: "checkbox", className: "switch", role: "switch", checked: deadline !== null, "aria-label": t("deadline"), "data-testid": "schedule-has-deadline" });
   const stopAfter = h("input", { className: "field", type: "datetime-local", min: localInput(Date.now()), value: localInput(deadline ?? Date.now() + 86_400_000) });
   const enabled = h("input", { type: "checkbox", className: "switch", role: "switch", checked: false, "data-testid": "schedule-enabled", "aria-label": t("automationEnableSchedule") });
+  const grants = !schedule && !space && document.documentElement.hasAttribute("data-task-grants");
+  const reviewTask = () => grants && repeat.value !== "once";
+  const save = () => t(reviewTask() ? "taskGrantSave" : "save");
+  const choices = ([["notify", "taskGrantNotify"], ["readTodos", "taskGrantReadTodos"], ["readGoals", "taskGrantReadGoals"],
+    ["createTodo", "taskGrantCreateTodo"]] as const).map(([operation, key]) => {
+    const label = t(key);
+    const control = h("input", { type: "checkbox", className: "switch", role: "switch", checked: operation === "notify",
+      "aria-label": label, "data-testid": `task-operation-${operation}` });
+    return { operation, control, row: h("label", { className: "switch-row" }, h("span", {}, label), control) };
+  });
+  const consent = h("section", { className: "editor-section", "data-testid": "task-grant-review" },
+    h("strong", {}, t("taskGrantTitle")), h("p", { className: "muted small" }, t("taskGrantReview")), ...choices.map(item => item.row));
+  const trigger = field(t("stopWhenOptional"), condition, "schedule-condition");
+  let choseActivation = false;
+  enabled.addEventListener("change", () => { choseActivation = true; });
   const rows = {
     seconds: field(t("everySecondsField"), seconds, "schedule-seconds"),
     runAt: field(t("runAt"), runAt, "schedule-run-at"),
@@ -636,6 +674,14 @@ export async function editSchedule(schedule?: ScheduleRow, protectDraft = false,
     rows.time.hidden = clockTime.disabled = value !== "daily" && value !== "weekly";
     if (rows.zone) rows.zone.hidden = rows.time.hidden;
     rows.stopAfter.hidden = stopAfter.disabled = !hasDeadline.checked;
+    consent.hidden = !reviewTask();
+    if (grants && !choseActivation) enabled.checked = reviewTask();
+    const confirm = repeat.closest("form")?.querySelector<HTMLButtonElement>("[data-testid=dialog-confirm]");
+    if (confirm) confirm.textContent = save();
+    const label = t(reviewTask() ? "taskGrantWhen" : "stopWhenOptional");
+    trigger.firstElementChild!.textContent = label;
+    condition.setAttribute("aria-label", label);
+    conditionNote.textContent = t(reviewTask() ? "taskGrantNote" : "conditionNote");
     conditionNote.hidden = !condition.value.trim();
   };
   for (const control of [repeat, hasDeadline]) control.addEventListener("change", sync);
@@ -646,13 +692,14 @@ export async function editSchedule(schedule?: ScheduleRow, protectDraft = false,
     if (!input.value || !Number.isFinite(value) || guarded && localInput(value) !== input.value) throw new Error(t("automationInvalidTime"));
     return value;
   };
-  return formDialog({ title: t(schedule ? "editSchedule" : "automationNewSchedule"), testID: "schedule-editor", confirm: t("save"), protectDraft: guarded,
-    message: guarded ? t("automationScheduleConsent") : undefined,
+  return formDialog({ title: t(schedule ? "editSchedule" : "automationNewSchedule"), testID: "schedule-editor", confirm: save, protectDraft: guarded,
+    message: guarded && !grants ? t("automationScheduleConsent") : undefined,
     content: h("div", { className: "schedule-editor" },
       h("div", { className: "editor-section" }, field(t("scheduleNameField"), name, "schedule-name"), field(t("schedulePrompt"), prompt, "schedule-prompt-field")),
       h("div", { className: "editor-section" }, field(t("repeat"), repeat, "schedule-repeat"), rows.seconds, rows.runAt, rows.day, rows.time, rows.zone),
-      h("div", { className: "editor-section" }, field(t("stopWhenOptional"), condition, "schedule-condition"), conditionNote,
+      h("div", { className: "editor-section" }, trigger, conditionNote,
         h("label", { className: "switch-row" }, h("span", {}, t("deadline")), hasDeadline), rows.stopAfter),
+      consent,
       schedule ? null : h("div", { className: "editor-section" }, h("label", { className: "switch-row" }, h("span", {}, t("automationEnableSchedule")), enabled))),
     submit: async () => {
       const [hour, minute] = clockTime.value.split(":").map(Number) as [number, number];
@@ -665,6 +712,7 @@ export async function editSchedule(schedule?: ScheduleRow, protectDraft = false,
         await api(schedule ? `/api/schedules/${encodeURIComponent(schedule.id)}` : "/api/schedules", { method: schedule ? "PATCH" : "POST",
           headers: schedule ? {} : { "idempotency-key": key }, json: { name: name.value, prompt: prompt.value,
             condition: condition.value.trim() || null, deadline: hasDeadline.checked ? instant(stopAfter) : null, recurrence: next,
+            ...reviewTask() ? { operations: choices.filter(choice => choice.control.checked).map(choice => choice.operation) } : {},
             ...(schedule ? {} : { enabled: enabled.checked, ...(space ? { space } : {}) }) } });
       } catch (error) {
         if (guarded && error instanceof TypeError) throw new Error(t(schedule ? "automationEditUnknown" : "automationSaveUnknown"));
@@ -677,7 +725,7 @@ export async function editSchedule(schedule?: ScheduleRow, protectDraft = false,
 
 export function scheduleListRow(schedule: ScheduleRow, refresh: () => void, options: { triggerLabel?: string; protectDraft?: boolean } = {}) {
   const action = (label: string, iconName: IconName, run: () => Promise<unknown>, testID: string): MenuItem => ({ label, icon: iconName, testID, run: () => void run().then(refresh, failed) });
-  const outcome = outcomeOf(schedule.lastOutcome), paused = schedule.state === "paused", finished = schedule.state === "completed" || schedule.state === "expired";
+  const outcome = outcomeOf(schedule.lastOutcome), paused = schedule.state === "paused", finished = schedule.state === "completed" || schedule.state === "expired" || !!schedule.authorization?.revokedAt;
   const failure = outcome === "failed" && schedule.lastError ? document.documentElement.hasAttribute("data-muse") ? hostText(schedule.lastError) : schedule.lastError : null;
   const base = `/api/schedules/${encodeURIComponent(schedule.id)}`;
   return h("div", { className: "row schedule-row", "data-testid": "schedule-row", "data-schedule": schedule.id, "data-automation-type": "schedule" },
@@ -691,7 +739,7 @@ export function scheduleListRow(schedule: ScheduleRow, refresh: () => void, opti
         schedule.lastRunAt ? h("div", { className: `small ${outcome === "failed" ? "error-text" : "muted"}` },
           [t("lastRun", { time: when(schedule.lastRunAt) }), outcome ? translated("outcome", outcome) : null, failure].filter(Boolean).join(" · ")) : null)),
     h("div", { className: "row-actions" }, more(schedule.name, "schedule-menu", () => [
-      ...(schedule.state === "running" ? [] : [{ label: t("edit"), icon: "pencil" as const, testID: "schedule-menu-edit", run: () => void editSchedule(schedule, options.protectDraft).then(saved => { if (saved) refresh(); }) }]),
+      ...(schedule.state === "running" || schedule.authorization ? [] : [{ label: t("edit"), icon: "pencil" as const, testID: "schedule-menu-edit", run: () => void editSchedule(schedule, options.protectDraft).then(saved => { if (saved) refresh(); }) }]),
       ...(finished ? [] : [action(t("runNow"), "play", () => api(`${base}/run`, { method: "POST" }).then(() => toast(t("scheduleStarted"))), "schedule-run"),
         action(paused ? t("resume") : t("pause"), paused ? "play" : "pause", () => api(base, { method: "PUT", json: { enabled: paused } }), "schedule-toggle")]),
       ...(schedule.conversationId !== null && schedule.conversationId !== undefined ? [{ label: t("openLastRun"), icon: "forward" as const, testID: "schedule-open", run: () => { location.hash = `#/c/${schedule.conversationId}`; } }] : []),

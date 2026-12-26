@@ -1,6 +1,7 @@
 import { OxError, type FunctionCall } from "@openox/agent/linux";
 import { Approvals, alwaysApproveAnswer, approvalAnswer, recordApproval, type ChatScope } from "./approvals";
 import { museParityEnabled, proactiveAgentEnabled, startWithoutCardEnabled } from "../config";
+import { FollowThroughRuns } from "./follow-through";
 
 export interface ApprovalRequest { action: string; title: string; disclosure?: string; args?: Record<string, unknown>; detailLimit?: 4_000 | 32_768;
   once?: boolean;
@@ -18,8 +19,9 @@ const sorted = (value: unknown): unknown => Array.isArray(value) ? value.map(sor
 
 export class FunctionApprovals {
   private approvals: Approvals;
+  private follows: FollowThroughRuns;
 
-  private constructor(state: string) { this.approvals = Approvals.for(state); }
+  private constructor(state: string) { this.approvals = Approvals.for(state); this.follows = FollowThroughRuns.for(state); }
 
   static for(state: string) {
     let store = stores.get(state);
@@ -31,6 +33,8 @@ export class FunctionApprovals {
 
   async require(call: FunctionCall, request: ApprovalRequest) {
     await this.approvals.load();
+    const job = this.follows.get(call.conversationId)?.task;
+    if (job) return job.authorize(call, request.action);
     if (museParityEnabled()) {
       const { purpose, ...rest } = request.args ?? call.args;
       const body = [typeof purpose === "string" ? purpose : "", request.disclosure ?? ""].filter(Boolean).join("\n") || request.title;

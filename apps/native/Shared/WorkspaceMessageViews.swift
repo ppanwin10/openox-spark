@@ -540,11 +540,12 @@ struct WorkspaceMessageMenu: View {
 extension WorkspaceClient.Block {
     var scopedPermission: Bool {
         kind.promptKind == "approval" && (kind.title == "Read a folder for this request" || kind.title == "Check Spaces and updates" ||
-            kind.title == "Share one window?" || kind.title == "Allow one Terminal step?")
+            kind.title == "Share one window?" || kind.title == "Allow one Terminal step?" || kind.title == "Allow this background task?")
     }
 
     func permissionText(_ text: String, ui: WorkspaceStrings) -> String {
         guard scopedPermission else { return text }
+        if kind.title == "Allow this background task?" { return ui.taskPermissionText(text) }
         return text.components(separatedBy: "\n").map { line in
             if line.isEmpty || line.hasPrefix("~/") || line.hasPrefix("\"") { return line }
             return ui.catalog(line)
@@ -740,7 +741,8 @@ struct WorkspaceDecisionCard: View {
             layout {
                 ForEach(Array((simple ? ["Deny", "Approve"] : prompt.options).enumerated()), id: \.offset) { index, option in
                     let approval = prompt.allowsCustomAnswer ? nil : WorkspaceClient.Chat.Approval(rawValue: option)
-                    let title = spaces != nil && approval == .always ? ui("Always allow listing Spaces") :
+                    let title = block.kind.title == "Allow this background task?" && approval == .approve ? ui("Allow for this task") :
+                        spaces != nil && approval == .always ? ui("Always allow listing Spaces") :
                         (spaces != nil || block.kind.title == "Allow one Terminal step?") && approval == .approve ? ui("Approve once") :
                         approval?.label(site: block.kind.persistentScope == "site", ui: ui) ?? option
                     Button { Task { await session.respond(to: chat, option: option, review: review) } } label: {

@@ -75,6 +75,7 @@ export async function createVM(context: VMContext, factories: readonly VMFactory
     conversationStopped: async id => { await Promise.all(modules.map(module => module.conversationStopped?.(id))); },
     spaceTask: call => modules.map(module => module.spaceTask?.(call)).find(Boolean),
     goalTask: id => modules.map(module => module.goalTask?.(id)).find(Boolean),
+    taskTools: id => modules.map(module => module.taskTools?.(id)).find(Boolean),
     routineTask: id => modules.some(module => module.routineTask?.(id) === true),
     ...(modules.some(module => module.beforeFunction) ? { beforeFunction: async (call: FunctionCall) => { for (const module of modules) await module.beforeFunction?.(call); } } : {}),
     ...(modules.some(module => module.afterFunction) ? { afterFunction: async (call: FunctionCall, result: unknown) => { for (const module of modules) await module.afterFunction?.(call, result); } } : {}),

@@ -1,5 +1,5 @@
 export { LinuxProfile, type ConversationSummary, type LinuxProfileOptions, type ModelChoice, type PendingPrompt, type RunOutcome, type StoredFile, type StreamUpdate, type ImportedFrom } from "./profile";
-export { checkedCall, directToolSource, goalTaskFunctions, linuxFunctions, OxError, scriptContracts } from "./functions";
+export { checkedCall, directToolSource, goalTaskFunctions, linuxFunctions, OxError, scriptContracts, taskOperations, type TaskOperation } from "./functions";
 export { folderRequestAction } from "./settings-contracts";
 export { desktopCheckSchema, terminalCheckSchema, type DesktopCheck, type TerminalCheck } from "./computer-use-contracts";
 export type { RunLimit, RunPause } from "./run-guard";

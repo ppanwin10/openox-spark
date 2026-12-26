@@ -693,6 +693,7 @@ details.code pre.result { color: var(--text-secondary); }
 .request-card.roomy .request-prompt, .request-card.roomy p.muted { overflow-wrap: anywhere; }
 .request-card.roomy .request-options .button { height: auto; min-height: 44px; padding-block: 10px; white-space: normal; text-align: start; overflow-wrap: anywhere; }
 .request-card.roomy .request-custom .button { min-height: 44px; }
+.request-card.task-review .request-prompt { font-size: 14px; line-height: 18px; }
 .request-card .stack .label { display: flex; align-items: center; gap: 6px; }
 .request-card .tag { margin-left: 0; }
 .request-card.resolved { padding: 10px 14px; border-radius: 18px; background: transparent; }
@@ -2779,6 +2780,12 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .task-history > svg { width: 12px; height: 12px; transition: transform 0.15s; }
 .task-history[aria-expanded="true"] > svg { transform: rotate(90deg); }
 .task-runs { display: grid; gap: 8px; margin: 8px 0 0; }
+.task-authorization { display: grid; gap: 10px; padding: 16px; margin-bottom: 12px; border-radius: 18px; background: var(--surface); overflow-wrap: anywhere; }
+.task-authorization h3, .task-revoked { margin: 0; font-size: 15px; font-weight: 600; }
+.task-scope { white-space: pre-wrap; font-size: 14px; line-height: 1.45; }
+.task-authorization .task-revoke { height: auto; min-height: 44px; white-space: normal; }
+.task-authorization + .task-history { height: 44px; }
+.task-authorization ~ .task-actions { margin-top: 12px; }
 .task-run { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
 .task-run > span:nth-child(2) { flex: 1; }
 .task-run-dot { width: 8px; height: 8px; border-radius: 50%; background: #2e9c4f; flex: none; }

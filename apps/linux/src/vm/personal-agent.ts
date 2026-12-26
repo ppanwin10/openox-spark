@@ -5,6 +5,7 @@ import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import { Approvals } from "./approvals";
 import type { VMContext, VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
+import { FollowThroughRuns } from "./follow-through";
 import { localTimeInstants, parseISODate, validTimeZone, validVisibility } from "./schedules-recurrence";
 import { isObject } from "./services/support";
 
@@ -149,7 +150,8 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
     catch (error) { throw error instanceof OxError ? new HTTPError(statuses[error.code] ?? 400, error.message) : error; }
   };
   const write = async (call: FunctionCall, title: string, operation: () => Promise<unknown>, proposal?: unknown) => {
-    if (planning && (await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot save persistent plans or preferences.");
+    const job = FollowThroughRuns.for(context.paths.state).get(call.conversationId)?.task;
+    if (planning && !job && (await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot save persistent plans or preferences.");
     const disclosure = planning ? reminderDisclosure(proposal) : undefined;
     await approvals.require(call, { action: call.name, title, ...(disclosure ? { disclosure } : {}) });
     call.signal.throwIfAborted();
@@ -194,7 +196,10 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
         const requestID = call.requestID;
         if (!requestID) throw new OxError("invalid_state", "This Todo creation has no Host request identity.");
         const value = planned(input(call));
-        return write(call, "Create a Todo", () => store().create(value, requestID, planning ? { conversationId: call.conversationId } : undefined), value);
+        const job = FollowThroughRuns.for(context.paths.state).get(call.conversationId)?.task;
+        const source = job ? job.schedule.conversationId : call.conversationId;
+        return write(call, "Create a Todo", () => store().create(value, requestID, planning && source !== null ? { conversationId: source } : undefined,
+          job ? { verify: () => { call.signal.throwIfAborted(); job.check(); } } : {}), value);
       },
       "ox.todo.update": async call => {
         const value = planned(input(call));

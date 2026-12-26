@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import CoreGraphics
+import CryptoKit
 import IOKit.pwr_mgt
 import OpenDirectory
 import ScreenCaptureKit
@@ -57,6 +58,23 @@ final class DesktopAgent {
     private var windowID: String?
     private var controlIDs: [AXUIElement: String] = [:]
     private var terminalTargets: [(window: AXUIElement, field: AXUIElement, id: String, expires: Date)] = []
+    private struct TaskWindow {
+        let window: AXUIElement
+        let terminal: AXUIElement?
+        let bar: AXUIElement?
+        let title: String
+        let id: String
+        let identity: String
+
+        func current(_ pid: pid_t?) -> Bool {
+            guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == pid,
+                  app.bundleIdentifier != Bundle.main.bundleIdentifier, app.bundleIdentifier != "com.openox.agent",
+                  DesktopOutline.element(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute) == window,
+                  DesktopOutline.string(window, kAXTitleAttribute) == title, !IsSecureEventInputEnabled(), !DesktopOutline.focusIsSecure() else { return false }
+            return terminal == nil || DesktopOutline.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) == terminal
+        }
+    }
+    private var taskWindows: [TaskWindow] = []
     private var usedStep: String?
     private var readiness: InputReadiness?
 
@@ -85,10 +103,24 @@ final class DesktopAgent {
         } else { invalidatePlan() }
         switch message["op"] as? String {
         case "observe": return await observe(message)
+        case "task_scroll": return scrollTask(message, stopped: stopped)
         case "open_app": return await openApp(message["app"] as? String ?? "", resolve: message["resolve"] as? Bool == true)
         case "act": return await act(message, stopped: stopped)
         default: return Self.failure("failed", "Unknown command.")
         }
+    }
+
+    private func scrollTask(_ message: [String: Any], stopped: () -> Bool) -> [String: Any] {
+        guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), let key = message["taskWindow"] as? String,
+              let target = taskWindows.first(where: { $0.id == key }), let bar = target.bar,
+              let pid = (message["pid"] as? NSNumber)?.int32Value, target.current(pid),
+              let delta = message["deltaY"] as? Int, delta == 1 || delta == -1 else { return Self.failure("window_changed") }
+        let fresh = DesktopOutline.read(NSWorkspace.shared.frontmostApplication, limit: 500, reviewWindow: true, watchWindow: true)
+        guard !fresh.truncated, !fresh.protectedContent, fresh.checkedWindow == target.window,
+              fresh.verticalScrollBars == [bar], target.current(pid), !stopped() else { return Self.failure("window_changed") }
+        let action = delta > 0 ? kAXIncrementAction : kAXDecrementAction
+        guard AXUIElementPerformAction(bar, action as CFString) == .success else { return Self.failure("unavailable") }
+        return ["ok": true, "data": ["taskWindow": key, "scrolled": true]]
     }
 
     private func observe(_ message: [String: Any]) async -> [String: Any] {
@@ -99,12 +131,35 @@ final class DesktopAgent {
         observations += 1
         let checking = message["checkedPlan"] != nil
         let reviewWindow = checking && message["reviewWindow"] as? Bool == true
+        let watching = message["watchWindow"] as? Bool == true && !screenshot && !reviewWindow
+        let expected = message["watchIdentity"] as? String
+        if let expected {
+            guard watching, let target = taskWindows.first(where: { $0.identity == expected }),
+                  target.current((message["pid"] as? NSNumber)?.int32Value) else { return Self.failure("window_changed") }
+        }
         let watchTerminal = message["watchTerminal"] as? Bool == true && message["terminalProgress"] as? Bool == true && !screenshot
         let previous = outline.checkedWindow
         outline = DesktopOutline.read(NSWorkspace.shared.frontmostApplication, limit: limit, prefix: "o\(observations)e", checked: checking,
-                                      visibleTerminal: message["visibleTerminal"] as? Bool == true, reviewWindow: reviewWindow || watchTerminal,
-                                      terminalProgress: message["terminalProgress"] as? Bool == true)
+                                      visibleTerminal: message["visibleTerminal"] as? Bool == true, reviewWindow: reviewWindow || watchTerminal || watching,
+                                      terminalProgress: message["terminalProgress"] as? Bool == true, watchWindow: watching)
         var data = outline.json
+        if watching, let app = outline.app, let window = outline.checkedWindow, let title = outline.windowTitle,
+           !outline.truncated, !outline.protectedContent, !title.isEmpty {
+            let terminal = app.bundleIdentifier == "com.apple.Terminal"
+            let field = terminal ? outline.currentTerminalFocus(app.processIdentifier, target: nil, starting: true) : nil
+            let bar = outline.verticalScrollBars.count == 1 ? outline.verticalScrollBars.first : nil
+            let prior = taskWindows.firstIndex { $0.window == window && $0.terminal == field && $0.title == title }
+            let id = prior.map { taskWindows.remove(at: $0).id } ?? UUID().uuidString
+            let identity = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+            let target = TaskWindow(window: window, terminal: field, bar: bar, title: title, id: id, identity: identity)
+            if (!terminal || field != nil) && target.current(app.processIdentifier) && (expected == nil || identity == expected) {
+                if taskWindows.count >= 100 { taskWindows.removeFirst() }
+                taskWindows.append(target)
+                data["taskWindow"] = id
+                data["canScroll"] = bar != nil
+            }
+        }
+        if expected != nil && data["taskWindow"] == nil { return Self.failure("window_changed") }
         if watchTerminal, !outline.truncated, !outline.protectedContent, let window = outline.checkedWindow,
            let field = outline.currentTerminalFocus(outline.app?.processIdentifier, target: nil, starting: true) {
             terminalTargets.removeAll { $0.expires <= Date() }

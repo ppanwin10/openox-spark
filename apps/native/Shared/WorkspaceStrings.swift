@@ -32,6 +32,17 @@ nonisolated struct WorkspaceStrings: Equatable, Sendable {
         return String(localized: LocalizedStringResource(String.LocalizationValue(stringLiteral: key), locale: locale))
     }
 
+    func taskPermissionText(_ text: String) -> String {
+        text.components(separatedBy: "\n").map { line in
+            if line.isEmpty || line.hasPrefix("\"") { return line }
+            let parts = line.split(separator: " ")
+            if parts.count == 3, parts[0] == "every", parts[2] == "seconds", let seconds = Int(parts[1]) {
+                return WorkspaceClient.ScheduledTask.Recurrence.interval(seconds).description(self)
+            }
+            return catalog(line)
+        }.joined(separator: "\n")
+    }
+
     func error(_ error: Error) -> String {
         self(Self.failure(error))
     }

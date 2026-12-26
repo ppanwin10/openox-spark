@@ -1,5 +1,5 @@
 import { Value } from "typebox/value";
-import type { TSchema } from "typebox";
+import { Type, type TSchema } from "typebox";
 import { contracts } from "../../functions/contracts";
 import { guidanceText } from "../../core/guidance-texts";
 import linux from "./linux-contracts.json";
@@ -33,11 +33,13 @@ export const planningDirectFunctions = [
   "ox.discovery.propose",
   "ox.todo.list", "ox.todo.create", "ox.todo.update", "ox.todo.preferences",
   "ox.goal.list", "ox.goal.create", "ox.goal.update",
-  "ox.schedule.create", "ox.schedule.list", "ox.schedule.enable", "ox.schedule.report",
+  "ox.schedule.create", "ox.schedule.list", "ox.schedule.enable", "ox.schedule.report", "ox.schedule.event",
 ] as const;
 export const browserJobFunctions = ["ox.web.browser.interact", "ox.web.browser.readText", "ox.web.browser.signIn", "ox.web.browser.humanCheck", "ox.web.browser.waitForUserInteraction",
   "ox.web.browser.extensions.install", "ox.web.browser.extensions.list", "ox.web.browser.extensions.remove"] as const;
 export const computerUseFunctions = ["ox.computer.observe", "ox.computer.act", "ox.computer.open_app", "ox.computer.unlock", "ox.computer.plan", "ox.computer.fill"] as const;
+export const taskOperations = ["observeWindow", "scrollWindow", "readTodos", "readGoals", "createTodo", "notify"] as const;
+export type TaskOperation = typeof taskOperations[number];
 /** Decision 0082 (12b): This iPhone's own tools. */
 export const phoneFunctions = ["ox.phone.needsComputer"] as const;
 /** Decision 0082 (12b): reminders on This iPhone, where the proactive agent (and its planning tools) isn't on. */
@@ -114,7 +116,8 @@ export function directToolGuidance(names: readonly string[]) {
 }
 const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.service.create"];
 const scheduleCreate = contracts["ox.schedule.create"];
-const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema, terminalCheck: terminalCheckSchema, desktopCheck: desktopCheckSchema };
+const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema, terminalCheck: terminalCheckSchema, desktopCheck: desktopCheckSchema,
+  taskOperations: { type: "array", items: { type: "string", enum: taskOperations } }, revoked: { type: "boolean" } };
 const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...fileContracts, ...searchContracts, ...phoneContracts, ...codingContracts, ...recallContracts, ...childrenContracts,
   ...settingsContracts,
   "ox.schedule.create": { ...scheduleCreate,
@@ -125,6 +128,11 @@ const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, 
   "ox.schedule.list": { ...contracts["ox.schedule.list"], outputSchema: { ...contracts["ox.schedule.list"].outputSchema,
     items: { ...scheduleCreate.outputSchema, properties: scheduleFields } } },
   "ox.schedule.report": goalReportContract,
+  "ox.schedule.event": {
+    description: "Report whether this recurring task's trigger matched the current observation. Only run approved effects if accepted is true. This does not end the task.",
+    inputSchema: Type.Object({ purpose: Type.String({ minLength: 1, maxLength: 80 }), matched: Type.Boolean() }, { additionalProperties: false }),
+    outputSchema: Type.Object({ accepted: Type.Boolean() }, { additionalProperties: false }),
+  },
   "ox.secret.add": { ...secretAdd, description: `${secretAdd.description} This Linux Host also accepts legacy calls without type for a generic secret form.`,
     inputSchema: { ...secretAdd.inputSchema, required: secretAdd.inputSchema.required.filter(key => key !== "type") } },
   "ox.service.create": { ...serviceCreate, description: `${serviceCreate.description} Legacy Linux calls may omit name; new calls should provide it.`,
@@ -148,7 +156,7 @@ const productSchema = { type: "object", description: "The product and price this
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 /** Contract variants a Host's gates choose. */
-export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; watchPreflight?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean };
+export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; watchPreflight?: boolean; taskGrants?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean };
 /** Decision 0093 (OPENOX_COMPUTER_TRUST): where a key goes, and what the Host asks before on this computer, as it is with the gate. */
 const trustedActs = new WeakMap<Contract, Contract>();
 function trustedAct(contract: Contract): Contract {
@@ -219,6 +227,21 @@ const untilDone = (contract: Contract, desktop: boolean, preflight: boolean) => 
         app: { type: "string", minLength: 1, maxLength: 200, description: "The app, named as computer use names it (for example Terminal)." },
         text: { type: "string", minLength: 1, maxLength: 4000, description: "The exact text to type, one line, character for character as it appears in prompt." },
         key: { type: "string", minLength: 1, maxLength: 100, description: "The key that sends it, such as Enter." } } } } } as unknown as TSchema };
+const recurringContracts = new WeakMap<Contract, Contract>();
+function recurringContract(contract: Contract) {
+  const previous = recurringContracts.get(contract);
+  if (previous) return previous;
+  const schema = contract.inputSchema as unknown as { properties: Record<string, unknown> };
+  const result = { ...contract, description: "Create a schedule. One-time reminders use once and fireAt. Recurring interval, daily or weekly tasks get a single task-wide review. A condition triggers each new event; deadline is an ISO timestamp. Specify all needed operations and watchObservation for a window. Use finishAfterFirst only for a requested one-time wait. Never use asked for recurring work. Goal watches use goalId and their own review.",
+    inputSchema: { ...contract.inputSchema, properties: { ...schema.properties,
+      finishAfterFirst: { type: "boolean", description: "Only for an explicit one-time wait ending after the first match." },
+      operations: { type: "array", uniqueItems: true, maxItems: taskOperations.length, items: { type: "string", enum: taskOperations },
+        description: "All extra operations for this recurring task. Omit for notification only. Window operations require a current observation. No arbitrary input or destructive actions." },
+      watchObservation: { type: "string", minLength: 1, maxLength: 96, description: "Current app window's observation from this direct request with screenshot false." },
+    } } as unknown as TSchema };
+  recurringContracts.set(contract, result);
+  return result;
+}
 function contractFor(name: string, supported: ReadonlySet<string>, options: ContractOptions = {}): Contract {
   if (options.nonblockingHandoffs) return withHandBack(name, contractFor(name, supported, { ...options, nonblockingHandoffs: false }));
   if (options.computerTrust && name === "ox.computer.act") return trustedAct(contractFor(name, supported, { ...options, computerTrust: false }));
@@ -228,7 +251,10 @@ function contractFor(name: string, supported: ReadonlySet<string>, options: Cont
   if (supported.has("ox.skill.update") && Object.hasOwn(personalSkillContracts, name)) return personalSkillContracts[name as keyof typeof personalSkillContracts];
   // Decision 0106: where children are offered, start hands a task to a child of this chat.
   if (name === "ox.conversation.start" && supported.has("ox.conversation.wait")) return childStart as unknown as Contract;
-  if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract, options.desktopProgress === true, options.watchPreflight === true);
+  if (name === "ox.schedule.create") {
+    const create = options.followThroughUntilDone ? untilDone(contract, options.desktopProgress === true, options.watchPreflight === true) : contract;
+    return options.taskGrants ? recurringContract(create) : create;
+  }
   if (options.clearTools && name === "ox.service.inspect") return withActionIndex(contract);
   if (name === "ox.web.fetch" && supported.has("ox.shop.search")) {
     const output = contract.outputSchema as unknown as { properties: Record<string, unknown> };

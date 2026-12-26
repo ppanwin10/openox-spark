@@ -20,6 +20,7 @@ nonisolated struct DesktopOutline {
 
     var app: NSRunningApplication?
     var checkedWindow: AXUIElement?
+    var verticalScrollBars: [AXUIElement] = []
     var windowTitle: String?
     var elements: [Element] = []
     var truncated = false
@@ -31,7 +32,7 @@ nonisolated struct DesktopOutline {
     /// Walks the focused window of `app`: at most `limit` elements and a bounded number of visits, so a huge window can't stall the bridge.
     /// IDs carry `prefix`, unique per observation, so the Host can tell an ID from an older observation.
     static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e", checked: Bool = false,
-                     visibleTerminal: Bool = false, reviewWindow: Bool = false, terminalProgress: Bool = false) -> DesktopOutline {
+                     visibleTerminal: Bool = false, reviewWindow: Bool = false, terminalProgress: Bool = false, watchWindow: Bool = false) -> DesktopOutline {
         var outline = DesktopOutline(app: app)
         guard let app else { return outline }
         let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -39,7 +40,7 @@ nonisolated struct DesktopOutline {
         let focused = element(root, kAXFocusedWindowAttribute)
         let terminal = visibleTerminal && app.bundleIdentifier == "com.apple.Terminal"
         guard let window = focused ?? (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.first else { return outline }
-        if checked || terminal && terminalProgress { outline.checkedWindow = focused }
+        if checked || terminal && terminalProgress || watchWindow { outline.checkedWindow = focused }
         outline.windowTitle = string(window, kAXTitleAttribute)
         let display = CGDisplayBounds(CGMainDisplayID())
         var visits = 0
@@ -49,6 +50,12 @@ nonisolated struct DesktopOutline {
             guard depth < 40, visits < 4000 else { if reviewWindow { outline.truncated = true }; return }
             guard !outline.truncated, seen.insert(node).inserted else { return }
             let role = string(node, kAXRoleAttribute)
+            if watchWindow, role == kAXScrollAreaRole,
+               let bar = element(node, kAXVerticalScrollBarAttribute), string(bar, kAXRoleAttribute) == kAXScrollBarRole,
+               element(bar, kAXWindowAttribute) == focused, attribute(bar, kAXEnabledAttribute) as? Bool == true,
+               let bounds = frame(of: bar), bounds.width > 0, bounds.height > 0, display.intersects(bounds) {
+                outline.verticalScrollBars.append(bar)
+            }
             if reviewWindow && (role == nil || role == kAXSheetRole || role == "AXSecureTextField" || string(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole) {
                 outline.protectedContent = true
             }
