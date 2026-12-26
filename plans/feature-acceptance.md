@@ -29,6 +29,9 @@ Run in isolated Apple clients against an actual paired test Host. `OX_NATIVE_WOR
 | RKI-03 | Use Trackpad, Touch, Zoom, Mac moves, the displays, Gestures, the Keyboard toggle and Done. | Viewer-only actions never reach the desktop. Verify actual input for gestures and shortcuts. Keyboard dismissal is intentional. |
 | RKI-04 | Compare watch-only and control, Hand back, background, reconnect and an unavailable display. Check legacy control and hardware input. | Keep input scoped to the live controlling viewer, release held state and do not change the original control or lock rules. |
 | RKI-05 | Start on the initial chat with no URL fragment. Enter full-screen control, open Keyboard, then Done. Compare a side chat and direct Computer entry. | Restore the originating chat and its unsent draft, or the Computer page only if that is where control began. |
+| RKI-06 | Switch app, Tab, select by touch or mouse, use Escape, type or choose another Mac shortcut. | Release temporary Command in order. Subsequent input is unmodified unless the viewer deliberately holds a modifier. |
+| RKI-07 | Cancel a gesture, leave the keyboard, lose focus, hand back, lock or reconnect. | Do not leave or reassert a temporary hold. Explicit sticky and hardware keys retain their own semantics. |
+| RKI-08 | Compose and correct Pinyin before confirming, cancelling or leaving. | Visible local marked text on an unlocked display only, no early or double delivery, no lingering spelling. |
 
 ## Locked Mac in iPhone control (NQU)
 

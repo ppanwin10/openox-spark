@@ -6825,6 +6825,96 @@ test("App shell RKI-02 non-cancelable mobile input commits once, then a composed
   });
 }, 60_000);
 
+test("App shell RKI-06/07 switching holds Command only through navigation and releases before the next operation", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    for (const phone of [true, false]) {
+      const page = await open(phone ? 390 : 1210, { hash: "#/computer", phone, touch: phone, native: phone, reducedMotion: true });
+      try {
+        await takeControl(page);
+        const key = (name: string) => page.getByTestId(`control-key-${name}`), field = page.getByTestId("control-typing");
+        const start = async () => {
+          const mark = bridgeMessages.length;
+          await page.getByTestId("control-mac").click();
+          await page.getByTestId("control-mac-switch-app").click();
+          await until(async () => inputs(bridgeMessages, mark).some(e => e.key === "Tab"), "switcher");
+          expect(await key("Meta").getAttribute("aria-pressed")).toBe("true");
+          return mark;
+        };
+        const read = (mark: number) => inputs(bridgeMessages, mark).filter(e => e.kind !== "move")
+          .map(e => e.held ? `held:${e.held.join("+")}` : e.key ?? e.text ?? e.kind);
+        for (const method of phone ? ["trackpad", "touch"] : ["mouse"]) {
+          if (method === "touch") await page.getByTestId("control-way").click();
+          const mark = await start();
+          await key("Tab").click();
+          const box = await stageBox(page), x = box.x + box.width / 2, y = box.y + box.height / 2;
+          if (phone) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
+          await until(async () => read(mark).includes("up"), "pointer release");
+          await until(async () => read(mark).includes("held:"), "switcher Command release", 2_000);
+          expect(read(mark)).toEqual(["held:Meta", "Tab", "Tab", "down", "up", "held:"]);
+          expect(await key("Meta").getAttribute("aria-pressed")).toBe("false");
+        }
+        for (const action of ["Escape", "letter", "other shortcut", "blur"]) {
+          const mark = await start();
+          if (action === "Escape") await key("Escape").click();
+          if (action === "letter") { await field.focus(); await page.keyboard.insertText("q"); }
+          if (action === "other shortcut") {
+            await page.getByTestId("control-mac").click();
+            await page.getByTestId("control-mac-show-desktop").click();
+          }
+          if (action === "blur") await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+          const expected = ["held:Meta", "Tab", ...action === "Escape" ? ["Escape"] : [], "held:",
+            ...action === "letter" ? ["q"] : action === "other shortcut" ? ["F11"] : []];
+          await until(async () => read(mark).length >= expected.length, action, 2_000);
+          expect(read(mark)).toEqual(expected);
+          expect(await key("Meta").getAttribute("aria-pressed")).toBe("false");
+        }
+        await page.getByTestId("control-done").click();
+      } finally { await page.context().close(); }
+    }
+  });
+}, 90_000);
+
+test("App shell RKI-08 marked letters are visible locally until commit, not sent twice or left behind", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const page = await open(375, { hash: "#/computer", phone: true, native: true, language: "zh", dark: true });
+    try {
+      await takeControl(page);
+      await page.getByTestId("control-keyboard").tap();
+      const field = page.getByTestId("control-typing"), mark = bridgeMessages.length;
+      const compose = (value: string) => field.evaluate((node, value) => {
+        const field = node as HTMLTextAreaElement;
+        field.dispatchEvent(new CompositionEvent("compositionstart"));
+        field.value = "\u200b" + value;
+        field.dispatchEvent(new CompositionEvent("compositionupdate", { data: value }));
+        field.dispatchEvent(new InputEvent("input", { inputType: "insertCompositionText", isComposing: true, data: value }));
+      }, value);
+      const end = (data: string) => field.evaluate((node, data) => {
+        node.dispatchEvent(new CompositionEvent("compositionend", { data }));
+        if (data) {
+          (node as HTMLTextAreaElement).value = "\u200b" + data;
+          node.dispatchEvent(new InputEvent("input", { inputType: "insertFromComposition", data }));
+        }
+      }, data);
+      await compose("pin yin");
+      const spelling = page.getByText("pin yin", { exact: true });
+      expect(await spelling.isVisible()).toBeTrue();
+      expect(await field.evaluate(node => document.activeElement === node)).toBeTrue();
+      await shot(page, "rki08-marked");
+      expect(inputs(bridgeMessages, mark)).toEqual([]);
+      await end("拼音");
+      await until(async () => inputs(bridgeMessages, mark).some(e => e.text), "committed word");
+      expect(await spelling.count()).toBe(0);
+      await compose("cancelled");
+      await end("");
+      await compose("still typing");
+      await field.blur();
+      expect(await page.getByTestId("control-view").innerText()).not.toContain("still typing");
+      await page.getByTestId("control-done").tap();
+      expect(inputs(bridgeMessages, mark)).toEqual([{ type: "text", text: "拼音" }]);
+    } finally { await page.context().close(); }
+  });
+}, 60_000);
+
 test("App shell RKI-04 a shortcut typed in control must never open workspace Search or Settings", async () => {
   await fixture(true, async ({ open, bridgeMessages }) => {
     const page = await open(390, { hash: "#/computer", phone: true, native: true });
