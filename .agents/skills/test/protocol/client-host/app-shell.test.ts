@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { link, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deflateSync, inflateSync } from "node:zlib";
+import { inflateSync } from "node:zlib";
+import { noisePNG } from "./fixtures/noise-png";
 import { ROOT } from "../../../../lib.ts";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import { Host } from "../../../../../apps/linux/src/host";
@@ -10921,25 +10922,6 @@ test("App shell CF-25d (decision 0107, 2b-4) a page the Host itself serves 31 da
 }, 180_000);
 
 // Decision 0107 (0105, step 2, 2c): the files opened on a device, kept with a full copy.
-/** A PNG of noise (from `seed`), `width` by `height`: about as large as its pixels, as noise doesn't compress. */
-function noisePNG(width: number, height: number, seed: number) {
-  const row = width * 3 + 1, raw = Buffer.alloc(row * height);
-  let state = seed >>> 0;
-  for (let at = 0; at < raw.length; at++) if (at % row) { state = (Math.imul(state, 1103515245) + 12345) >>> 0; raw[at] = state >>> 24; }
-  const chunk = (type: string, data: Buffer) => {
-    const head = Buffer.alloc(8), tail = Buffer.alloc(4);
-    head.writeUInt32BE(data.length);
-    head.write(type, 4, "latin1");
-    tail.writeUInt32BE(Bun.hash.crc32(Buffer.concat([head.subarray(4), data])) >>> 0);
-    return Buffer.concat([head, data, tail]);
-  };
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(width, 0);
-  header.writeUInt32BE(height, 4);
-  header[8] = 8;
-  header[9] = 2;
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
-}
 /** A WAV of `bytes`: a quiet tone (`pitch` tells one from another), 8 kHz mono. */
 function toneWAV(bytes: number, pitch = 4) {
   const samples = bytes - 44, wav = Buffer.alloc(bytes);

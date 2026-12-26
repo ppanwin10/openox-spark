@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, type Fixture } from "./fixtures/model-browser";
+import { noisePNG } from "./fixtures/noise-png";
 import { completions, native } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import { callTool, deepseekChat, newChat, textOf, view, type Wire } from "./fixtures/held-model";
@@ -738,6 +739,124 @@ test("SR-01 with the gate off, or without the first gate, a message that asks fo
     expect("sendWhileWorking" in features).toBe(false);
   }, { ...on, OPENOX_MUSE_PARITY: "0" }, alone);
 }, 120_000);
+
+const longChat = { ...on, OPENOX_RUN_LIMITS: "1", OPENOX_RUN_LIMIT_STEPS: "6", OPENOX_LIGHT_LONG_CHATS: "1" };
+test("LCX-01/03: a large attached image and a correction reach work once, not a repeated classification", async () => {
+  const routes: Sent[] = [], work: Sent[] = [], gate = Promise.withResolvers<void>();
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
+    const input = await request.json() as Sent;
+    if (classifying(input)) {
+      routes.push(input);
+      await gate.promise;
+      return callTool("ox_evidence_route", { kind: "direct", language: "en" });
+    }
+    work.push(input);
+    return completions(`Read ${work.length}`);
+  } });
+  try {
+    await fixture(async f => {
+      await f.host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"], images: true });
+      const { id } = await f.json<{ id: number }>("/api/conversations/main", "POST", {});
+      const path = `conversations/${id}/Map.png`, png = noisePNG(640, 560, 47), encoded = png.toString("base64");
+      expect(encoded.length).toBeGreaterThan(1_048_576);
+      await f.host.profile.writeFile(path, png);
+      await f.json(messages(id), "POST", { text: "Inspect the map", attachments: [path] });
+      try {
+        expect(await f.until(async () => routes.length, n => n > 0)).toBe(1);
+        expect((await steer(f, id, "check the green corner")).response.status).toBe(202);
+      } finally { gate.resolve(); }
+      const done = await idle(f, id);
+      expect([done.busy, routes.length, work.length, answers(done)]).toEqual([false, 1, 1, ["Read 1"]]);
+      const sent = JSON.stringify(users(work[0]!));
+      expect(sent.includes(encoded)).toBeTrue();
+      expect(sent.includes("check the green corner")).toBeTrue();
+      expect(sent.indexOf("Inspect the map")).toBeLessThan(sent.indexOf("check the green corner"));
+      for (const text of ["next question", "latest instruction"]) {
+        await f.json(messages(id), "POST", { text });
+        expect((await idle(f, id)).busy).toBeFalse();
+      }
+      expect([routes.length, work.length, JSON.stringify(users(routes[1]!)).includes(encoded), JSON.stringify(users(work[2]!)).includes(encoded)]).toEqual([3, 3, false, false]);
+      expect(words(users(work[2]!).at(-1))).toBe("latest instruction");
+      expect(said(await view(f, id))).toContain("check the green corner");
+      expect((await f.host.profile.openFile(path)).entry.size).toBe(png.length);
+    }, longChat, alone);
+  } finally { gate.resolve(); model.stop(true); }
+}, 60_000);
+
+test("LCX-02: repeated invalid routing stops before consuming the work allowance, then a new request can run", async () => {
+  await fixture(async f => {
+    await useRouted(f);
+    const chat = await newChat(f);
+    let attempts = 0, work = 0;
+    f.on(deepseekChat, hit => {
+      const input = JSON.parse(hit.body) as Sent;
+      if (!classifying(input)) { work++; return completions("Ready"); }
+      const broken = words(users(input).at(-1)) === "unclassifiable";
+      if (broken) attempts++;
+      return callTool("ox_evidence_route", { kind: broken ? "invalid" : "direct", language: "en" });
+    });
+    await f.json(messages(chat), "POST", { text: "unclassifiable" });
+    const stopped = await idle(f, chat);
+    expect([stopped.busy, attempts, work, !!stopped.error]).toEqual([false, 2, 0, true]);
+    await f.json(messages(chat), "POST", { text: "new request" });
+    const next = await idle(f, chat);
+    expect([next.busy, answers(next), work]).toEqual([false, ["Ready"], 1]);
+  }, longChat, alone);
+}, 60_000);
+
+test("LCX-02a: the original scope survives more than 256 entries in one run", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f), chat = await newChat(f);
+    model.plan = () => model.work.length <= 130 ? run("return 7") : undefined;
+    await f.host.submit(chat, "check each sample");
+    const state = await idle(f, chat);
+    const last = model.work.at(-1)!;
+    expect([state.busy, model.routes.length, answers(state), Reflect.get(last, "tool_choice") === "required"]).toEqual([false, 1, ["Answer 131"], false]);
+  }, { ...longChat, OPENOX_RUN_LIMIT_STEPS: "140" }, alone);
+}, 150_000);
+
+test("LCX-03: older bulky tool output shrinks only in working context; keep the call, latest result and user instructions", async () => {
+  const sizes: number[] = [];
+  for (const enabled of [false, true]) await fixture(async f => {
+    const model = await useRouted(f), chat = await newChat(f);
+    model.plan = request => stepped(request) ? undefined : run(words(users(request).at(-1)) === "old turn" ? `return "a".repeat(12000)` : `return "fresh-result"`);
+    for (const text of ["old turn", "keep the changes", "latest task"]) {
+      await f.json(messages(chat), "POST", { text });
+      expect((await idle(f, chat)).busy).toBeFalse();
+    }
+    const final = model.work.at(-1)!, wire = JSON.stringify(final.messages);
+    sizes.push(Buffer.byteLength(wire));
+    expect(wire).toContain("fresh-result");
+    expect(users(final).map(words)).toEqual(["old turn", "keep the changes", "latest task"]);
+    const ids = final.messages.flatMap(m => (Reflect.get(m, "tool_calls") ?? []).map((call: { id: string }) => call.id));
+    expect(final.messages.filter(m => m.role === "tool").map(m => Reflect.get(m, "tool_call_id"))).toEqual(ids);
+    expect(JSON.stringify(model.work[1]!.messages).includes("a".repeat(10_000))).toBeTrue();
+    expect(said(await view(f, chat))).toEqual(["old turn", "keep the changes", "latest task"]);
+  }, { ...longChat, OPENOX_LIGHT_LONG_CHATS: enabled ? "1" : "0" }, alone);
+  console.log("PROOF earlier tool output, wire bytes off/on", sizes);
+  expect(sizes[1]!).toBeLessThan(sizes[0]! - 8_000);
+}, 90_000);
+
+test("LCX-04: a main-chat correction, unrelated conversation and a scheduled job retain independent inputs", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f);
+    const main = (await f.json<{ id: number }>("/api/conversations/main", "POST", {})).id, side = await newChat(f), job = await newChat(f);
+    model.hold();
+    const tasks = [f.host.submit(main, "main trace"), f.host.submit(side, "side trace"),
+      f.host.submit(job, "scheduled trace", [], undefined, undefined, { id: crypto.randomUUID(), active: () => true })];
+    try {
+      expect(await f.until(async () => model.work.length, n => n === 3)).toBe(3);
+      expect((await view(f, job)).steerable).toBeUndefined();
+      expect((await steer(f, main, "green only")).response.status).toBe(202);
+    } finally { model.release(); }
+    await Promise.all(tasks);
+    expect([model.routes.length, model.work.length]).toEqual([3, 6]);
+    const delivered = model.work.filter(stepped).map(req => users(req).map(words).join("/").split(note)[0]).sort();
+    expect(delivered).toEqual(["main trace/green only", "scheduled trace", "side trace"]);
+    for (const chat of [main, side, job]) expect(answers(await view(f, chat))).toHaveLength(1);
+  }, longChat, alone);
+}, 60_000);
 
 test("SR-02 a steer sent while the run works is read at its next step: after the tool's result, in the same request, as the person's words and then the fixed sentence", async () => {
   await fixture(async f => {
