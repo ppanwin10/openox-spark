@@ -20,6 +20,13 @@ Run in isolated Apple clients against an actual paired test Host. `OX_NATIVE_WOR
 | NWP-05–06 | Hover, switch agent tabs and move the Mac window from inert chrome, including while reading chat | No URL preview or unwanted selection. Check the moving selection, active tab content, keyboard and reduced motion, cursor and actual window position. |
 | NWP-07–08 | Mac and paired iPhone, browser control, real gestures and rendered captures | Confirm live data, controls, layout and timing. Record gaps, including any unsupported interactions. |
 
+## macOS's own password prompts (SPP)
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| SPP-01 | Let the assistant type, or press a key that types, while a Keychain or administrator prompt is in front, without looking at it first. | Nothing is typed. The person gets the "Your turn" card. |
+| SPP-02 | In control from a device, type the password into that prompt and press Return. | Accepted, as at the Mac's own keyboard. |
+
 ## Paired phone keyboard and controls (RKI)
 
 | Case | Journey | Required outcome |

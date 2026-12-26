@@ -1397,6 +1397,19 @@ test("Computer use CU-08 the assistant never types into a password, code or othe
   });
 }, 60_000);
 
+test.if(process.platform === "darwin")("SPP-01 the Mac app counts macOS's own password prompts as password fields, though macOS won't say what has focus there", async () => {
+  const work = await mkdtemp(join(tmpdir(), "system-prompt-"));
+  try {
+    const tool = join(work, "check");
+    const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor", "-module-cache-path", join(work, "modules"),
+      join(ROOT, "apps/native/macOS/DesktopOutline.swift"), join(import.meta.dir, "fixtures/system-prompt.swift"), "-o", tool], { stderr: "inherit" });
+    expect(await compile.exited).toBe(0);
+    const child = Bun.spawn([tool, "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent", "com.apple.TextEdit"], { stdout: "pipe", stderr: "inherit" });
+    expect(await new Response(child.stdout).json()).toEqual([true, true, false]);
+    expect(await child.exited).toBe(0);
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 90_000);
+
 test("Computer use CU-07 Move to Trash (also in a Chinese Finder), a Terminal command, a System Settings change and an installer each ask first in one card naming the app; nothing reaches the bridge before Approve", async () => {
   await fixture({}, async ({ host, bridge, chat }) => {
     const mac = await bridge();

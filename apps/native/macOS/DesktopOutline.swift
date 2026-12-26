@@ -220,8 +220,10 @@ nonisolated struct DesktopOutline {
         return attribute(focused, kAXValueAttribute) as? String
     }
 
-    /// Whether keyboard focus is in a password field, wherever it is.
-    static func focusIsSecure() -> Bool {
+    /// Whether keyboard focus is in a password field, wherever it is. macOS doesn't tell other apps which control has focus in its own password prompts
+    /// (Keychain, an administrator's approval), so one of those in front always counts.
+    static func focusIsSecure(front: String? = NSWorkspace.shared.frontmostApplication?.bundleIdentifier) -> Bool {
+        if front == "com.apple.SecurityAgent" || front == "com.apple.LocalAuthentication.UIAgent" { return true }
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 1)
         guard let focused = element(system, kAXFocusedUIElementAttribute) else { return false }
