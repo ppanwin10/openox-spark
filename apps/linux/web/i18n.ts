@@ -7763,6 +7763,6 @@ export function hostText(text: string | undefined) {
     if (text === en.desktopReadFailure) return t("desktopReadFailure");
   }
   const shown = text && locale === "zh-Hans" ? text.split("\n").map(hostLine).join("\n") : text;
-  // iPhones draw a bare Return arrow as an emoji tile; this asks for the plain letter form.
-  return shown?.replace(/↩(?!\uFE0E)/g, "↩\uFE0E");
+  // iPhones draw ↩ as an emoji tile, and its letter form too small to read; this Return sign matches the other keys.
+  return shown?.replaceAll("↩", "⏎");
 }
