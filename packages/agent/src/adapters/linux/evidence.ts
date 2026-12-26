@@ -333,23 +333,36 @@ const isSummary = (message: Message) => message.role === "user"
   && (typeof message.content === "string" ? message.content : message.content.map(part => part.type === "text" ? part.text : "").join(""))
     .startsWith("The conversation history before this point was compacted into the following summary:");
 export function modelEvidenceRoute(messages: readonly Message[]) {
-  // Decision 0120: a steer joins the request it was sent to, so the request's message is the newest one that is not a steer.
   const user = requestUser([...messages].reverse());
   if (!user) return undefined;
-  // Decision 0078: a summary that took in the person's request stands in for it; the newest route result after the summary is this request's.
-  if (isSummary(user)) {
-    for (const message of messages.slice(messages.lastIndexOf(user) + 1).reverse()) {
-      const data = evidenceRoute(message);
-      if (data) return data;
-    }
-    return undefined;
-  }
-  for (const message of [...messages].reverse()) {
-    if (message.role !== "toolResult" || message.toolName !== evidenceTools.route || message.isError) continue;
+  const start = messages.lastIndexOf(user);
+  const summary = isSummary(user);
+  let attempts = 0;
+  for (let i = messages.length - 1; i > start; i--) {
+    const message = messages[i]!;
+    if (message.role !== "toolResult" || message.toolName !== evidenceTools.route) continue;
     const data = evidenceRoute(message);
-    if (data?.userAt === user.timestamp) return data;
+    if (data && (summary || data.userAt === user.timestamp)) return data;
+    attempts++;
   }
+  if (attempts >= 2) throw new OxError("invalid_state", "Could not verify which request to work on. Check the chat before retrying.");
   return undefined;
+}
+
+export function contextExcerpt(text: string, marker: string) {
+  const first = text.slice(0, 1_024).replace(/[\uD800-\uDBFF]$/u, "");
+  const last = text.slice(-1_024).replace(/^[\uDC00-\uDFFF]/u, "");
+  return first + marker + last;
+}
+
+function routingMessages(messages: readonly Message[], light: boolean) {
+  const users = messages.filter(message => message.role === "user").slice(-3);
+  if (!light) return users;
+  return users.map((message, index) => {
+    if (index === users.length - 1) return message;
+    const text = typeof message.content === "string" ? message.content : message.content.map(part => part.type === "image" ? "[Earlier image]" : part.text).join("\n");
+    return { ...message, content: text.length > 2_048 ? contextExcerpt(text, "…") : text };
+  });
 }
 
 const routingPrompt = "Classify the latest request, using earlier user requests only to resolve references. Call ox_evidence_route once; do not answer the request. "
@@ -565,7 +578,7 @@ export const fewerTurnsNotes = (prompt: string) => `${prompt
   + "Independent reads can go together: make up to four reads (pages or searches) in one turn, and they run side by side.";
 /** Decision 0079: a request that names the Browser is done there. */
 const browserRoutingNote = "Choose act too when the user names the Browser or a page they opened in it (take over the Browser, do it in the Browser, use the page I opened). ";
-export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = false, onePass = false, fewerTurns = false, clearTools = false): T {
+export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = false, onePass = false, fewerTurns = false, clearTools = false, light = false): T {
   return new Proxy(models, { get(target, key) {
     const value = Reflect.get(target, key, target);
     if (typeof value !== "function") return value;
@@ -581,7 +594,7 @@ export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = f
           + (tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"reply\"")) ? voiceRoutingPrompt : "")
           + (tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"cards\"")) ? richRoutingPrompt
             + (JSON.stringify(router.parameters).includes("\"act\"") ? richActRoutingPrompt : "") : ""),
-        messages: input.messages.filter(message => message.role === "user").slice(-3), tools: [router] },
+        messages: routingMessages(input.messages, light), tools: [router] },
       { ...options, toolChoice: "auto", deferred: false }));
       const notes = fewerTurns ? fewerTurnsNotes : (prompt: string) => prompt;
       if (route.kind === "public") return evidenceStream(target.streamSimple(model, {
@@ -666,6 +679,14 @@ function readable(text: string, lang: "en" | "zh") {
   }).join("\n");
 }
 
+function evidenceEntry(entry: EntryRecord): EntryRecord {
+  if (!entry.model?.some(m => (m.role === "user" || m.role === "toolResult") && Array.isArray(m.content) && m.content.some(p => p.type === "image"))) return entry;
+  return { ...entry, model: entry.model.map((message): Message => {
+    if (message.role !== "user" && message.role !== "toolResult" || typeof message.content === "string") return message;
+    return { ...message, content: message.content.map(part => part.type === "image" ? { ...part, data: "" } : part) };
+  }) };
+}
+
 export class PublicEvidence {
   readableQuotes = false;
   photoQuestions = false;
@@ -688,9 +709,10 @@ export class PublicEvidence {
       let cursor: Cursor | undefined, bytes = 0;
       do {
         const page = await tx.scanEntries({ conversationId: id as ConversationId }, 16, cursor);
-        for (const entry of page.items) {
+        for (const record of page.items) {
           // A summary that compaction placed during the turn isn't the person's message, nor part of the turn's work.
-          if (entry.kind === "pi.compaction") continue;
+          if (record.kind === "pi.compaction") continue;
+          const entry = evidenceEntry(record);
           bytes += Buffer.byteLength(JSON.stringify(entry));
           if (bytes > 1_048_576) {
             if (currentTurn) throw new OxError("limit_exceeded", "This source-workflow turn exceeds its 1 MiB history budget. Start a fresh explicit request.");
@@ -720,17 +742,30 @@ export class PublicEvidence {
       return false;
     }, context);
   }
+  private async request(id: number) {
+    return this.runtime.harness.commit(async tx => {
+      let cursor: Cursor | undefined, route: EvidenceRoute | undefined;
+      let steered: { entry: EntryRecord; message: Extract<Message, { role: "user" }>; route?: EvidenceRoute } | undefined;
+      do {
+        const page = await tx.scanEntries({ conversationId: id as ConversationId }, 16, cursor);
+        for (const entry of page.items) {
+          if (entry.kind === "pi.reset") return;
+          if (entry.kind === "pi.compaction") continue;
+          for (const message of [...entry.model ?? []].reverse()) {
+            if (message.role !== "user") { route ??= evidenceRoute(message); continue; }
+            if (!isSteerMessage(message)) return { entry, message, route: route?.userAt === message.timestamp ? route : undefined };
+            steered ??= { entry, message };
+          }
+        }
+        cursor = page.next;
+      } while (cursor);
+      return steered;
+    }, context);
+  }
   async user(id: number) {
-    // Decision 0120: the request's own message, not a steer sent to it; with nothing else in the turn, the newest user message of any kind.
-    let steered: { entry: EntryRecord; message: Extract<Message, { role: "user" }> } | undefined;
-    for (const entry of await this.recent(id, true)) {
-      const message = [...entry.model ?? []].reverse().find(message => message.role === "user");
-      if (message?.role !== "user") continue;
-      if (!isSteerMessage(message)) return { entry, message };
-      steered ??= { entry, message };
-    }
-    if (steered) return steered;
-    throw invalid("The current original user request is unavailable.");
+    const request = await this.request(id);
+    if (!request) throw invalid("The current original user request is unavailable.");
+    return request;
   }
   private async itinerary(id: number) {
     // With agent interpretation, the agent (and the user's preferences) decide which results fit; the Host keeps only generic source checks.
@@ -752,14 +787,12 @@ export class PublicEvidence {
     }
   }
   async route(id: number) {
-    const entries = await this.recent(id, true), messages = entries.flatMap(entry => entry.model ?? []);
-    const user = requestUser(entries.flatMap(entry => [...entry.model ?? []].reverse()));
-    if (!user) return undefined;
-    return messages.map(evidenceRoute).find(route => route?.userAt === user.timestamp);
+    return (await this.request(id))?.route;
   }
   async prepare(id: number, value: unknown) {
     if (!Value.Check(evidenceSearchActRouteSchema, value)) throw invalid("Choose a declared request scope and framing language.");
-    const { message } = await this.user(id), previous = await this.route(id);
+    const { message, route: previous } = await this.user(id);
+    if (isSteerMessage(message)) throw invalid("The current original user request is unavailable.");
     if (previous) {
       // After a summary took in the request, the router sees only the summary and may pick differently: the scope stays fixed, without an error (decision 0078).
       if ((previous.kind !== value.kind || previous.language !== value.language) && !await this.summarizedInTurn(id)) throw new OxError("conflict", "This request's source scope is already fixed. Start a fresh explicit request to change it.");

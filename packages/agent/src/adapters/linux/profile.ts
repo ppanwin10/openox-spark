@@ -64,7 +64,7 @@ import { RunGuard, type RunLimit, type RunPause } from "./run-guard";
 import { localMessageEntry, marksOf, messageContent, originalReply, ProfileMessageActions, reactedSources, storeMarks, type MessageMark, type MessageSubmission, type RetainedInput } from "./message-actions";
 import { isSteerMessage, steerContent, steerKind } from "./steer";
 import { messageActionLimits, reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
-import { chatContextOwner, ownsChatContext, defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
+import { chatContextOwner, contextExcerpt, ownsChatContext, defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
 import { resolveLookupFollowup, stockReply, type LookupScope } from "./public-lookup";
 
 const context = BACKGROUND_CONTEXT;
@@ -310,6 +310,25 @@ function withPlainModels<T extends Models>(models: T, plain: ((provider: string)
     };
   } });
 }
+function workingHistory(messages: readonly Message[]) {
+  let requests = 0;
+  const next = [...messages];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role === "user" && !isSteerMessage(message)) requests++;
+    if (requests < 2) continue;
+    if (message.role === "user" && requests > 2 && Array.isArray(message.content) && message.content.some(p => p.type === "image")) {
+      next[i] = { ...message, content: message.content.map(p => p.type === "image" ? { type: "text", text: "[Earlier image omitted. Refer to the original attachment.]" } : p) };
+    }
+    if (message.role !== "toolResult" || message.toolName === evidenceTools.route) continue;
+    const text = message.content.map(part => part.type === "text" ? part.text : "[Earlier image omitted.]").join("\n");
+    if (text.length <= 4_096 && !message.content.some(part => part.type === "image")) continue;
+    const excerpt = text.length <= 4_096 ? text : contextExcerpt(text, "\n[Earlier result shortened. Verify the original before acting.]\n");
+    next[i] = { ...message, content: [{ type: "text", text: excerpt }] };
+  }
+  return { messages: next };
+}
+
 function withoutTools(messages: readonly Message[], names: readonly string[]) {
   const hidden = new Set(names.map(directToolName));
   if (!messages.some(message => message.role === "system" && message.toolsAdded?.some(tool => hidden.has(tool.name)))) return undefined;
@@ -921,7 +940,7 @@ export class LinuxProfile {
     const backend = diskProfileFiles(this.content, this.state, this.options.identityEnabled);
     this.readArtwork = backend.read;
     this.runtime = await openProfileRuntime({ database: sqliteDatabase(database), profileID: this.id,
-      models: withPlainModels(this.options.evidenceOnly || this.options.publicLookup ? withEvidenceWorkflow(this.options.models, !this.options.evidenceOnly, this.options.onePassChecks === true, this.options.fewerTurns === true, this.options.clearTools === true) : this.options.models,
+      models: withPlainModels(this.options.evidenceOnly || this.options.publicLookup ? withEvidenceWorkflow(this.options.models, !this.options.evidenceOnly, this.options.onePassChecks === true, this.options.fewerTurns === true, this.options.clearTools === true, !!this.options.lightLongChats) : this.options.models,
         this.options.plainModel),
       fileStorage: { kind: "physical", backend, publicFiles: true,
         retainMovedReferences: this.options.retainMovedReferences === true }, mounts: this.options.functions?.mounts ?? [],
@@ -1319,7 +1338,9 @@ export class LinuxProfile {
         return { output: [{ type: "text", text: `Reacted ${args.emoji} to the user's message.` }] };
       } })] : [];
     const transient = this.options.functions?.transientImages, hidden = this.options.functions?.hiddenFunctions || this.options.personalLearning;
-    const requestHooks = [...transient ? [hook(GenerationTask, { beforeRequest: async (request, api) => {
+    const light = this.options.lightLongChats;
+    const requestHooks = [...light ? [hook(GenerationTask, { beforeRequest: request => workingHistory(request.messages) })] : [],
+      ...transient ? [hook(GenerationTask, { beforeRequest: async (request, api) => {
       const images = transient(api.conversationId);
       for (const image of images) if (image.verify) await image.verify();
       return withTransientImages(request.messages, images);
