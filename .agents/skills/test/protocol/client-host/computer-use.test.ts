@@ -181,7 +181,7 @@ async function stored(directory: string, needle: string): Promise<string[]> {
 
 async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
   splitPlan?: () => Promise<void>; fastFields?: boolean; fieldProgress?: boolean; fieldReceipts?: boolean; routed?: boolean; accountUsage?: boolean;
-  windowView?: boolean; visibleTerminal?: boolean; terminalProgress?: boolean; desktopProgress?: boolean;
+  windowView?: boolean; visibleTerminal?: boolean; terminalProgress?: boolean; desktopProgress?: boolean; watchPreflight?: boolean;
   fast?: boolean; outlineOnly?: boolean; plans?: boolean; events?: boolean; steps?: number; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
   work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
@@ -193,6 +193,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     OPENOX_COMPUTER_WINDOW_VIEW: options.windowView ? "1" : "0", OPENOX_COMPUTER_VISIBLE_TERMINAL: options.visibleTerminal ? "1" : "0",
     OPENOX_TERMINAL_PROGRESS: options.terminalProgress ? "1" : "0",
     OPENOX_DESKTOP_PROGRESS: options.desktopProgress ? "1" : "0",
+    OPENOX_WATCH_PREFLIGHT: options.watchPreflight ? "1" : "0",
     OPENOX_COMPUTER_PLANS: options.plans ? "1" : "0", OPENOX_COMPUTER_EVENTS: options.events ? "1" : "0",
     OPENOX_COMPUTER_FAST_FIELDS: options.fastFields ? "1" : "0",
     OPENOX_COMPUTER_FIELD_PROGRESS: options.fieldProgress ? "1" : "0", OPENOX_COMPUTER_FIELD_RECEIPTS: options.fieldReceipts ? "1" : "0",
@@ -3142,6 +3143,213 @@ test("FTP-05 only a current Terminal check and a matching fresh look release the
     }
   });
 }, 60_000);
+
+const preflightGates = { ...progressGates, watchPreflight: true };
+const handoff = (options: Record<string, unknown> = {}) => followThrough({ condition: terminalCondition, prompt: askedPrompt, asked: askedStep, ...options });
+const handoffBridge = async (f: Fixture) => {
+  const target = crypto.randomUUID();
+  const state = { target, current: target, text: "Building fixture", old: false, lost: "", reads: 0 };
+  const mac = await f.bridge(ready, command => {
+    if (command.op === "observe") {
+      state.reads++;
+      return { ok: true, data: { app: terminal, window: { title: "Two identical titles" }, truncated: false,
+        ...command.watchTerminal && !state.old ? { terminalTarget: state.current } : {},
+        elements: [{ ...apps.Terminal!.elements[0], value: state.text, terminalText: "visible" }] } };
+    }
+    if (command.op === "act") {
+      if (state.lost === command.action) return { ok: false, error: "failed" };
+      return { ok: true, data: { app: terminal, changed: true, terminalTarget: state.current } };
+    }
+    return { ok: false, error: "unavailable" };
+  });
+  f.scripted.set(askedPrompt, { calls: [terminalLook, typeText(askedStep.text), press("Enter")], say: "Reported." });
+  f.scripted.set(terminalCondition, { calls: [terminalLook, scheduleCall("complete")], say: "READY" });
+  return { state, mac };
+};
+
+test("WPF-01 one review at setup, a quiet check and an exact one-use Terminal handoff", async () => {
+  await fixture(preflightGates, async f => {
+    const { state, mac } = await handoffBridge(f);
+    const deadline = later(3_600_000);
+    const made = await f.chat([terminalLook, handoff({ deadline })], { answer: async prompt => {
+      expect(prompt.options).toEqual(["Approve", "Deny"]);
+      expect(prompt.prompt).toContain(terminalCondition);
+      expect(prompt.prompt).toContain(`"${askedStep.text}"`);
+      expect(prompt.prompt).toContain("Return");
+      expect(prompt.prompt).toContain(deadline.slice(0, 16));
+      expect(prompt.prompt).not.toContain(state.text);
+      expect((await (await f.api("/api/schedules")).json()).schedules).toHaveLength(0);
+      return "Approve";
+    } });
+    expect(made.prompts).toHaveLength(1);
+    const id = parsed(made.results[1]!).id;
+    expect(id).toBeString();
+    expect(acts(mac)).toEqual([]);
+    state.text = "Build finished. Ready.";
+    const row = await tick(f.api, id);
+    expect(row.state).toBe("completed");
+    expect(row.followThrough?.asked).toBeUndefined();
+    expect(acts(mac)).toMatchObject([{ action: "type", text: askedStep.text, terminalStart: true, terminalTarget: state.target },
+      { action: "press", key: "Enter", terminalStart: false, terminalTarget: state.target }]);
+    expect((await f.api(`/api/schedules/${id}/run`, "POST")).status).toBe(409);
+    expect((await viewOf(f.api, made.id)).pendingPrompt).toBeFalsy();
+    expect(JSON.stringify(f.requests)).not.toContain(state.target);
+    expect(await history(f.api)).toContainEqual(["ox.schedule.create", "approved"]);
+  });
+}, 60_000);
+
+test("WPF-02 setup refuses stale or unsupported requests and honors app and action policy before saving", async () => {
+  await fixture(preflightGates, async f => {
+    const { state, mac } = await handoffBridge(f);
+    const schedules = async () => (await (await f.api("/api/schedules")).json()).schedules;
+    const policy = async (rules: Record<string, string>) =>
+      expect((await f.local("/api/computer/agent/apps", "PUT", { mode: "all", rules })).status).toBe(200);
+    for (const mode of ["deny", "missing", "old", "key", "choice", "ask", "revoked", "blocked"]) {
+      state.old = mode === "old";
+      state.text = mode === "choice" ? "Approve? [Y/n]" : "Preparing fixtures";
+      if (mode === "ask") await policy({ [terminal.bundleID]: "ask" });
+      if (mode === "blocked") {
+        const { revision } = await (await f.api("/api/permissions/@muse")).json();
+        expect((await f.api("/api/permissions/@muse", "POST", { requestId: crypto.randomUUID(), expectedRevision: revision,
+          operation: "action", id: "ox.computer.terminal", policy: "block" })).status).toBe(200);
+      }
+      const schedule = handoff(mode === "key" ? { asked: { ...askedStep, key: "Tab" } } : {});
+      const made = await f.chat(mode === "missing" ? [schedule] : [terminalLook, schedule], { answer: async () => {
+        if (mode === "revoked") { await policy({ [terminal.bundleID]: "block" }); return "Approve"; }
+        return "Deny";
+      } });
+      expect([mode, (await schedules()).length]).toEqual([mode, 0]);
+      expect(made.prompts).toHaveLength(["deny", "revoked"].includes(mode) ? 1 : 0);
+      expect(parsed(made.results.at(-1)!).id).toBeUndefined();
+      if (mode === "ask" || mode === "revoked") await policy({});
+    }
+    expect(acts(mac)).toEqual([]);
+  });
+}, 60_000);
+
+test("WPF-03 a different tab, a choice, changed input and uncertain delivery cannot spend or repeat the authorized step", async () => {
+  await fixture(preflightGates, async f => {
+    const { state, mac } = await handoffBridge(f);
+    for (const mode of ["tab", "choice", "line", "type", "press", "again"]) {
+      state.current = state.target;
+      state.text = "Building fixture";
+      state.lost = mode;
+      const before = acts(mac).length;
+      const made = await f.chat([terminalLook, handoff()], { answer: () => "Approve" });
+      expect(made.prompts).toHaveLength(1);
+      const id = parsed(made.results[1]!).id;
+      state.text = mode === "choice" ? "Continue? [Y/n]" : mode === "tab" ? "Foreign tab private words" : "Ready.";
+      if (mode === "tab") state.current = crypto.randomUUID();
+      f.scripted.set(askedPrompt, { calls: [terminalLook, typeText(mode === "line" ? "An unrelated line" : askedStep.text), press("Enter"),
+        ...mode === "type" ? [typeText(askedStep.text)] : [], press("Enter")], say: "Reported." });
+      const row = await tick(f.api, id);
+      expect(acts(mac).slice(before).map(command => command.action)).toEqual(
+        mode === "type" ? ["type"] : mode === "press" || mode === "again" ? ["type", "press"] : []);
+      expect(JSON.stringify(f.requests)).not.toContain("Foreign tab private words");
+      if (mode === "choice") {
+        expect(row.followThrough?.terminalCheck?.status).toBe("decision");
+        expect((await f.api(`/api/schedules/${id}`, "PUT", { enabled: false })).ok).toBeTrue();
+      } else {
+        expect(row.state).toBe(mode === "again" ? "completed" : "paused");
+        expect((await f.api(`/api/schedules/${id}/run`, "POST")).status).toBe(409);
+      }
+    }
+  });
+}, 80_000);
+
+test("WPF-04 scoped waits cannot be edited, downgraded, re-enabled after Stop or run without the gate", async () => {
+  await fixture(preflightGates, async f => {
+    const { state, mac } = await handoffBridge(f);
+    const made = await f.chat([terminalLook, handoff()], { answer: () => "Approve" });
+    const id = parsed(made.results[1]!).id, path = `/api/schedules/${id}`;
+    expect(id).toBeString();
+    const edit = { name: "Other", condition: terminalCondition, prompt: askedPrompt, deadline: Date.now() + 8_000_000, recurrence: { type: "interval", seconds: 60 } };
+    expect((await f.api(path, "PATCH", edit)).status).toBe(409);
+    const source = (await readdir(f.data, { recursive: true })).find(name => name.endsWith(join("vm", "state", "schedules.json")))!;
+    const body = await readFile(join(f.data, source), "utf8");
+    for (const privatePart of [state.text, state.target, "Two identical titles"]) expect(body).not.toContain(privatePart);
+    const { ScheduleStore } = await import("../../../../../apps/linux/src/vm/schedules-store");
+    const copy = await mkdtemp(join(tmpdir(), "preflight-check-"));
+    try {
+      const file = join(copy, "schedules.json");
+      await Bun.write(file, body);
+      const saved = new ScheduleStore(copy, () => {});
+      await saved.load();
+      expect(saved.get(id)?.state).toBe("active");
+      await Bun.write(file, JSON.stringify({ ...JSON.parse(body), version: 3 }));
+      await expect(new ScheduleStore(copy, () => {}).load()).rejects.toThrow();
+    } finally { await rm(copy, { recursive: true, force: true }); }
+    process.env.OPENOX_WATCH_PREFLIGHT = "0";
+    expect((await f.api(`${path}/run`, "POST")).status).toBe(409);
+    process.env.OPENOX_WATCH_PREFLIGHT = "1";
+    expect((await f.api(path, "PUT", { enabled: false })).ok).toBeTrue();
+    expect((await f.api(path, "PUT", { enabled: true })).status).toBe(409);
+    expect((await f.api(`${path}/renew`, "POST")).status).toBe(409);
+    expect(acts(mac)).toEqual([]);
+  });
+}, 60_000);
+
+test("WPF-05 another chat cannot use the first approval, and ordinary progress stays read only", async () => {
+  await fixture(preflightGates, async f => {
+    const { mac } = await handoffBridge(f);
+    const first = await f.chat([terminalLook, handoff()], { answer: () => "Approve" });
+    const other = await f.chat([terminalLook, handoff()], { answer: () => "Deny" });
+    expect(other.prompts).toHaveLength(1);
+    expect(parsed(other.results[1]!).id).toBeUndefined();
+    const read = await f.chat([followThrough({ condition: "Terminal build progress", prompt: "Report progress only" })]);
+    f.scripted.set("Terminal build progress", { calls: [terminalLook, press("Enter")], say: "WORKING" });
+    expect((await tick(f.api, parsed(read.results[0]!).id)).state).toBe("active");
+    expect(acts(mac)).toEqual([]);
+    expect((await tick(f.api, parsed(first.results[1]!).id)).state).toBe("completed");
+    expect(acts(mac).map(item => item.action)).toEqual(["type", "press"]);
+  });
+}, 60_000);
+
+test("WPF-06 the pending and resolved setup card shows the literal line, scope and both decisions in the original chat", async () => {
+  const engine = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await answered(process.env.OX_ENGINE === "webkit" ? engine.webkit : engine.chromium).launch({ headless: true });
+  try {
+    await fixture(preflightGates, async f => {
+      const { mac } = await handoffBridge(f);
+      const chat = await (await f.api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json() as { id: number };
+      for (const [width, lang] of [[1280, "en"], [375, "zh-Hans"]] as const) {
+        const zh = lang !== "en", text = "Check the layout in 简体中文", condition = zh ? "Terminal 里的检查结束" : terminalCondition;
+        const request = zh ? "等检查完成后，把下一步发给终端里的助手。" : "Give the assistant the next step when the build finishes.";
+        f.scripted.set(request, { calls: [terminalLook, handoff({ condition, prompt: `Type ${text}`, asked: { ...askedStep, text } })], say: "Not started." });
+        const context = await browser.newContext({ viewport: { width, height: 812 }, colorScheme: zh ? "dark" : "light", serviceWorkers: "block", reducedMotion: "reduce" });
+        try {
+          const [name, ...value] = f.localCookie.split("=");
+          await context.addCookies([{ name: name!, value: value.join("="), url: f.origin }]);
+          const page = await context.newPage();
+          await page.goto(f.origin);
+          await page.evaluate(language => localStorage.setItem("ox.language", language), lang);
+          await page.goto(`${f.origin}/#/c/${chat.id}`); await page.reload();
+          const start = page.getByTestId("onboarding-start");
+          if (await start.waitFor({ timeout: 3000 }).then(() => true, () => false)) await start.click();
+          const draft = page.getByTestId("composer-input");
+          await draft.fill("Keep this draft");
+          expect((await f.api(`/api/conversations/${chat.id}/messages`, "POST", { text: request })).status).toBe(202);
+          const ready = await poll(() => viewOf(f.api, chat.id), v => !!v.pendingPrompt || !v.busy && plain(v.messages.at(-1)?.content).includes("Not started."), "setup approval");
+          expect(ready.pendingPrompt?.options).toEqual(["Approve", "Deny"]);
+          const card = page.getByTestId("pending-approval");
+          await card.filter({ hasText: text }).waitFor({ timeout: 8000 });
+          expect(await card.innerText()).toContain(zh ? "回车" : "Return");
+          expect(await card.innerText()).toContain(zh ? "锁定" : "locked");
+          expect(await card.getByTestId("approval-approve").innerText()).toContain(zh ? "一次" : "once");
+          expect(await card.locator(".request-options button").count()).toBe(2);
+          expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth)).toBeTrue();
+          if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `preflight-${lang}.png`), animations: "disabled" });
+          await card.getByTestId("approval-deny").click();
+          await card.waitFor({ state: "hidden" });
+          await poll(() => viewOf(f.api, chat.id), v => !v.pendingPrompt && !v.busy, "settled denial");
+          expect(await draft.inputValue()).toBe("Keep this draft");
+          expect((await (await f.api("/api/schedules")).json()).schedules).toHaveLength(0);
+        } finally { await context.close(); }
+      }
+      expect(acts(mac)).toEqual([]);
+    });
+  } finally { await browser.close(); }
+}, 90_000);
 
 const desktopGates = { ...progressGates, desktopProgress: true };
 const deskCondition = "The current export in QA Notes is ready";
