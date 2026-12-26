@@ -105,7 +105,7 @@ struct WorkspaceView: View {
         case checking(String?)
         case ready(NavigationRequest)
         /// Decision 0105 (1c): the Host's saved page opened at once (at a link's place, if one opened the app) while the Host is checked; it goes live in place.
-        case opening(NavigationRequest?)
+        case opening(NavigationRequest)
         /// Decision 0081: the Host's saved page in place of "Can't reach", with what that would have said should the page be gone.
         case offline(ReachProblem?, String)
         case stoppedSpace
@@ -134,9 +134,14 @@ struct WorkspaceView: View {
     @State private var checkNow = false
     /// The check at once comes from the page's own Try again, which it offers only once its picks are settled.
     @State private var pageAsked = false
-    /// Decision 0105 (1c): the next start goes the usual way (the saved page couldn't open from its copy, or its check closed it), at the place it had.
+    /// Decision 0105 (1c): the next start goes the usual way (the saved page couldn't open from its copy, or its check closed it).
     @State private var usualNext = false
-    @State private var usualPlace: URL?
+    /// Where the next start opens: the place the person had.
+    @State private var nextPlace: URL?
+    /// The next start uses none of the connections from before: what was loading got nowhere, or this device changed network.
+    @State private var renews = false
+    /// Something else answers at the Host's address, or its certificate isn't the Host's own: the computer answering isn't what's missing.
+    @State private var stranger = false
 
     private var webEdges: Edge.Set {
         #if os(iOS)
@@ -157,12 +162,13 @@ struct WorkspaceView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("workspace.checking")
             case .ready(let start):
-                WorkspaceWebView(host: host, start: start, failed: workspaceFailed, paint: paint)
-                    .id(start.id)
+                WorkspaceWebView(host: host, start: start, failed: workspaceFailed, renewed: { nextPlace = $0; attempt += 1 }, paint: paint)
+                    .id(paint == nil ? host.id : start.id)
                     .ignoresSafeArea(edges: webEdges)
                     .accessibilityIdentifier("workspace.web")
             case .opening(let start):
                 WorkspaceWebView(host: host, start: start, opening: true, failed: workspaceFailed, openingFailed: { openUsualWay() }, paint: paint)
+                    .id(paint == nil ? host.id : start.id)
                     .ignoresSafeArea(edges: webEdges)
                     .accessibilityIdentifier("workspace.web")
             case .offline:
@@ -189,6 +195,7 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("workspace.space.stopped")
             case .failed(let reason):
                 MessageView(symbol: "wifi.exclamationmark", title: String(localized: "Can't reach \(host.name)"), message: reason) {
+                    if waiting != nil, !stranger { KeepsCheckingLine().padding(.bottom, 6) }
                     Button(String(localized: "Try Again")) { attempt += 1 }
                         .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.retry")
                     awayButton
@@ -204,7 +211,7 @@ struct WorkspaceView: View {
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(Theme.text)
                             .multilineTextAlignment(.center)
-                        ReachFixView(problem: problem) { attempt += 1 }
+                        ReachFixView(problem: problem, watching: waiting != nil) { attempt += 1 }
                         awayButton
                         Button(String(localized: "Switch Host")) { model.sheet = .hosts }
                             .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.switch")
@@ -227,23 +234,33 @@ struct WorkspaceView: View {
             }
         }
         .overlay { recovery }
+        .onChange(of: paint?.asks) { _, _ in openAgain() }
+        #if os(iOS)
+        .onChange(of: paint?.state) { _, state in
+            if state == .visible { (model.webView?.navigationDelegate as? WorkspaceCoordinator)?.handOverPicks() }
+        }
+        #endif
+        .onReceive(NotificationCenter.default.publisher(for: NetworkChanges.name)) { _ in networkChanged() }
         .onChange(of: scenePhase) { _, state in
-            if state == .active { paint?.resume() }
-            else if model.store.selectedID == host.id, let view = model.webView {
+            if state == .background { paint?.leaveFront() }
+            if state == .active {
+                paint?.resume()
+                if paint != nil, waiting != nil { checkAtOnce() }
+            } else if model.store.selectedID == host.id, let view = model.webView {
                 view.evaluateJavaScript("if (document.documentElement.matches('[data-voice-steer],[data-local-speech]')) window.dispatchEvent(new Event('openox-background'))") { _, error in
                     if error != nil { Log.workspace.warning("foreground audio interruption could not reach the workspace") }
                 }
             }
         }
         .task(id: attempt) { await prepare() }
-        .task(id: offlineWatch) { await watchOffline() }
+        .task(id: waiting) { await keepChecking() }
         .onChange(of: model.navigation) { _, navigation in
             if case .ready = phase { return }
             // Decision 0105 (1c): the saved page, opening, takes a link as the live page does.
             if case .opening = phase { return }
             guard navigation?.hostID == host.id else { return }
             // While the saved page shows, the link waits for the live workspace, and the Host is checked at once.
-            if case .offline = phase { checkNow = true; recheck += 1 } else { attempt += 1 }
+            if case .offline = phase { checkAtOnce() } else { attempt += 1 }
         }
         #if os(macOS)
         .onChange(of: model.nativeReload) { _, _ in
@@ -275,10 +292,12 @@ struct WorkspaceView: View {
                     Color.workspaceBackground.ignoresSafeArea()
                     if paint.state == .delayed {
                         ScrollView {
-                            MessageView(symbol: "hourglass", title: String(localized: "Still opening your workspace"), message: paint.delayMessage) {
+                            MessageView(symbol: "hourglass", title: paint.title, message: paint.message) {
                                 Button(String(localized: "Try Again")) {
-                                    usualPlace = workspacePlace
-                                    usualNext = true
+                                    nextPlace = workspacePlace ?? nextPlace
+                                    // From this device again when the system closed the page; from the Host when what's here didn't show.
+                                    usualNext = paint.cause == .slow
+                                    paint.fresh()
                                     attempt += 1
                                 }
                                 .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.opening.retry")
@@ -316,8 +335,11 @@ struct WorkspaceView: View {
         }
     }
 
-    private var workspacePlace: URL? {
-        guard let url = model.webView?.url, host.owns(url), url.path == "/", url.query == nil,
+    private var workspacePlace: URL? { place(model.webView?.url) }
+
+    /// An address where the workspace's page can open again.
+    private func place(_ url: URL?) -> URL? {
+        guard let url, host.owns(url), url.path == "/", url.query == nil,
               !url.absoluteString.contains("#/local-workspace/"), !url.absoluteString.contains("#/pair/") else { return nil }
         return url
     }
@@ -334,7 +356,42 @@ struct WorkspaceView: View {
         #endif
     }
 
+    /// Decision 0294: the page stopped loading, or the system closed it. It opens again from this device first, where the person was; what shows nothing from here
+    /// gives way to the Host's own page, and a place that keeps closing to Home. So does a Space, which never starts again by itself.
+    private func openAgain() {
+        guard let paint, paint.state != .visible else { return }
+        let local: Bool = switch phase { case .opening, .offline: true; default: false }
+        usualNext = local && paint.cause == .slow
+        let last = place(paint.place) ?? nextPlace
+        nextPlace = paint.losses > 2 && paint.cause == .closed || last?.fragment?.hasPrefix("/spaces/") == true ? nil : last
+        renews = true
+        model.fullControl = false
+        model.edgeToEdge = false
+        attempt += 1
+    }
+
+    private func checkAtOnce() {
+        checkNow = true
+        recheck += 1
+    }
+
+    /// Decision 0294: whatever waited on the network from before starts again; a page that's open is told, and connects anew.
+    private func networkChanged() {
+        guard let paint, host.kind == .remote, model.store.selectedID == host.id else { return }
+        switch phase {
+        case .checking:
+            renews = true
+            attempt += 1
+        case .offline: checkAtOnce()
+        case .unreachable, .failed: Task { await WebsiteData.renewConnections(for: host.id); checkAtOnce() }
+        case .ready, .opening:
+            if paint.state == .visible { connectAnew() } else { paint.changedNetwork() }
+        default: break
+        }
+    }
+
     private func prepare() async {
+        if paint != nil { NetworkChanges.shared.start() }
         #if os(iOS)
         if let paint, preparedAttempt == attempt, model.store.selectedID == host.id,
            let owner = model.webView?.navigationDelegate as? WorkspaceCoordinator,
@@ -362,16 +419,24 @@ struct WorkspaceView: View {
         }
         #endif
         paint?.begin()
-        let usual = usualNext, place = usualPlace
-        usualNext = false
-        usualPlace = nil
+        stranger = false
+        if renews {
+            // Its page goes first; what's left of it holds the connections.
+            phase = .checking(nil)
+            await WebsiteData.renewConnections(for: host.id, limit: paint?.cause == .slow ? 1 : 0.3)
+            guard !Task.isCancelled else { return }
+            renews = false
+        }
+        let usual = usualNext, place = nextPlace
+        if paint == nil { usualNext = false; nextPlace = nil }
         // Decision 0105 (1c): a computer's saved page, with a copy and fast opening: it opens at once and goes live in place, with the Host checked alongside.
         // A link opening the app goes there when it's a place in the workspace's page; any other link goes the usual way.
         if !usual, OfflineShell.opensFirst(host) {
             let link = model.pendingNavigation(for: host)
             if link.map({ Self.inPage($0.url, of: host) }) ?? true {
                 if link != nil { _ = model.takeNavigation(for: host) }
-                phase = .opening(link)
+                phase = .opening(link ?? NavigationRequest(hostID: host.id, url: place ?? host.home))
+                nextPlace = nil
                 await checkOpening()
                 return
             }
@@ -414,20 +479,26 @@ struct WorkspaceView: View {
         do {
             let session = try await probeSession()
             guard !Task.isCancelled else { return }
-            open(session, at: usual ? place : nil)
+            open(session, at: usual || paint != nil ? place : nil)
         } catch {
             guard !Task.isCancelled else { return }
             // Decision 0047: an unreachable Host comes with the steps that fix it.
             var problem: ReachProblem?
-            if let probe = error as? HostProbeError, case .unreachable(_, let code) = probe { problem = ReachProblem(code: code, origin: host.origin) }
-            else if paint != nil { phase = .failed(error.localizedDescription); return }
+            switch error as? HostProbeError {
+            case .unreachable(_, let code): problem = ReachProblem(code: code, origin: host.origin)
+            case .notReady: problem = ReachProblem(.starting, origin: host.origin)
+            default:
+                stranger = true
+                if paint != nil { phase = .failed(error.localizedDescription); return }
+            }
             phase = unavailable(problem, reason: error.localizedDescription)
         }
     }
 
-    private func probeSession() async throws -> HostSession {
-        try await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host),
-                                    connectionID: paint == nil ? nil : host.connectionID, caFingerprint: host.caFingerprint)
+    private func probeSession(tries: Int = 0) async throws -> HostSession {
+        let cookies = await WebsiteData.cookies(for: host)
+        guard paint != nil else { return try await HostProbe.session(origin: host.origin, cookies: cookies, caFingerprint: host.caFingerprint) }
+        return try await HostProbe.soonest(origin: host.origin, cookies: cookies, connectionID: host.connectionID, caFingerprint: host.caFingerprint, tries: tries)
     }
 
     /// Decision 0105 (1c): a place in the workspace's own page (its routes are `#/…`): the Host's address with nothing but a fragment. (A pairing link
@@ -438,41 +509,57 @@ struct WorkspaceView: View {
 
     /// Decision 0105 (1c): the check alongside the opening saved page. Answered: the name kept up to date and the saved page brought up to date. Another
     /// certificate, or not an OpenOx Host: the page is closed and the reason shown. Unreachable: the page says so itself (after its 10 s) and comes back by
-    /// itself.
+    /// itself. Decision 0294: the app goes on asking, and tells the page as soon as the Host answers.
     private func checkOpening() async {
-        do {
-            let session = try await probeSession()
-            guard !Task.isCancelled, case .opening = phase else { return }
-            model.store.rename(host.id, to: session.host.id)
-            OfflineShell.refresh(host)
-        } catch {
-            guard !Task.isCancelled, case .opening = phase else { return }
-            // Only another certificate closes it. Anything else (no answer, or something in front of the Host answering for it while it restarts) is the
-            // page's to say, and it comes back by itself.
-            if paint != nil, let problem = error as? HostProbeError {
-                switch problem {
-                case .wrongHost, .incompatible:
+        for round in 0... {
+            do {
+                let session = try await probeSession(tries: round)
+                guard !Task.isCancelled, case .opening = phase else { return }
+                model.store.rename(host.id, to: session.host.id)
+                OfflineShell.refresh(host)
+                if round > 0 { connectAnew() }
+                return
+            } catch {
+                guard !Task.isCancelled, case .opening = phase else { return }
+                // Only another certificate or another Host closes it. Anything else (no answer, or something in front of the Host answering for it while it
+                // restarts) is the page's to say, and it comes back by itself.
+                if paint != nil, let problem = error as? HostProbeError, case .wrongHost = problem {
+                    stranger = true
                     usualNext = true
+                    nextPlace = workspacePlace
                     phase = .failed(problem.localizedDescription)
                     return
-                default: break
                 }
-            }
-            guard let probe = error as? HostProbeError, case .certificate = probe else {
-                Log.workspace.info("saved page opening; the Host can't be reached host=\(host.address, privacy: .public)")
+                guard let probe = error as? HostProbeError, case .certificate = probe else {
+                    if round == 0 { Log.workspace.info("saved page opening; the Host can't be reached host=\(host.address, privacy: .public)") }
+                    guard paint != nil else { return }
+                    try? await Task.sleep(for: .seconds(Self.pauses[min(round, Self.pauses.count - 1)]))
+                    guard !Task.isCancelled, case .opening = phase else { return }
+                    continue
+                }
+                Log.workspace.warning("saved page closed host=\(host.address, privacy: .public) reason=\(error.localizedDescription, privacy: .public)")
+                stranger = true
+                usualNext = true
+                if paint != nil { nextPlace = workspacePlace }
+                phase = .failed(error.localizedDescription)
                 return
             }
-            Log.workspace.warning("saved page closed host=\(host.address, privacy: .public) reason=\(error.localizedDescription, privacy: .public)")
-            usualNext = true
-            phase = .failed(error.localizedDescription)
         }
+    }
+
+    /// Seconds between checks of a Host that can't be reached.
+    private static let pauses = [1.0, 2, 2, 3, 3, 3, 5, 5, 8, 15]
+
+    /// The page on screen leaves the connections it had and asks its Host again.
+    private func connectAnew() {
+        model.webView?.evaluateJavaScript("window.dispatchEvent(new Event('openox-network'))") { _, _ in }
     }
 
     /// Decision 0105 (1c): the saved page couldn't open from its copy: the Host the usual way (the check, then the live page), at the place it was given.
     private func openUsualWay() {
         guard case .opening(let start) = phase else { return }
         Log.workspace.info("saved page hands back; opening the Host as before host=\(host.address, privacy: .public)")
-        usualPlace = start?.url
+        nextPlace = start.url
         usualNext = true
         attempt += 1
     }
@@ -480,6 +567,8 @@ struct WorkspaceView: View {
     /// A link for this Host goes first; going live from the saved page (decision 0081), the place the person was in there; otherwise Home.
     private func open(_ session: HostSession, at place: URL? = nil) {
         model.store.rename(host.id, to: session.host.id)
+        usualNext = false
+        nextPlace = nil
         phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: place ?? host.home))
     }
 
@@ -496,25 +585,33 @@ struct WorkspaceView: View {
         return problem.map { .unreachable($0) } ?? .failed(reason)
     }
 
-    private var offlineWatch: Int? {
-        if case .offline = phase { return recheck }
-        return nil
+    /// Set while the Host can't be reached and the app waits for it: with its saved page on screen, or (decision 0294) saying why and what to do.
+    private var waiting: Int? {
+        switch phase {
+        case .offline: recheck
+        case .unreachable, .failed: paint != nil && host.kind == .remote ? recheck : nil
+        default: nil
+        }
     }
 
-    /// Decision 0081: while the saved page shows, the Host is checked every 15 seconds, and at once when the page asks; when it answers, the live
+    /// Decision 0081: while the saved page shows, the Host is checked again and again, and at once when the page asks; when it answers, the live
     /// workspace opens. Not while a file picker is open or a pick is being kept on the saved page (opening the live workspace closes it, and a photo
     /// just taken would have no page to go to): once that's done, the Host is checked again. The page's own Try again waits for its picks itself.
-    private func watchOffline() async {
-        guard case .offline = phase else { return }
-        var now = checkNow, asked = pageAsked
+    /// Decision 0294: soon at first, then every 15 seconds, also while the app only says why it can't be reached.
+    private func keepChecking() async {
+        guard waiting != nil else { return }
+        // No page is on its way while the app says why (the saved page is one).
+        if case .offline = phase {} else { paint?.rest() }
+        var now = checkNow, asked = pageAsked, round = 0
         checkNow = false
         pageAsked = false
         while !Task.isCancelled {
-            if !now { try? await Task.sleep(for: .seconds(15)) }
+            if !now { try? await Task.sleep(for: .seconds(paint == nil ? 15 : Self.pauses[min(round, Self.pauses.count - 1)])) }
             now = false
-            guard !Task.isCancelled, case .offline = phase else { return }
-            let session = try? await probeSession()
-            guard !Task.isCancelled, case .offline = phase else { return }
+            round += 1
+            guard !Task.isCancelled, waiting != nil else { return }
+            let session = try? await probeSession(tries: round)
+            guard !Task.isCancelled, waiting != nil else { return }
             guard let session else { asked = false; continue }
             if !asked, model.filesInFlight > 0 {
                 Log.workspace.info("workspace stays offline while a file picker is open host=\(host.address, privacy: .public)")
@@ -532,7 +629,8 @@ struct WorkspaceView: View {
                 continue
             }
             Log.workspace.info("workspace live again host=\(host.address, privacy: .public)")
-            open(session, at: offlinePlace)
+            paint?.fresh()
+            open(session, at: offlinePlace ?? nextPlace)
             return
         }
     }

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import OSLog
 import Security
 import WebKit
 #if canImport(UIKit)
@@ -47,11 +48,14 @@ nonisolated struct HostSession: Decodable, Sendable {
 nonisolated enum HostProbeError: LocalizedError {
     /// The reason, and the network error behind it so the person gets the steps that fix it (ReachProblem).
     case unreachable(String, URLError.Code?), incompatible, wrongHost, certificate
+    /// The computer answered for OpenOx, which isn't up (Tailscale's 502 while the Host starts).
+    case notReady
 
     var errorDescription: String? {
         switch self {
         case .unreachable(let reason, _): reason
         case .incompatible: String(localized: "This address answered, but not as an OpenOx Host. Check the address.")
+        case .notReady: String(localized: "Your computer answered, but OpenOx on it isn't ready yet.")
         case .wrongHost: String(localized: "This address answered as a different Host. Get a fresh pairing code from the Host you want.")
         case .certificate: String(localized: "The Host's certificate couldn't be verified. Get a fresh invitation from the Host.")
         }
@@ -59,11 +63,38 @@ nonisolated enum HostProbeError: LocalizedError {
 }
 
 nonisolated enum HostProbe {
-    static func session(origin: URL, cookies: [HTTPCookie] = [], connectionID: String? = nil, caFingerprint: String? = nil) async throws -> HostSession {
+    /// Decision 0294: a connection that says nothing isn't waited for. Another starts beside it after 2.5 seconds, and the first answer counts. Anything definite
+    /// (nothing listens there, another Host, a certificate that isn't its own) is said at once.
+    static func soonest(origin: URL, cookies: [HTTPCookie], connectionID: String?, caFingerprint: String?, tries: Int) async throws -> HostSession {
+        try await withThrowingTaskGroup(of: Result<HostSession, any Error>.self) { group in
+            defer { group.cancelAll() }
+            for start in [0, 2.5] {
+                group.addTask {
+                    try await Task.sleep(for: .seconds(start))
+                    do { return .success(try await session(origin: origin, cookies: cookies, connectionID: connectionID, caFingerprint: caFingerprint, tries: tries, cutOff: true)) }
+                    catch { return .failure(error) }
+                }
+            }
+            var silence: any Error = URLError(.timedOut)
+            for try await result in group {
+                switch result {
+                case .success(let session): return session
+                case .failure(let error):
+                    guard case HostProbeError.unreachable(_, let code) = error, [.timedOut, .networkConnectionLost, .secureConnectionFailed].contains(code) else { throw error }
+                    silence = error
+                }
+            }
+            throw silence
+        }
+    }
+
+    /// `tries`: how many went before; each waits a little longer, for a connection that is slow to come up. `cutOff`: a secure connection that ended while it was
+    /// being made says nothing about the certificate.
+    static func session(origin: URL, cookies: [HTTPCookie] = [], connectionID: String? = nil, caFingerprint: String? = nil, tries: Int = 0, cutOff: Bool = false) async throws -> HostSession {
         let delegate = ProbeDelegate(origin: origin, fingerprint: caFingerprint)
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 5
-        configuration.timeoutIntervalForResource = 8
+        configuration.timeoutIntervalForRequest = 5 + Double(min(tries, 4)) * 2
+        configuration.timeoutIntervalForResource = 8 + Double(min(tries, 4)) * 3
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
@@ -75,14 +106,15 @@ nonisolated enum HostProbe {
         do { (data, response) = try await session.data(for: request) }
         catch {
             if delegate.rejected { throw HostProbeError.certificate }
-            if let failure = error as? URLError, [.serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+            if let failure = error as? URLError, !cutOff || failure.code != .secureConnectionFailed, [.serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
                 .serverCertificateHasBadDate, .serverCertificateNotYetValid, .secureConnectionFailed].contains(failure.code) {
                 throw HostProbeError.certificate
             }
             throw HostProbeError.unreachable(reachability(error), (error as? URLError)?.code)
         }
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let result = try? JSONDecoder().decode(HostSession.self, from: data) else { throw HostProbeError.incompatible }
+        let status = (response as? HTTPURLResponse)?.statusCode
+        if let status, [502, 503, 504].contains(status) { throw HostProbeError.notReady }
+        guard status == 200, let result = try? JSONDecoder().decode(HostSession.self, from: data) else { throw HostProbeError.incompatible }
         if let connectionID, result.host.connectionId != connectionID { throw HostProbeError.wrongHost }
         return result
     }
@@ -116,7 +148,7 @@ nonisolated enum HostRoute: Equatable {
 /// Decision 0047, made explicit (owner, 12-03: "it should tell user the explicitly steps on the fix"): why this device can't reach a Host, chosen
 /// by the network error and by how its address is reached, with numbered steps and the button each step needs.
 struct ReachProblem: Equatable {
-    enum Kind: Equatable { case offline, tailnet, home, notRunning, address }
+    enum Kind: Equatable { case offline, tailnet, home, notRunning, address, starting }
     struct Step: Equatable {
         let text: String
         var link: Link? = nil
@@ -150,6 +182,12 @@ struct ReachProblem: Equatable {
         }
     }
 
+    init(_ kind: Kind, origin: URL) {
+        let host = origin.host(percentEncoded: false) ?? origin.absoluteString
+        address = origin.port.map { "\(host):\($0)" } ?? host
+        self.kind = kind
+    }
+
     static func from(_ error: any Error, origin: URL) -> ReachProblem? {
         let error = error as NSError
         guard error.domain == NSURLErrorDomain, reachability.contains(URLError.Code(rawValue: error.code)) else { return nil }
@@ -169,7 +207,7 @@ struct ReachProblem: Equatable {
         case .offline: "wifi.slash"
         case .tailnet: "point.3.connected.trianglepath.dotted"
         case .home: "wifi"
-        case .notRunning: "desktopcomputer"
+        case .notRunning, .starting: "desktopcomputer"
         case .address: "questionmark.circle"
         }
     }
@@ -182,6 +220,7 @@ struct ReachProblem: Equatable {
         case .home: String(localized: "Join the same Wi-Fi as your computer")
         case .notRunning: String(localized: "Start OpenOx on your computer")
         case .address: String(localized: "This address can't be found")
+        case .starting: String(localized: "OpenOx isn't ready on your computer")
         }
     }
 
@@ -193,6 +232,7 @@ struct ReachProblem: Equatable {
         case .home: String(localized: "This address works only on the same Wi-Fi network as your computer.")
         case .notRunning: String(localized: "Your computer didn't answer. OpenOx may be closed, or the computer may be asleep.")
         case .address: String(localized: "This \(device) couldn't find \(address).")
+        case .starting: String(localized: "Your computer is on and answered. OpenOx on it is starting, updating or closed.")
         }
     }
 
@@ -225,6 +265,9 @@ struct ReachProblem: Equatable {
         case .notRunning:
             return [Step(text: String(localized: "Wake your computer and open the OpenOx app on it.")),
                     Step(text: String(localized: "If OpenOx says the Host is stopped, choose Start Host on This Mac.")), Step(text: Self.retry)]
+        case .starting:
+            return [Step(text: String(localized: "Give it half a minute after an update or a restart.")),
+                    Step(text: String(localized: "If it takes longer, open the OpenOx app on your computer.")), Step(text: Self.retry)]
         case .address:
             return [Step(text: String(localized: "Check that your computer is on and connected to the internet.")),
                     Step(text: String(localized: "If the computer's address changed, open OpenOx on it, choose Host › Pair a Phone…, and pair this \(device) again.")),
@@ -306,6 +349,20 @@ enum WebsiteData {
             all = await store.httpCookieStore.allCookies()
         }
         return all.filter { $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased() == name }
+    }
+
+    /// Decision 0294: what a Host's page loads next goes over new connections. WebKit keeps the ones it has for as long as their storage is in use, and one that died
+    /// without a word (another network, a computer that slept) is used again for 15 seconds or more. So the storage is let go, once no page uses it, and opened again:
+    /// the sign-in, the copy and the queue stay in it. When something still uses it after `limit` seconds, the connections stay too.
+    static func renewConnections(for id: UUID, limit: Double = 1) async {
+        weak let old = stores[id]
+        guard old?.isPersistent == true else { return }
+        for _ in 0..<Int(limit * 50) {
+            stores[id] = nil
+            if old == nil { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        Log.workspace.warning("web storage still in use; its connections stay")
     }
 
     static func remove(_ id: UUID) async {

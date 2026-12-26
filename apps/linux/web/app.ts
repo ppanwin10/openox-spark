@@ -12,7 +12,7 @@ import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHos
 import { applyLanguage, fileSize, hostText, languagePreference, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, keptRead, pausePageReads, pendingPagePaint, readOnly, retireWorkspaceViews, setReadOnly, sheet, watchConnection, writingToHost, type ReadOnly } from "./client";
-import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
+import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile, type NativeShell } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, clearSignOutCheck, closeSettings, focusModelConnection, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
@@ -291,6 +291,8 @@ function applySearchAnchor() {
 const contextRoute = () => state.route.name === "chat" ? state.route.space ?? state.route.discussion : undefined;
 const isWorkbench = (route: Route): route is WorkbenchRoute => ["library", "space", "goals", "feed", "ideas"].includes(route.name);
 let temporaryID: number | null = null;
+/** Every temporary chat this page had: nothing written in one is kept on this device. */
+const temporaries = new Set<string>();
 let serviceCatalog: ServiceItem[] = [];
 let attachedServices: ServiceItem[] = [];
 let attachedFor: number | null = null;
@@ -1289,7 +1291,8 @@ async function loadView() {
       viewRequested.set(view, requested);
       // Decision 0098: after a stop the Host holds what was waiting; this device puts it back in the box.
       if (sendWhileWorking() && document.visibilityState === "visible" && view.queued?.some(item => item.held && !item.manual)) void takeHeld(id);
-      if (view.summary.temporary) temporaryID = id;
+      if (view.summary.temporary) { temporaryID = id; temporaries.add(String(id)); }
+      keepDrafts();
       syncLive(view);
       const rendered = renderConversation();
       if (!view.summary.temporary && !state.conversations.some(item => item.id === id && item.title === view.summary.title && item.busy === view.busy && (item.review === true) === (view.summary.review === true))) scheduleList();
@@ -2175,6 +2178,8 @@ function forgetHost() {
   state.draftModels.clear();
   state.attachments = state.attachments.filter(file => !keptPath.test(file.path));
   for (const [key, files] of state.attachmentDrafts) state.attachmentDrafts.set(key, files.filter(file => !keptPath.test(file.path)));
+  clearTimeout(draftTimer);
+  try { localStorage.removeItem(liveCarryKey); } catch {}
   const removal = wipeCopy({ stop: true });
   if (nativeShell()?.hostSwitch !== true) return removal;
   pendingCopyRemovals++;
@@ -2632,6 +2637,15 @@ function connectEvents() {
     void checkSession();
   };
 }
+
+// Decision 0294: the app says the device changed network (what was connected on the one before is dead, though nothing says so), or that the Host answers again.
+window.addEventListener("openox-network", () => {
+  attentionEpoch++;
+  if (!state.paired || !appShell()) return;
+  monitor.network(true);
+  void checkHost().then(check => heardBack(check));
+  connectEvents();
+});
 
 /** Decision 0081: from an offline start, the live workspace: the app checks the Host and opens it, a browser loads the page again (the service worker
  * keeps the copy's page if the Host still doesn't answer). */
@@ -4417,7 +4431,7 @@ function showModelRecovery(warning: HTMLElement, missing: boolean, hidden: boole
 function updateComposer() {
   if (!composerRefs) return;
   // Decision 0081: the apps may open the live workspace on their own check, so in an offline start what's being written is kept for it as it changes.
-  if (offlineStart()) carryOver(true);
+  if (offlineStart()) carryOver(true); else keepDrafts();
   // C7: Stop needs the Host; while it's away the button is Send, and a message waits to be sent.
   const busy = isBusy() && !hostAway();
   // Decision 0098: while the chat works, words or files in the box can wait in line: the button is Send, and an empty box still shows Stop.
@@ -4869,7 +4883,7 @@ async function ensureConversation(text: string, busy = true) {
     { method: "POST", json: { model: model ?? undefined, ...(temporary ? { temporary } : {}) } });
   if (state.draftModels.get(pendingKey) === model) state.draftModels.delete(pendingKey);
   if (isMain) state.mainChatID = created.id;
-  if (temporary) { temporaryID = created.id; state.temporaryDraft = false; }
+  if (temporary) { temporaryID = created.id; temporaries.add(String(created.id)); state.temporaryDraft = false; }
   state.pendingServices = state.pendingServices.filter(domain => !chosen.includes(domain));
   if (state.route === origin && origin.name === "chat" && origin.id === null) {
     state.route = { name: "chat", id: created.id, ...(isMain ? { main: true as const } : {}), ...(origin.space ? { space: origin.space } : {}),
@@ -4965,6 +4979,10 @@ async function attachNative(kind: "camera" | "photos" | "videos" | "files", pick
     toast(t("attachmentChanged"), "error");
     return;
   }
+  await attachPicked(native, files);
+}
+
+async function attachPicked(native: NativeShell, files: NativeFile[]) {
   if (keepingFiles() && native.keep) {
     await keepForQueue(files.map(file => ({ name: file.name, size: file.size, keep: async () => {
       const kept = await native.keep!(file.id);
@@ -5904,6 +5922,8 @@ const followBlocked = { locked: "followBlockedLocked", bridge: "followBlockedBri
  * a file on the way, a recording, a dialog, a control session…), so the person never has to close the app. Once per build. Other chats' unsent
  * drafts, files and quotes go over the reload instead of holding it: nothing on screen would end them, so they'd hold every update. */
 let refreshRetry: ReturnType<typeof setTimeout> | undefined;
+/** Decision 0294: the build of the newer page on this device ("": the Host has none to keep there), and whether the app is fetching one. */
+let fetchedBuild: string | undefined, fetchingBuild = false;
 // Text fields whose text would be lost. Search boxes aren't counted: a leftover search would otherwise hold every update.
 const textFields = "textarea:not([readonly]):not([disabled]), [contenteditable]:not([contenteditable='false']), "
   + "input:not([readonly]):not([disabled]):is(:not([type]), [type='text'], [type='password'], [type='email'], [type='url'], [type='tel'], [type='number'])";
@@ -6124,25 +6144,40 @@ function releaseForHostSwitch() {
 }
 // Other chats' drafts, files and quotes, kept in this tab's session storage over the reload, for the same profile and content.
 const carryKey = "ox.refresh-carry", liveCarryKey = "ox.live-carry";
-/** `live`: decision 0081, from an offline start to the live workspace: the shown chat's message box goes too, in local storage (the apps' live page is a new view). */
-function carryOver(live = false) {
+/** `live`: decision 0081, from an offline start to the live workspace: the shown chat's message box goes too (with `box`), in local storage (the apps' live page is a new view). */
+function carryOver(live = false, box = true) {
   const key = live ? null : shownKey(), settings = state.settings;
   if (!settings) return;
-  if (live && state.route.name === "chat" && composerRefs?.textarea.isConnected) {
+  if (live && box && state.route.name === "chat" && composerRefs?.textarea.isConnected) {
     const shown = shownKey();
     if (shown !== null) { state.drafts.set(shown, composerRefs.textarea.value); state.attachmentDrafts.set(shown, state.attachments); }
   }
   // A chat whose last send may have gone through keeps nothing, as with any reload: its "may already be sent" record doesn't survive one,
   // so its text and files coming back could be sent twice.
   const unsure = (entry: string) => state.unconfirmedSends.has(entry) || (replySends.get(entry)?.phase ?? "failed") !== "failed";
-  const others = <T,>(map: Map<string, T>, keep: (value: T, entry: string) => boolean) =>
-    [...map].filter(([entry, value]) => entry !== key && !unsure(entry) && keep(value, entry));
+  // While a sent message is being edited, the chat's draft is what was in the box before.
+  const edited = live ? state.editing?.conversation ?? state.editBackup?.conversation : undefined, before = state.editBackup?.conversation === edited ? state.editBackup : null;
+  const others = <T,>(map: Map<string, T>, keep: (value: T, entry: string) => boolean, was?: T) =>
+    [...map].filter(([entry]) => entry !== String(edited)).concat(edited !== undefined && was !== undefined ? [[String(edited), was]] : [])
+      .filter(([entry, value]) => entry !== key && !unsure(entry) && !temporaries.has(entry) && keep(value, entry));
   try {
     (live ? localStorage : sessionStorage).setItem(live ? liveCarryKey : carryKey, JSON.stringify({ profile: settings.profile.id, epoch: settings.contentEpoch ?? null,
       // The new-Space prompt's untouched wording isn't the person's text (the new build has its own).
-      drafts: others(state.drafts, (text, entry) => !!text.trim() && !spaceStarter(entry, text)),
-      files: others(state.attachmentDrafts, files => files.length > 0), quotes: others(state.replyDrafts, () => true) }));
+      drafts: others(state.drafts, (text, entry) => !!text.trim() && !spaceStarter(entry, text), before?.text),
+      files: others(state.attachmentDrafts, files => files.length > 0, before?.attachments), quotes: others(state.replyDrafts, () => true, before?.reply) }));
   } catch {}
+}
+/** Decision 0294: in the apps the system may close the page at any time, so what's being written is kept as it changes, and the page that opens in its place
+ * takes it. A message on its way leaves it at once; a temporary chat keeps nothing. */
+let draftTimer: ReturnType<typeof setTimeout> | undefined;
+function keepDrafts() {
+  if (!openingPanel || !nativeShell() || !carryTaken) return;
+  // Only of a paired device, and not before the shown chat has said that it isn't temporary.
+  const keeps = () => state.paired && !leavingForLive && temporaryID === null && !state.temporaryDraft
+    && (state.route.name !== "chat" || state.route.id === null || state.view?.summary.id === state.route.id);
+  clearTimeout(draftTimer);
+  if (!keeps()) return;
+  if (state.sending) carryOver(true); else draftTimer = setTimeout(() => { if (keeps()) carryOver(true); }, 400);
 }
 // Only a page's first settings load takes it: the page that wrote it can still load settings while it goes.
 let carryTaken = false;
@@ -6158,11 +6193,14 @@ function takeCarried() {
   }
   // A chat whose message box is already showing (it was opened while the page started) takes what it had at once.
   const key = shownKey();
-  if (key === null || !composerRefs?.textarea.isConnected) return;
-  takeCarriedFiles(key);
-  const text = state.drafts.get(key);
-  if (text && !composerRefs.textarea.value) { composerRefs.textarea.value = text; resizeComposer(); }
-  updateComposer();
+  if (key !== null && composerRefs?.textarea.isConnected) {
+    takeCarriedFiles(key);
+    const text = state.drafts.get(key);
+    if (text && !composerRefs.textarea.value) { composerRefs.textarea.value = text; resizeComposer(); }
+    updateComposer();
+  }
+  // Decision 0294: the system may close this page as well, before anything changes in it.
+  if (openingPanel && nativeShell()) carryOver(true, false);
 }
 function takeCarry(carried: { profile?: unknown; epoch?: unknown; drafts?: unknown; files?: unknown; quotes?: unknown } | null) {
   const settings = state.settings;
@@ -6192,14 +6230,41 @@ function refreshWhenSafe() {
   try { if (sessionStorage.getItem("ox.refreshed") === build) return; } catch {}
   clearTimeout(refreshRetry);
   if (refreshBusy()) { refreshRetry = setTimeout(refreshWhenSafe, 15_000); return; }
+  const native = nativeShell();
+  if (native?.update && native.openLive && openingPanel && fetchedBuild !== "") {
+    if (fetchingBuild) return;
+    if (!fetchedBuild || fetchedBuild === pageBuild()) {
+      fetchingBuild = true;
+      void native.update().catch(() => null).then(fetched => {
+        fetchingBuild = false;
+        fetchedBuild = fetched ?? undefined;
+        if (fetched === null || fetched === pageBuild()) refreshRetry = setTimeout(refreshWhenSafe, 60_000); else refreshWhenSafe();
+      });
+      return;
+    }
+    // The app opens it in a new view, so what's written here goes over in local storage.
+    try { sessionStorage.setItem("ox.refreshed", build); } catch {}
+    carryOver(true);
+    leavingForLive = true;
+    native.openLive(pageBuild());
+    return;
+  }
   try { sessionStorage.setItem("ox.refreshed", build); } catch {}
   carryOver();
   // Decision 0105 (1c): in the app's saved page a reload would open it again, so the app opens the live page in its place.
-  const native = nativeShell();
-  if (savedOpening && native?.openLive) { leavingForLive = true; native.openLive(); return; }
+  if (savedOpening && native?.openLive) { leavingForLive = true; native.openLive(pageBuild()); return; }
   location.reload();
 }
 document.addEventListener("openox-update", refreshWhenSafe);
+// Decision 0294: the newer page couldn't be loaded, so this one stays, in full use, and tries again later.
+window.addEventListener("openox-stays", () => {
+  if (!openingPanel) return;
+  leavingForLive = false;
+  fetchedBuild = undefined;
+  try { sessionStorage.removeItem("ox.refreshed"); } catch {}
+  clearTimeout(refreshRetry);
+  refreshRetry = setTimeout(refreshWhenSafe, 60_000);
+});
 async function checkHostBuild() {
   if (!buildNamed()) return;
   if (pendingPagePaint) await pendingPagePaint;
@@ -7140,6 +7205,29 @@ function route() {
   renderSidebar();
 }
 
+// Decision 0294: a photo taken while the system closed this app's page goes to the chat that opened in its place, once the Host can take it or it can wait here for it.
+if (window.top === window && nativeShell()?.pick) Object.defineProperty(window, "openoxTakePicks", { writable: false, configurable: false, value: async (files: NativeFile[], stored: { target: string; answer: string }[] = []) => {
+  const native = nativeShell()!, chat = shownKey();
+  while (chat !== null && shownKey() === chat && state.paired && !readOnly()) {
+    if (composerRefs && (!hostAway() && !offlineStart() || keepingFiles())) {
+      // Uploaded before its page could say so: it joins its own chat's message.
+      for (const { target, answer } of stored) {
+        const id = /^\/api\/conversations\/(\d+)\/attachments\?/.exec(target)?.[1];
+        let file: Entry | undefined;
+        try { file = JSON.parse(answer) as Entry; } catch {}
+        if (!id || typeof file?.path !== "string" || typeof file.name !== "string") continue;
+        const list = id === chat ? state.attachments : state.attachmentDrafts.get(id) ?? [];
+        list.push({ path: file.path, name: file.name });
+        state.attachmentDrafts.set(id, list);
+      }
+      updateComposer();
+      if (files.length) void attachPicked(native, files);
+      return true;
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  return false;
+} });
 // Decision 0105 (1c): the iPhone app asks for the copy to be written before it goes into the background (it waits for the answer).
 Object.defineProperty(window, "openoxKeepCopy", { value: () => keepCopyNow(), writable: false, configurable: false });
 if (window.top === window && nativeShell()?.previewWorkspace) {

@@ -26,6 +26,18 @@ final class NativeProbe: NSObject, WKScriptMessageHandlerWithReply {
             replyHandler(signOutReady(message.webView), nil)
             return
         }
+        // Decision 0294: the Host's page is fetched to this device; which build is here now, "" when the Host has none to keep, or null when it can't be had now.
+        if let action = message.body as? String, action == "update" {
+            let host = self.host
+            Task { @MainActor in
+                switch await OfflineShell.update(host, now: true) {
+                case .here: replyHandler(OfflineShell.saved(for: host.id)?.build ?? "", nil)
+                case .none: replyHandler("", nil)
+                case .later: replyHandler(NSNull(), nil)
+                }
+            }
+            return
+        }
         let host = self.host
         Task { @MainActor in
             let kind = await Self.kind(for: host)
@@ -59,7 +71,7 @@ final class NativeProbe: NSObject, WKScriptMessageHandlerWithReply {
             return "identity"
         } catch HostProbeError.wrongHost {
             return "identity"
-        } catch HostProbeError.incompatible {
+        } catch HostProbeError.incompatible, HostProbeError.notReady {
             // Something in front of the Host (Tailscale Serve) answered, but OpenOx behind it didn't.
             return "refused"
         } catch HostProbeError.unreachable(_, let code) {

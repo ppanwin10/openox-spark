@@ -844,7 +844,7 @@ export async function openHostConsole() {
 export type NativeFile = { id: string; name: string; size: number; type: string };
 export type NativeSpeech = (request: { action: "status"; language: string; mode?: "mixed" } | { action: "start"; language: string; id: string; mode?: "mixed" }
   | { action: "audio"; id: string; audio: string } | { action: "finish" | "cancel"; id: string }) => Promise<string>;
-type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
+export type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
   previewWorkspace?(): void;
   workspaceLanguage?: boolean;
   outboxChanged?(): void;
@@ -870,7 +870,10 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   /** Decision 0105 (1c; iPhone build 22, Mac build 26): the app opened its saved page at once (`opening`). The page tells it whether its Host has fast
    * opening on, that it can't open from its copy (the app opens the Host as before), and asks for the live page in its place (a newer Host build: a reload
    * would open the saved page again). */
-  opening?: boolean; fastOpen?(on: boolean, build: string): void; openingFailed?(): void; openLive?(): void;
+  opening?: boolean; fastOpen?(on: boolean, build: string): void; openingFailed?(): void; openLive?(build?: string): void;
+  /** Decision 0294 (iPhone build 31, Mac build 65): the app fetches the Host's page while this one stays in use: the build of the page on the device then, "" when the
+   * Host has none for a device to keep, or null when it can't be had now. `openLive(this page's build)` opens the one on the device in this page's place. */
+  update?(): Promise<string | null>;
   /** Decision 0105 (2b-3b, iPhone build 23): whether the page fills its copy now (Wi-Fi or a wired connection, or charging; not in Low Data Mode), and why. */
   network?(): Promise<{ fill: boolean; network: string; expensive: boolean; constrained: boolean; charging: boolean; lowPower: boolean } | null>;
   /** Decision 0081 (build 12): a pick kept for a waiting message across restarts (true, or why not), and what's kept. */

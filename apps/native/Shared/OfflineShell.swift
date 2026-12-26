@@ -18,10 +18,15 @@ enum OfflineShell {
         let size: Int
     }
 
-    private nonisolated enum Fetched: Sendable { case page(Data, build: String), unchanged, gone, skipped }
+    private nonisolated enum Fetched: Sendable { case page(Data, build: String, opens: Bool), unchanged, gone, unusable, skipped }
 
-    /// Hosts whose page is being fetched: one fetch at a time for each.
-    private static var fetching: Set<UUID> = []
+    /// After a fetch: the Host's own page is on this device, the Host has none for a device to keep, or it couldn't be had now.
+    nonisolated enum Kept: Sendable { case here, none, later }
+
+    /// The fetch under way for each Host: one at a time, and whoever else needs it waits for the same one.
+    private static var fetching: [UUID: Task<Kept, Never>] = [:]
+    /// When the page here was last known to be the Host's own.
+    private static var current: [UUID: ContinuousClock.Instant] = [:]
 
     nonisolated static func folder(for id: UUID) -> URL {
         HostStore.directory.appending(path: "OfflineShell/\(id.uuidString)", directoryHint: .isDirectory)
@@ -93,34 +98,58 @@ enum OfflineShell {
     }
 
     /// After a live load: fetches the Host's page and saves it when its build is new; a Host that no longer offers it (404, the gate is off) has it deleted.
-    static func refresh(_ host: HostRecord) {
-        guard host.kind != .thisMac, !fetching.contains(host.id) else { return }
-        fetching.insert(host.id)
+    static func refresh(_ host: HostRecord) { _ = fetching(host) }
+
+    /// Decision 0294: waits until the Host's own page is on this device, on a new connection each time one gets nowhere. One fetched a moment ago will do, unless `now`.
+    static func update(_ host: HostRecord, now: Bool = false) async -> Kept {
+        for wait in [0, 2, 5] {
+            try? await Task.sleep(for: .seconds(wait))
+            if !now, let known = current[host.id], known.duration(to: .now) < .seconds(20) { return .here }
+            let kept = await fetching(host).value
+            if kept != .later { return kept }
+        }
+        return .later
+    }
+
+    private static func fetching(_ host: HostRecord) -> Task<Kept, Never> {
+        guard host.kind != .thisMac else { return Task { Kept.none } }
+        if let under = fetching[host.id] { return under }
         let known = saved(for: host.id)?.build
-        Task {
-            defer { fetching.remove(host.id) }
+        let task = Task<Kept, Never> {
+            defer { fetching[host.id] = nil }
             let fetched = await fetch(origin: host.origin, fingerprint: host.caFingerprint, known: known)
             // Removed from the app meanwhile: nothing is written for it.
-            guard AppModel.shared.store.hosts.contains(where: { $0.id == host.id }) else { return }
+            guard AppModel.shared.store.hosts.contains(where: { $0.id == host.id }) else { return .none }
             let folder = folder(for: host.id)
             switch fetched {
-            case .page(let data, let build):
+            case .page(let data, let build, let opens):
                 do {
                     prepare(folder)
                     try data.write(to: page(in: folder), options: .atomic)
                     try encoder.encode(Saved(build: build, savedAt: .now, size: data.count)).write(to: info(in: folder), options: .atomic)
+                    // The Host says this page opens first too: it does so from the next start on, without having been shown before.
+                    if opens, WorkspacePaint.enabled, FileManager.default.fileExists(atPath: fast(in: folder).path) { setFastOpen(true, build: build, for: host) }
                     Log.workspace.info("offline page saved host=\(host.address, privacy: .public) build=\(build, privacy: .public) bytes=\(data.count)")
                 } catch {
                     Log.workspace.warning("offline page not saved host=\(host.address, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+                    return .later
                 }
+            case .unchanged: break
             case .gone:
-                guard FileManager.default.fileExists(atPath: page(in: folder).path) else { return }
-                try? FileManager.default.removeItem(at: page(in: folder))
-                try? FileManager.default.removeItem(at: info(in: folder))
-                Log.workspace.info("offline page removed host=\(host.address, privacy: .public)")
-            case .unchanged, .skipped: break
+                if FileManager.default.fileExists(atPath: page(in: folder).path) {
+                    try? FileManager.default.removeItem(at: page(in: folder))
+                    try? FileManager.default.removeItem(at: info(in: folder))
+                    Log.workspace.info("offline page removed host=\(host.address, privacy: .public)")
+                }
+                return .none
+            case .unusable: return .none
+            case .skipped: return .later
             }
+            current[host.id] = .now
+            return .here
         }
+        fetching[host.id] = task
+        return task
     }
 
     /// The saved page is a copy of what the Host serves, so it isn't backed up.
@@ -148,10 +177,11 @@ enum OfflineShell {
             let (bytes, response) = try await session.bytes(for: request)
             guard let response = response as? HTTPURLResponse else { return .skipped }
             if response.statusCode == 404 { return .gone }
-            guard response.statusCode == 200, response.mimeType == "text/html", let build = response.value(forHTTPHeaderField: "x-openox-build"),
-                  build.range(of: #"^[0-9A-Za-z_-]{1,64}$"#, options: .regularExpression) != nil else { return .skipped }
+            guard response.statusCode == 200 else { return .skipped }
+            guard response.mimeType == "text/html", let build = response.value(forHTTPHeaderField: "x-openox-build"),
+                  build.range(of: #"^[0-9A-Za-z_-]{1,64}$"#, options: .regularExpression) != nil else { return .unusable }
             if build == known { return .unchanged }
-            guard response.expectedContentLength <= limit else { return .skipped }
+            guard response.expectedContentLength <= limit else { return .unusable }
             var data = Data(), chunk: [UInt8] = []
             chunk.reserveCapacity(1 << 16)
             for try await byte in bytes {
@@ -159,11 +189,11 @@ enum OfflineShell {
                 guard chunk.count == 1 << 16 else { continue }
                 data.append(contentsOf: chunk)
                 chunk.removeAll(keepingCapacity: true)
-                if data.count > limit { return .skipped }
+                if data.count > limit { return .unusable }
             }
             data.append(contentsOf: chunk)
-            guard data.count <= limit, data.range(of: Data(#"name="openox-offline""#.utf8)) != nil else { return .skipped }
-            return .page(data, build: build)
+            guard data.count <= limit, data.range(of: Data(#"name="openox-offline""#.utf8)) != nil else { return .unusable }
+            return .page(data, build: build, opens: response.value(forHTTPHeaderField: "x-openox-opens") == "1")
         } catch {
             return .skipped
         }

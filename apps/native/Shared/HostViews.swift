@@ -351,6 +351,8 @@ struct AddHostView: View {
 struct ReachFixView: View {
     let problem: ReachProblem
     var checking = false
+    /// The app checks again by itself, so the last step (Try Again) isn't one.
+    var watching = false
     let retry: () -> Void
 
     var body: some View {
@@ -364,7 +366,7 @@ struct ReachFixView: View {
                 .foregroundStyle(Theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(problem.steps.enumerated()), id: \.offset) { index, step in
+                ForEach(Array((watching ? problem.steps.dropLast() : problem.steps[...]).enumerated()), id: \.offset) { index, step in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(String(index + 1))
                             .font(.footnote.weight(.semibold).monospacedDigit())
@@ -393,6 +395,7 @@ struct ReachFixView: View {
                     .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if watching { KeepsCheckingLine() }
             Button(checking ? String(localized: "Checking the Host…") : String(localized: "Try Again"), action: retry)
                 .buttonStyle(PillButtonStyle())
                 .disabled(checking)
@@ -406,6 +409,21 @@ struct ReachFixView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.outline, lineWidth: 1))
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Decision 0294: nobody has to stay and tap.
+struct KeepsCheckingLine: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(String(localized: "Checking again by itself. It opens as soon as your computer answers."))
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("reach.watching")
     }
 }
 

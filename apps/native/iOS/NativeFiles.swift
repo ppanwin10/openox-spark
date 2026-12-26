@@ -26,6 +26,10 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply {
     private var detached = false
     /// Picks the page has passed to upload(), which stay where they are.
     private var uploading: Set<String> = []
+    /// Decision 0294: the system closed the page (its web view is still here): what it hadn't sent, and what's picked or finishes uploading from now on, is for the page
+    /// that opens in its place. Already on the Host: the chat it's in and what the Host answered.
+    private var pageClosed = false
+    private static var left: [UUID: (files: [Picked], stored: [[String: String]])] = [:]
 
     init(host: HostRecord, webView: WKWebView, offline: Bool) {
         self.host = host
@@ -58,6 +62,11 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply {
                 }
                 do {
                     guard let items = try await picker.pick(source) else { replyHandler(NSNull(), nil); return }
+                    if pageClosed {
+                        leave(items)
+                        replyHandler(nil, "closed")
+                        return
+                    }
                     let files = items.map(record)
                     if detached { keepLoosePicks() }
                     replyHandler(files, nil)
@@ -80,6 +89,39 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply {
                 if let entries = restoreKept() { replyHandler(entries.map { ["id": $0.id, "name": $0.name, "type": $0.type, "size": $0.size, "at": $0.at] as [String: Any] }, nil) }
                 else { replyHandler(nil, "unavailable") }
             default: replyHandler(nil, "unknown")
+            }
+        }
+    }
+
+    func closed() {
+        pageClosed = true
+        leave(picked.keys.filter { !kept.contains($0) && !uploading.contains($0) }.compactMap { picked.removeValue(forKey: $0) })
+    }
+
+    private func leave(_ files: [Picked], stored: [[String: String]] = []) {
+        guard !files.isEmpty || !stored.isEmpty else { return }
+        let was = Self.left[host.id] ?? ([], [])
+        Self.left[host.id] = (was.files + files, was.stored + stored)
+        // The page in its place may be there already.
+        let page = AppModel.shared.webView?.navigationDelegate as? WorkspaceCoordinator
+        if let page, page.host.id == host.id, page.paint?.state == .visible { page.handOverPicks() }
+    }
+
+    func handOver() {
+        guard let webView, !pageClosed, let items = Self.left.removeValue(forKey: host.id) else { return }
+        let files = items.files.map(record)
+        webView.callAsyncJavaScript("return window.openoxTakePicks ? await window.openoxTakePicks(files, stored) : false", arguments: ["files": files, "stored": items.stored],
+                                    in: nil, in: .page) { [weak self] result in
+            let ids = files.compactMap { $0["id"] as? String }
+            switch result {
+            case .success(let taken) where taken as? Bool == true: return
+            case .success:
+                Log.workspace.warning("picks from a closed page not taken count=\(ids.count)")
+                for id in ids { self?.discard(id) }
+                AppModel.shared.show(String(localized: "Your photo or file wasn't added. Choose it again."))
+            case .failure:
+                // This page is gone too: they wait for the next.
+                self?.leave(ids.compactMap { self?.picked.removeValue(forKey: $0) }, stored: items.stored)
             }
         }
     }
@@ -115,7 +157,8 @@ final class NativeFilePicker: NSObject, PHPickerViewControllerDelegate, UIDocume
     func pick(_ source: Source, limit: Int = 10) async throws -> [Item]? {
         guard pending == nil, limit > 0, let presenter = Self.presenter() else { throw Failure.presentation }
         AppModel.shared.filesInFlight += 1
-        defer { AppModel.shared.filesInFlight -= 1 }
+        AppModel.shared.picking += 1
+        defer { AppModel.shared.filesInFlight -= 1; AppModel.shared.picking -= 1 }
         let controller: UIViewController
         switch source {
         case .camera:
@@ -332,9 +375,14 @@ extension NativeFiles {
         guard let file = picked[id], let webView, let url = URL(string: path, relativeTo: host.origin)?.absoluteURL, host.owns(url)
         else { return ["status": 0, "error": "That file is no longer available. Choose it again."] }
         if host.kind == .thisIPhone { return await uploadToPhone(id: id, file: file, path: url.path() + (url.query().map { "?\($0)" } ?? ""), headers: headers) }
-        var sent = false
+        var sent = false, answer = ""
         uploading.insert(id)
-        defer { uploading.remove(id); if (sent && !retain) || !kept.contains(id) { discard(id) } }
+        defer {
+            uploading.remove(id)
+            if pageClosed, !retain, !kept.contains(id), let file = picked[id] {
+                if sent { discard(id); leave([], stored: [["target": path, "answer": answer]]) } else { picked[id] = nil; leave([file]) }
+            } else if (sent && !retain) || !kept.contains(id) { discard(id) }
+        }
         var request = URLRequest(url: url, timeoutInterval: 600)
         request.httpMethod = "POST"
         for (key, value) in headers where key.lowercased().hasPrefix("x-openox-") { request.setValue(value, forHTTPHeaderField: key) }
@@ -358,7 +406,8 @@ extension NativeFiles {
             let (data, response) = try await session.upload(for: request, fromFile: file.url)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             sent = (200..<300).contains(status)
-            return ["status": status, "body": String(decoding: data, as: UTF8.self)]
+            answer = String(decoding: data, as: UTF8.self)
+            return ["status": status, "body": answer]
         } catch {
             Log.workspace.warning("native upload failed host=\(self.host.address, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
             return ["status": 0, "error": error.localizedDescription]

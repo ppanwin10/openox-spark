@@ -12202,6 +12202,66 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在打开工作区" } }
       }
     },
+    "Opening your workspace again": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在重新打开工作区" } }
+      }
+    },
+    "This page keeps closing": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "页面一再被关闭" } }
+      }
+    },
+    "The connection is slow. It keeps trying by itself.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "网络较慢，会自动继续尝试。" } }
+      }
+    },
+    "The system closed it, usually to free memory. It opens again by itself.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "页面被系统关闭了，通常是为了释放内存。会自动重新打开。" } }
+      }
+    },
+    "This device may be low on memory. Close other apps, then try again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台设备可能内存不足。请关闭其他 App，然后重试。" } }
+      }
+    },
+    "Your computer answered, but OpenOx on it isn't ready yet.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "电脑有响应，但上面的 OpenOx 还没准备好。" } }
+      }
+    },
+    "OpenOx isn't ready on your computer": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "电脑上的 OpenOx 还没准备好" } }
+      }
+    },
+    "Your computer is on and answered. OpenOx on it is starting, updating or closed.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "电脑开着，也有响应。上面的 OpenOx 正在启动、更新，或者没有打开。" } }
+      }
+    },
+    "Give it half a minute after an update or a restart.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "如果刚更新或重启过，请等半分钟。" } }
+      }
+    },
+    "If it takes longer, open the OpenOx app on your computer.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "如果等了更久，请在电脑上打开 OpenOx。" } }
+      }
+    },
+    "Checking again by itself. It opens as soon as your computer answers.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在自动重试。电脑一有响应就会打开。" } }
+      }
+    },
+    "Your photo or file wasn't added. Choose it again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "照片或文件没有添加成功，请重新选择。" } }
+      }
+    },
     "Using this option in the full workspace may send audio to a speech service.": {
       "localizations": {
         "zh-Hans": {
@@ -12605,16 +12665,6 @@
             "value": "工作区"
           }
         }
-      }
-    },
-    "If trying again doesn’t work, close and reopen the app. Keep this Host paired.": {
-      "localizations": {
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "如果重试后仍然打不开，请退出并重新打开 App，无需取消与这台主机的配对。" } }
-      }
-    },
-    "You can wait or try again.": {
-      "localizations": {
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可以再等一会儿，也可以重试。" } }
       }
     },
     "Submitting to the push service": {

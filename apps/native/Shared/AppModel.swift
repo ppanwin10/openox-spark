@@ -188,6 +188,10 @@ final class AppModel {
     @ObservationIgnored weak var webView: WKWebView?
     /// Decision 0081: file pickers open, or picks being kept, in the workspace; the app doesn't swap the saved page for the live workspace meanwhile.
     @ObservationIgnored var filesInFlight = 0
+    /// Decision 0294: pickers on screen (the camera among them).
+    @ObservationIgnored var picking = 0
+    /// Something the person has open over the workspace's page would go, or be in the way, if that page opened again now.
+    var pageHeld: Bool { picking > 0 || keptViewer != nil }
     var blocksSignOut: Bool {
         store.selected?.permissionCheck != nil || filesInFlight != 0 || popup != nil || hostSwitch != nil ||
             keptViewer != nil || navigation != nil || download != nil || fullControl || pendingLink != nil

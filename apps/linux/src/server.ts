@@ -215,7 +215,9 @@ export async function startServer(host: Host, options: { hostname: string; port:
       }
       if (url.pathname === "/offline.html" && offline && offlineCopyEnabled() && request.method === "GET") {
         const headers: Record<string, string> = { ...security, "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
-          "content-security-policy": offline.policy, "x-openox-build": offline.build };
+          "content-security-policy": offline.policy, "x-openox-build": offline.build,
+          // Decision 0294: this page opens first too, so the app needn't have shown it before.
+          ...fastOpenEnabled() ? { "x-openox-opens": "1" } : {} };
         // Decision 0105: the one-file page (the size of the script and styles together) compressed for a device that accepts it.
         const encoding = fastOpenEnabled() ? acceptedEncoding(request) : undefined;
         if (!encoding) return new Response(offline.body, { headers: fastOpenEnabled() ? { ...headers, vary: "accept-encoding" } : headers });
