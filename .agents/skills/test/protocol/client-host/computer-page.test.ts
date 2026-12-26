@@ -1483,13 +1483,14 @@ for (const compact of [true, false]) test(`VT-17g/18g/20g ${compact ? "same chat
   }, true, webCallGates);
 }, 100_000);
 
-test("VT-20h a short watch shows both choices, never opens the mic on a missing route and releases on resize", async () => {
+for (const largeText of [false, true]) test(largeText ? "VT-20j enlarged watch text keeps the missing route in view"
+  : "VT-20h a short watch shows both choices, never opens the mic on a missing route and releases on resize", async () => {
   await fixture(true, async ({ host, api, phone, open, hold, chat, inputs }) => {
     const id = await titled(api, "Plan the week"), release = hold("observe");
     const run = chat(id, [look, look], async () => { throw Error("Unexpected card"); });
     const page = await open(phone.cookie, 844, { hash: "#/computer", touch: true, dark: true, native: "ios", streams: true });
     try {
-      await page.setViewportSize({ width: 844, height: 375 });
+      await page.setViewportSize(largeText ? { width: 402, height: 874 } : { width: 844, height: 375 });
       await until(async () => (await agentOf(api))?.state === "working" && !!host.queueTarget(id), "working");
       await live(page);
       await page.getByTestId("desktop-stage").tap();
@@ -1499,6 +1500,28 @@ test("VT-20h a short watch shows both choices, never opens the mic on a missing 
       await page.locator('.talk-strip[data-state="unavailable"]').waitFor();
       expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
       expect(await page.getByTestId("talk-service").count()).toBe(0);
+      if (largeText) {
+        const geometry = await page.getByTestId("talk-strip").evaluate(card => {
+          card.style.fontSize = "48px";
+          const status = card.querySelector<HTMLElement>('[role="status"]')!;
+          const rows = (node: Element) => {
+            const range = document.createRange();
+            range.selectNodeContents(node.firstChild!);
+            return Array.from(range.getClientRects()).filter(r => r.width > 0);
+          };
+          const lines = [...rows(card.querySelector(".talk-title")!), ...rows(card.querySelector(".talk-title span")!), ...rows(status)];
+          const last = lines.at(-1)!.bottom;
+          return { large: parseFloat(getComputedStyle(status).fontSize) >= 40, separated: lines.every((r, i) => !i || lines[i - 1]!.bottom <= r.top + 1),
+            visible: last <= card.getBoundingClientRect().bottom,
+            beforeBar: last < document.querySelector('[data-testid="control-done"]')!.getBoundingClientRect().top };
+        });
+        await shot(page, "watch-route-large");
+        expect(geometry).toEqual({ large: true, separated: true, visible: true, beforeBar: true });
+        await page.getByTestId("talk-close").tap();
+        await endControl(page);
+        expect(inputs()).toEqual([]);
+        return;
+      }
       await shot(page, "watch-unavailable-wide");
       const cancelled = page.waitForResponse(res => res.request().method() === "DELETE" && res.url().includes("/api/talk/"));
       await page.getByTestId("talk-close").tap();
