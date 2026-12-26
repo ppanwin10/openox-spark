@@ -3157,12 +3157,13 @@ const handoffBridge = async (f: Fixture) => {
         elements: [{ ...apps.Terminal!.elements[0], value: state.text, terminalText: "visible" }] } };
     }
     if (command.op === "act") {
+      if (state.lost === "hold" && command.action === "type") return;
       if (state.lost === command.action) return { ok: false, error: "failed" };
       return { ok: true, data: { app: terminal, changed: true, terminalTarget: state.current } };
     }
     return { ok: false, error: "unavailable" };
   });
-  f.scripted.set(askedPrompt, { calls: [terminalLook, typeText(askedStep.text), press("Enter")], say: "Reported." });
+  f.scripted.set(askedStep.text, { calls: [terminalLook, typeText(askedStep.text), press("Enter")], say: "Reported." });
   f.scripted.set(terminalCondition, { calls: [terminalLook, scheduleCall("complete")], say: "READY" });
   return { state, mac };
 };
@@ -3190,11 +3191,13 @@ test("WPF-01 one review at setup, a quiet check and an exact one-use Terminal ha
     expect(row.state).toBe("completed");
     expect(row.followThrough?.asked).toBeUndefined();
     expect(acts(mac)).toMatchObject([{ action: "type", text: askedStep.text, terminalStart: true, terminalTarget: state.target },
-      { action: "press", key: "Enter", terminalStart: false, terminalTarget: state.target }]);
+      { action: "press", key: "Enter", terminalStart: false, terminalTarget: state.target, terminalLine: askedStep.text }]);
     expect((await f.api(`/api/schedules/${id}/run`, "POST")).status).toBe(409);
     expect((await viewOf(f.api, made.id)).pendingPrompt).toBeFalsy();
     expect(JSON.stringify(f.requests)).not.toContain(state.target);
-    expect(await history(f.api)).toContainEqual(["ox.schedule.create", "approved"]);
+    const receipts = await (await f.api("/api/approvals/history")).json() as { records: { action: string; decision: string; scope: string }[] };
+    expect(receipts.records.filter(item => item.action === "ox.schedule.create")).toMatchObject([{ decision: "approved", scope: "once" }]);
+    expect(await history(f.api)).toEqual([]);
   });
 }, 60_000);
 
@@ -3204,7 +3207,7 @@ test("WPF-02 setup refuses stale or unsupported requests and honors app and acti
     const schedules = async () => (await (await f.api("/api/schedules")).json()).schedules;
     const policy = async (rules: Record<string, string>) =>
       expect((await f.local("/api/computer/agent/apps", "PUT", { mode: "all", rules })).status).toBe(200);
-    for (const mode of ["deny", "missing", "old", "key", "choice", "ask", "revoked", "blocked"]) {
+    for (const mode of ["deny", "missing", "old", "key", "choice", "access", "ask", "revoked", "blocked"]) {
       state.old = mode === "old";
       state.text = mode === "choice" ? "Approve? [Y/n]" : "Preparing fixtures";
       if (mode === "ask") await policy({ [terminal.bundleID]: "ask" });
@@ -3215,12 +3218,21 @@ test("WPF-02 setup refuses stale or unsupported requests and honors app and acti
       }
       const schedule = handoff(mode === "key" ? { asked: { ...askedStep, key: "Tab" } } : {});
       const made = await f.chat(mode === "missing" ? [schedule] : [terminalLook, schedule], { answer: async () => {
+        if (mode === "access") {
+          mac.send({ ...ready, type: "status", accessibility: false });
+          await until(() => !f.host.computer!.desktop.accessibility, "permission removed");
+          return "Approve";
+        }
         if (mode === "revoked") { await policy({ [terminal.bundleID]: "block" }); return "Approve"; }
         return "Deny";
       } });
       expect([mode, (await schedules()).length]).toEqual([mode, 0]);
-      expect(made.prompts).toHaveLength(["deny", "revoked"].includes(mode) ? 1 : 0);
+      expect(made.prompts).toHaveLength(["deny", "access", "revoked"].includes(mode) ? 1 : 0);
       expect(parsed(made.results.at(-1)!).id).toBeUndefined();
+      if (mode === "access") {
+        mac.send({ ...ready, type: "status" });
+        await until(() => f.host.computer!.desktop.accessibility, "permission restored");
+      }
       if (mode === "ask" || mode === "revoked") await policy({});
     }
     expect(acts(mac)).toEqual([]);
@@ -3230,7 +3242,7 @@ test("WPF-02 setup refuses stale or unsupported requests and honors app and acti
 test("WPF-03 a different tab, a choice, changed input and uncertain delivery cannot spend or repeat the authorized step", async () => {
   await fixture(preflightGates, async f => {
     const { state, mac } = await handoffBridge(f);
-    for (const mode of ["tab", "choice", "line", "type", "press", "again"]) {
+    for (const mode of ["tab", "choice", "protected", "line", "type", "press", "again"]) {
       state.current = state.target;
       state.text = "Building fixture";
       state.lost = mode;
@@ -3238,15 +3250,16 @@ test("WPF-03 a different tab, a choice, changed input and uncertain delivery can
       const made = await f.chat([terminalLook, handoff()], { answer: () => "Approve" });
       expect(made.prompts).toHaveLength(1);
       const id = parsed(made.results[1]!).id;
-      state.text = mode === "choice" ? "Continue? [Y/n]" : mode === "tab" ? "Foreign tab private words" : "Ready.";
+      state.text = mode === "choice" ? "Continue? [Y/n]" : mode === "protected" ? "Enter your verification code:" :
+        mode === "tab" ? "Foreign tab private words" : "Ready.";
       if (mode === "tab") state.current = crypto.randomUUID();
-      f.scripted.set(askedPrompt, { calls: [terminalLook, typeText(mode === "line" ? "An unrelated line" : askedStep.text), press("Enter"),
+      f.scripted.set(askedStep.text, { calls: [terminalLook, typeText(mode === "line" ? "An unrelated line" : askedStep.text), press("Enter"),
         ...mode === "type" ? [typeText(askedStep.text)] : [], press("Enter")], say: "Reported." });
       const row = await tick(f.api, id);
       expect(acts(mac).slice(before).map(command => command.action)).toEqual(
         mode === "type" ? ["type"] : mode === "press" || mode === "again" ? ["type", "press"] : []);
       expect(JSON.stringify(f.requests)).not.toContain("Foreign tab private words");
-      if (mode === "choice") {
+      if (mode === "choice" || mode === "protected") {
         expect(row.followThrough?.terminalCheck?.status).toBe("decision");
         expect((await f.api(`/api/schedules/${id}`, "PUT", { enabled: false })).ok).toBeTrue();
       } else {
@@ -3278,6 +3291,10 @@ test("WPF-04 scoped waits cannot be edited, downgraded, re-enabled after Stop or
       expect(saved.get(id)?.state).toBe("active");
       await Bun.write(file, JSON.stringify({ ...JSON.parse(body), version: 3 }));
       await expect(new ScheduleStore(copy, () => {}).load()).rejects.toThrow();
+      const missing = JSON.parse(body);
+      delete missing.schedules.find((item: Row) => item.id === id).followThrough.terminalApproval;
+      await Bun.write(file, JSON.stringify(missing));
+      await expect(new ScheduleStore(copy, () => {}).load()).rejects.toThrow();
     } finally { await rm(copy, { recursive: true, force: true }); }
     process.env.OPENOX_WATCH_PREFLIGHT = "0";
     expect((await f.api(`${path}/run`, "POST")).status).toBe(409);
@@ -3286,6 +3303,39 @@ test("WPF-04 scoped waits cannot be edited, downgraded, re-enabled after Stop or
     expect((await f.api(path, "PUT", { enabled: true })).status).toBe(409);
     expect((await f.api(`${path}/renew`, "POST")).status).toBe(409);
     expect(acts(mac)).toEqual([]);
+  });
+}, 60_000);
+
+test("WPF-04b revoke after setup or pause with typing in flight: no key, resend, or transferable approval", async () => {
+  await fixture({ ...preflightGates, routed: true }, async f => {
+    const { state, mac } = await handoffBridge(f);
+    const make = async () => {
+      const made = await f.chat([terminalLook, handoff()], { answer: () => "Approve" });
+      expect(made.prompts).toHaveLength(1);
+      return { id: parsed(made.results.at(-1)!).id as string, chat: made.id };
+    };
+    const first = await make();
+    const set = async (policy: "ask" | null) => {
+      const { revision } = await (await f.api("/api/permissions/@muse")).json();
+      expect((await f.api("/api/permissions/@muse", "POST", { requestId: crypto.randomUUID(), expectedRevision: revision,
+        operation: "action", id: "ox.computer.terminal", policy })).status).toBe(200);
+    };
+    await set("ask");
+    expect((await tick(f.api, first.id)).state).toBe("paused");
+    expect(acts(mac)).toEqual([]);
+    await set(null);
+    const second = await make();
+    state.lost = "hold";
+    await runNow(f.api, second.id);
+    await until(() => acts(mac).length > 0, "type awaiting its receipt");
+    const held = mac.commands.find(command => command.action === "type")!;
+    const path = `/api/schedules/${second.id}`;
+    expect((await rowOf(f.api, second.id)).followThrough?.asked).toBeUndefined();
+    expect((await f.api(path, "PUT", { enabled: false })).ok).toBeTrue();
+    mac.reply(held, { ok: true, data: { app: terminal, changed: true, terminalTarget: state.target } });
+    await poll(() => viewOf(f.api, second.chat), view => !view.busy, "confirmation after Stop");
+    expect((await f.api(`${path}/run`, "POST")).status).toBe(409);
+    expect(acts(mac).map(item => item.action)).toEqual(["type"]);
   });
 }, 60_000);
 
