@@ -4084,6 +4084,28 @@ A request the person made pauses, at the end of the step it is on, once it has w
 | RL-P9 | A choice of hour the Host refuses | The error is told and the group is drawn again from what is saved |
 | RL-S1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with the gate on: a paused chat; the setting | The line and Keep going as in the browser; the Long runs group is there. Driven by hand with `idb`, not a repeatable test |
 
+## Long-use packet LU (decision 0293; no gate: finished work never blocks new work)
+
+A person can keep one chat for years. A list keeps its size; when it is full, what finished first leaves. Nothing in use is removed, and when everything is in use the message says so and what to do. Permission decisions are never dropped: older ones move to an archive. Seed the shapes an earlier Host saved, then act through the real routes.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| LU-01 | One chat with 5,000 saved permission decisions, the number at which an earlier Host stopped. Ask for two changes; approve one, deny one. Restart | A card each time. Approve takes effect, Deny does not, both are recorded. Every earlier decision is still readable once |
+| LU-02 | 2,400 automatic decisions through the real permission path in one chat, then a card | Each is recorded once across the archive's edges; the next card still asks, records and acts |
+| LU-03 | Page through the history while new decisions arrive; read it as an earlier native client; export; Reset | No gap, repeat or refused page. The earlier client gets its bounded recent list. The export has every decision; Reset leaves none |
+| LU-04 | 100 scheduled tasks, most finished; create one from the page and one in chat. Then 100 active or paused ones; delete one. 1,000 creation receipts; rules left by tasks that are gone | A new task takes the place of the one finished first; active and paused ones stay. When all are in use, a plain reason, and it works again after a deletion. Old rules go, others stay |
+| LU-05 | 1,000 Inbox notices, mostly read; a reminder falls due | The reminder arrives. The oldest read notice left; unread ones stay |
+| LU-06 | A chat with 1,000 reaction targets and 5,000 receipts; react once more | Saved. Removed reactions leave first |
+| LU-07 | 500 to-dos or goals, mostly completed, and full creation receipts; then 500 open ones | A new one takes the place of the one completed first. With 500 open, a plain reason; completing one makes room. A goal keeps working after a linked to-do left |
+| LU-08 | 500 Feed items, some loved; full publication receipts; 500 saved chat suggestions; a repeated publication | New ones appear; loved ones stay; the repeat is answered without a second copy |
+| LU-09 | 200 decided memory suggestions and full receipts; then 200 waiting ones | A new suggestion takes a decided one's place; waiting ones stay and get a plain reason |
+| LU-10 | Save one Space's data 300 times | Every save works and the file stays under 64 KiB; the newest receipts still prove a repeat |
+| LU-11/12 | Thousands of removed background chats and finished steps; search, export and Reset | Search finds the chat; export and Reset work |
+| LU-13 | Step limit of four; send a message into the working request, then let it take three more steps | The new message has its own allowance: no pause. Without a message the same request pauses at four |
+| LU-14 | 5,000 permission-change receipts; change a permission | Saved, with the newest receipts kept |
+| LU-15 | A request that keeps working past the old 15-minute permission lifetime, then takes a step that asks | The card appears and Approve works; the scope still ends with the request |
+| LU-16 | Desktop English light and phone Chinese dark, Chromium and WebKit: answer the card in the long chat, open Approval history, load more | Card, result and total are readable, more pages load, no sideways scroll |
+
 ## Keep-awake packet KA (decision 0101; gate `OPENOX_KEEP_AWAKE_RUNS`, default off, needs `OPENOX_RUN_LIMITS`, macOS only)
 
 Once a request the person made has worked for three minutes the Host asks macOS not to sleep from idleness (the system's own `caffeinate -i -w <the Host's process>`), lets go 30 seconds after the last such request ends, and says so once in the chat. The test Hosts name a small script as the tool (`OPENOX_CAFFEINATE`), so no test holds the Mac awake.

@@ -17,7 +17,8 @@ export type Fixture = {
   open(cookie: string, width: number, options?: OpenOptions): Promise<Page>;
   browse(link: string, extra?: Record<string, string>): Promise<Response>;
   until<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T>;
-  restart(): Promise<void>;
+  /** `between`: what changes in the saved data while the Host is closed. */
+  restart(between?: () => Promise<void>): Promise<void>;
 };
 
 export const shots = process.env.OPENOX_TEST_ARTIFACTS;
@@ -160,7 +161,7 @@ export async function fixture(work: (fixture: Fixture) => Promise<void>, extra: 
       await page.goto(`${origin}/${openOptions.hash ?? "#/main"}`);
       return page;
     };
-    const restart = async () => { const port = server!.port!; server?.stop(true); await host?.close(); await start(port); };
+    const restart = async (between?: () => Promise<void>) => { const port = server!.port!; server?.stop(true); await host?.close(); await between?.(); await start(port); };
     await work({ get host() { return host!; }, origin, mac, phone, opened, hits: fake.hits, on: fake.on, api, json, open, browse, until, restart });
   } finally {
     await browser?.close();
