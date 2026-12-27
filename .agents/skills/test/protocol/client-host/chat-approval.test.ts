@@ -396,7 +396,7 @@ test("CA-12 the card of a turn that is not the person's own (the evidence mode's
   const approvals = Approvals.for(state), scope = { key: "Project", path: "/shared/Project", name: "Project" }, asked: (string[] | undefined)[] = [];
   // The call as the approvals see it: only what they read.
   const call = (conversation: number, page?: object) => ({ name: "ox.code.run", args: { purpose: "Run it", folder: "Project", command: "true" }, conversationId: conversation, signal: new AbortController().signal, step: { purpose: "Run it" },
-    requestID: crypto.randomUUID(), ...page ? { page } : {}, profile: { approvalHistory: { list: async () => [], record: async () => undefined } }, update: async () => {},
+    requestID: crypto.randomUUID(), ...page ? { page } : {}, profile: { approvalHistory: { ready: async () => undefined, list: async () => [], record: async () => undefined }, readOutside: async () => false, markOutside: async () => {} }, update: async () => {},
     ask: async (request: { options?: string[] }) => { asked.push(request.options); return { kind: "answer" as const, text: "Deny" }; }, untimed: <T,>(work: () => Promise<T>) => work() }) as unknown as FunctionCall;
   const turn = (person: boolean, conversation = 7, page?: object) => approvals.withTask(conversation, crypto.randomUUID(), undefined,
     () => approvals.require(call(conversation, page), "ox.code.run", "ask", { chat: scope }).then(() => "ran", () => "asked"), undefined, true, undefined, person);

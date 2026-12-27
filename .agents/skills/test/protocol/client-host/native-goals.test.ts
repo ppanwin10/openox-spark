@@ -246,7 +246,7 @@ test("TGP-08: a task's end time and interval reach the iPhone and Mac views on t
   const work = await mkdtemp(join(tmpdir(), "task-text-"));
   try {
     const app = await workspaceCaller(work, "workspace-task-text"), ends = "2026-12-27T21:38:05Z";
-    const lines = ['"Check the report"', '"Add a to-do"', "every 600 seconds", "Access ends (UTC):", ends, '"every 600 seconds"', "Notify me of results"];
+    const lines = ['"Check the report"', '"Add a to-do"', "every 600 seconds", "Ends (UTC):", ends, '"every 600 seconds"', "Notify me of results"];
     const shown = async (text: string) => {
       const child = Bun.spawn([app], { stdin: new Blob([JSON.stringify(text)]), stdout: "pipe", stderr: "inherit", env: { ...process.env, TZ: "America/Los_Angeles" } });
       const out = await new Response(child.stdout).json() as string[];
@@ -254,13 +254,15 @@ test("TGP-08: a task's end time and interval reach the iPhone and Mac views on t
       return out.map(value => value.replaceAll("\u202f", " ").split("\n"));
     };
     const [english, chinese] = await shown(lines.join("\n"));
-    expect(english!.slice(3, 5)).toEqual(["Access ends:", "Dec 27, 2026 at 1:38 PM"]);
+    expect(english!.slice(3, 5)).toEqual(["Ends:", "Dec 27, 2026 at 1:38 PM"]);
     expect(chinese![4]).toBe("2026年12月27日 13:38");
     expect(english![2]).toBe("Every 10 minutes");
     // The person's own words stay as they are, and a time that can't be read stays labelled UTC.
     expect([english![0], english![5]]).toEqual([lines[0]!, lines[5]!]);
-    expect((await shown("Access ends (UTC):\nlater"))[0]).toEqual(["Access ends (UTC):", "later"]);
+    expect((await shown("Ends (UTC):\nlater"))[0]).toEqual(["Ends (UTC):", "later"]);
+    // As an earlier Host says it.
+    expect((await shown(`Access ends (UTC):\n${ends}`))[0]).toEqual(["Ends:", "Dec 27, 2026 at 1:38 PM"]);
     const catalog = await Bun.file(join(ROOT, "apps/native/Shared/Localizable.xcstrings")).json() as { strings: Record<string, { localizations?: Record<string, { stringUnit?: { value: string } }> }> };
-    expect(catalog.strings["Access ends:"]?.localizations?.["zh-Hans"]?.stringUnit?.value).toBe("有效期至：");
+    expect(catalog.strings["Ends:"]?.localizations?.["zh-Hans"]?.stringUnit?.value).toBe("结束时间：");
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 180_000);

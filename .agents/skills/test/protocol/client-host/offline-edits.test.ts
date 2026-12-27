@@ -655,7 +655,7 @@ const cardModel = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(reques
   return new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
 } });
 afterAll(() => cardModel.stop(true));
-const script = (source: string) => `run:${Buffer.from(source).toString("base64")}`;
+const script = (source: string) => `${source.includes("ox.schedule.create") ? "Please set this up. " : ""}run:${Buffer.from(source).toString("base64")}`;
 async function untilView(api: Fixture["api"], chat: number, done: (view: CardView) => boolean, timeout = 20_000) {
   for (const deadline = Date.now() + timeout; ; await Bun.sleep(40)) {
     const view = await (await api(`/api/conversations/${chat}`)).json() as CardView;
@@ -663,9 +663,10 @@ async function untilView(api: Fixture["api"], chat: number, done: (view: CardVie
     if (Date.now() > deadline) throw new Error(`The chat never got there: ${JSON.stringify({ busy: view.busy, pendingPrompt: view.pendingPrompt, last: textOf(view.messages.at(-1)?.content).slice(0, 300) })}`);
   }
 }
-/** A chat with the scripted model. */
+/** A chat with the scripted model, for a person who wants to be asked before a to-do or a task is added (by themselves neither takes a card, decisions 0295 and 0297). */
 async function cardChat(api: Fixture["api"]) {
   expect((await api("/api/settings/providers/custom", "PUT", { name: "Card fixture", baseUrl: `http://127.0.0.1:${cardModel.port}/v1`, models: ["fixture"] })).status).toBe(200);
+  for (const id of ["ox.todo.create", "ox.schedule.create"]) expect((await api("/api/permissions", "PUT", { scope: "action", id, policy: "ask" })).status).toBe(200);
   return ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
 }
 /** Sends a script and waits for the card it asks. */
@@ -673,7 +674,11 @@ async function waitingOn(api: Fixture["api"], chat: number, source: string) {
   expect((await api(`/api/conversations/${chat}/messages`, "POST", { text: script(source), requestId: crypto.randomUUID() })).status).toBe(202);
   return (await untilView(api, chat, view => !!view.pendingPrompt)).pendingPrompt!;
 }
-const scheduleCard = (name: string) => `return await ox.schedule.create({ purpose: "Schedule", name: ${JSON.stringify(name)}, frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 86_400_000).toISOString())}, prompt: "Water the plants" });`;
+const todoCard = (title: string) => `return await ox.todo.create({ purpose: "Add a to-do", title: ${JSON.stringify(title)} });`;
+const todoTitles = async (api: Fixture["api"]) => ((await (await api("/api/todos")).json()) as { todos: { title: string }[] }).todos.map(todo => todo.title);
+/** A task the person asks for, in words of theirs. Approving it is also its run's consent. */
+const taskCard = (name: string, when = `frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 10 * 86_400_000).toISOString())}`) =>
+  `return await ox.schedule.create({ purpose: "Schedule", name: ${JSON.stringify(name)}, request: "Please set this up", ${when}, conversation: "current", prompt: "Look again" });`;
 const schedules = async (api: Fixture["api"]) => ((await (await api("/api/schedules")).json()) as { schedules: { name: string }[] }).schedules.map(schedule => schedule.name);
 /** A card asked in a chat as a step asks it (`step`, the function asking it: a form, a hand-off, an approval its function asks itself), with nothing
  * behind it but its answer. */
@@ -690,17 +695,17 @@ test("Offline edits OE-H17 (decision 0105, 3c) a card answered on a device witho
   await fixture(true, async ({ api, apply, events }) => {
     expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineCards).toBe(true);
     const chat = await cardChat(api);
-    const card = await waitingOn(api, chat, scheduleCard("Water plants"));
+    const card = await waitingOn(api, chat, todoCard("Water plants"));
     expect(card.options).toEqual(["Approve", "Approve for this task", "Always approve", "Deny"]);
     const change = cardChange(chat, card.id, { answer: "Approve" }), before = events.length;
     expect(await apply(change)).toEqual({ id: change.id, result: "applied" });
     const done = await untilView(api, chat, view => !view.busy && view.messages.at(-1)?.role === "assistant");
-    expect([await schedules(api), textOf(done.messages.at(-1)!.content)]).toEqual([["Water plants"], expect.stringContaining("OUTPUT")]);
+    expect([await todoTitles(api), textOf(done.messages.at(-1)!.content)]).toEqual([["Water plants"], expect.stringContaining("OUTPUT")]);
     expect(done.blocks.filter(block => block.kind.type === "confirm").map(block => [block.kind.answer, block.kind.cards])).toEqual([["Approve", [card.id]]]);
     expect(events.slice(before)).toContain("conversation");
     // Its answer lost, the same change again: answered as the first time, not as a card that no longer waits; nothing more is made.
     expect(await apply(change)).toEqual({ id: change.id, result: "applied" });
-    expect(await schedules(api)).toEqual(["Water plants"]);
+    expect(await todoTitles(api)).toEqual(["Water plants"]);
 
     // A choice's option (a custom answer too), and a form with nothing secret, its values.
     const choice = await waitingOn(api, chat, `return await ox.user.choose({ purpose: "Ask", body: "Tea or coffee?", options: ["Tea", "Coffee"] });`);
@@ -713,7 +718,7 @@ test("Offline edits OE-H17 (decision 0105, 3c) a card answered on a device witho
 test("Offline edits OE-H18 (decision 0105, 3c) a card that no longer waits gets nothing: answered at the Mac meanwhile, the answer says so with what was answered; the request stopped, or the Host restarted since, it says the card had ended; each answered the same when sent again", async () => {
   await fixture(true, async ({ api, apply, restart }) => {
     const chat = await cardChat(api);
-    const answered = await waitingOn(api, chat, scheduleCard("Answered at the Mac"));
+    const answered = await waitingOn(api, chat, todoCard("Answered at the Mac"));
     expect((await api(`/api/conversations/${chat}/respond`, "POST", { promptId: answered.id, answer: "Deny" })).status).toBe(200);
     await untilView(api, chat, view => !view.busy);
     const late = cardChange(chat, answered.id, { answer: "Approve" });
@@ -739,7 +744,7 @@ return [drink, milk];`);
     const said = textOf((await untilView(api, chat, view => !view.busy && textOf(view.messages.at(-1)?.content).startsWith("OUTPUT"))).messages.at(-1)!.content);
     expect([said.includes("Tea"), said.includes("No"), said.includes("Coffee")]).toEqual([true, true, false]);
 
-    const stopped = await waitingOn(api, chat, scheduleCard("Stopped at the Mac"));
+    const stopped = await waitingOn(api, chat, todoCard("Stopped at the Mac"));
     expect((await api(`/api/conversations/${chat}/stop`, "POST", {})).status).toBe(200);
     await untilView(api, chat, view => !view.busy && !view.pendingPrompt);
     const afterStop = cardChange(chat, stopped.id, { answer: "Approve" });
@@ -753,7 +758,7 @@ return [drink, milk];`);
     const early = await apply(cardChange(chat, unlisted.id, { answer: "Approve" }));
     expect([early.result, typeof early.reason]).toEqual(["refused", "string"]);
 
-    const restarted = await waitingOn(api, chat, scheduleCard("Before a restart"));
+    const restarted = await waitingOn(api, chat, todoCard("Before a restart"));
     await restart();
     const late2 = await apply(cardChange(chat, unlisted.id, { answer: "Approve" }));
     expect([late2.result, typeof late2.reason]).toEqual(["refused", "string"]);
@@ -762,8 +767,8 @@ return [drink, milk];`);
     // What the chat keeps says it after the restart too: the card answered at the Mac, with its answer (from another device now).
     const another = cardChange(chat, answered.id, { answer: "Approve" });
     expect(await apply(another)).toEqual({ id: another.id, result: "ended", answer: "Deny" });
-    // Nothing was given: no schedule, and the chat waits on nothing.
-    expect([await schedules(api), (await untilView(api, chat, view => !view.busy)).pendingPrompt]).toEqual([[], undefined]);
+    // Nothing was given: no to-do, and the chat waits on nothing.
+    expect([await todoTitles(api), (await untilView(api, chat, view => !view.busy)).pendingPrompt]).toEqual([[], undefined]);
     // A card this chat never asked, and a chat that isn't there: ended too.
     for (const unknown of [cardChange(chat, crypto.randomUUID(), { answer: "Approve" }), cardChange(9_999, crypto.randomUUID(), { answer: "Approve" })]) {
       expect(await apply(unknown)).toEqual({ id: unknown.id, result: "ended" });
@@ -778,9 +783,8 @@ test("Offline edits OE-H19 (decision 0105, 3c) only listed cards take an answer 
   await fixture(false, async ({ api, stored }) => {
     const features = ((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features;
     expect(features.offlineCards).toBeUndefined();
-    // A one-time check in this chat (its approval writes that run's consent): the card and its step say nothing new.
-    const chat = await cardChat(api), card = await waitingOn(api, chat, `return await ox.schedule.create({ purpose: "Check back", name: "Gate off", prompt: "Check back",
-  frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 10 * 86_400_000).toISOString())}, conversation: "current" });`);
+    // The card and its step say nothing new.
+    const chat = await cardChat(api), card = await waitingOn(api, chat, todoCard("Gate off"));
     const confirms = (view: CardView) => view.blocks.filter(block => block.kind.type === "confirm")
       .map(block => [block.kind.answer ?? null, "cards" in block.kind, "grants" in block.kind, "offline" in block.kind]);
     expect(confirms(await untilView(api, chat, view => !!view.pendingPrompt))).toEqual([[null, false, false, false]]);
@@ -790,18 +794,17 @@ test("Offline edits OE-H19 (decision 0105, 3c) only listed cards take an answer 
     expect(stored(["ox.cards.offline"])).toEqual([]);
   });
   await fixture(true, async ({ host, api, apply }) => {
-    const chat = await cardChat(api), card = await waitingOn(api, chat, scheduleCard("Refused"));
+    const chat = await cardChat(api), card = await waitingOn(api, chat, todoCard("Refused"));
     const refused = async (change: ReturnType<typeof cardChange>) => {
       const answer = await apply(change);
       expect([answer.result, typeof answer.reason]).toEqual(["refused", "string"]);
     };
-    // The chat's view says which waiting cards a device may answer, and with what: this one (a schedule's create, on the list), Approve and Deny (not
-    // Approve for this task, nor Always approve).
+    // The chat's view says which waiting cards a device may answer, and with what: this one (a to-do, on the list) with anything but Always approve.
     const offline = async () => {
       const view = await untilView(api, chat, view => !!view.pendingPrompt);
       return view.blocks.find(block => block.kind.promptId === view.pendingPrompt!.id)?.kind.offline;
     };
-    expect(await offline()).toEqual(["Approve", "Deny"]);
+    expect(await offline()).toEqual(["Approve", "Approve for this task", "Deny"]);
     for (const answer of ["Always approve", "I'll do it myself", "I'll do it", "Let OpenOx try", "Maybe"]) await refused(cardChange(chat, card.id, { answer }));
     for (const shape of [{ values: { city: "York" } }, { cancel: true }, {}, { answer: "Approve", cancel: true }, { answer: "" }, { answer: 7 }]) await refused(cardChange(chat, card.id, shape));
     for (const fields of [{ chat, answer: "Approve" }, { card: card.id, answer: "Approve" }, { chat: "1", card: card.id, answer: "Approve" }]) {
@@ -813,7 +816,7 @@ test("Offline edits OE-H19 (decision 0105, 3c) only listed cards take an answer 
     expect((await untilView(api, chat, view => !!view.pendingPrompt)).pendingPrompt?.id).toBe(card.id);
     expect((await apply(cardChange(chat, card.id, { answer: "Deny" }))).result).toBe("applied");
     await untilView(api, chat, view => !view.busy);
-    expect(await schedules(api)).toEqual([]);
+    expect(await todoTitles(api)).toEqual([]);
     // One answer per change: none, or two at once, is refused where either alone would be taken (a choice takes any words, a form its values).
     const choice = await waitingOn(api, chat, `return await ox.user.choose({ purpose: "Ask", body: "Tea or coffee?", options: ["Tea", "Coffee"] });`);
     await refused(cardChange(chat, choice.id, {}));
@@ -891,7 +894,7 @@ test("Offline edits OE-H19 (decision 0105, 3c) only listed cards take an answer 
       expect(await pending.answer).toEqual({ kind: "answer", text: "Deny" });
     }
     // An action not on the list (a schedule's delete): refused, the schedule kept.
-    const kept = await waitingOn(api, chat, scheduleCard("Kept"));
+    const kept = await waitingOn(api, chat, taskCard("Kept"));
     await respond(kept.id, { answer: "Approve" });
     await untilView(api, chat, view => !view.busy);
     const id = ((await (await api("/api/schedules")).json()) as { schedules: { id: string; name: string }[] }).schedules.find(schedule => schedule.name === "Kept")!.id;
@@ -913,19 +916,16 @@ test("Offline edits OE-H19 (decision 0105, 3c) only listed cards take an answer 
     await respond(running.id, { answer: "Deny" });
     await untilView(api, chat, view => !view.busy);
     expect(await state()).toBe(paused);
-    // "Approve for this task" on a schedule's create isn't a device's to give (the task's later create carrying its run's consent would skip its card):
-    // refused; Approve is taken, and the later create still asks, with nothing granted.
+    // A schedule's create isn't a device's to answer: approving it is also its run's consent (decision 0295), a permission. Nothing is made or granted.
     const granted = async () => Object.entries((await Approvals.for(join(host.paths.profiles, host.settings.profile.id, "vm/state")).current()).actions)
       .filter(([action, policy]) => action.startsWith("ox.schedule.execute:") && policy === "allow");
-    const both = await waitingOn(api, chat, `await ox.schedule.create({ purpose: "Remind", name: "First reminder", frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 86_400_000).toISOString())}, prompt: "First" });
-return await ox.schedule.create({ purpose: "Check back", name: "Check back here", prompt: "Check back", frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 10 * 86_400_000).toISOString())}, conversation: "current" });`);
-    await refused(cardChange(chat, both.id, { answer: "Approve for this task" }));
-    expect((await apply(cardChange(chat, both.id, { answer: "Approve" }))).result).toBe("applied");
-    const consent = (await untilView(api, chat, view => !!view.pendingPrompt && view.pendingPrompt.id !== both.id)).pendingPrompt!;
-    expect([consent.prompt.startsWith("Create a schedule"), await offline(), await granted()]).toEqual([true, undefined, []]);
-    await respond(consent.id, { answer: "Deny" });
+    const allowed = await granted(), another = await waitingOn(api, chat, taskCard("Check back here"));
+    expect([another.prompt.startsWith("Create a schedule"), await offline()]).toEqual([true, undefined]);
+    for (const answer of ["Approve", "Approve for this task", "Deny"]) await refused(cardChange(chat, another.id, { answer }));
+    expect(await granted()).toEqual(allowed);
+    await respond(another.id, { answer: "Deny" });
     await untilView(api, chat, view => !view.busy);
-    expect([(await schedules(api)).includes("Check back here"), await granted()]).toEqual([false, []]);
+    expect([await schedules(api), await granted()]).toEqual([["Kept"], allowed]);
   }, planned);
   // A card whose answer writes a permission waits whole (Approve and Deny alike): a goal's standing follow-through (its Approve allows a daily job on paid
   // quota for good) and a one-time check in this chat (its Approve is that run's consent). Nothing is granted, made or turned on.
@@ -944,13 +944,11 @@ return await ox.schedule.create({ purpose: "Check back", name: "Check back here"
       const standing = await waitingOn(api, chat, `return await ox.schedule.create({ purpose: "Check public news daily", name: "Tennis watch", prompt: "Check public tennis news",
   frequency: "interval", intervalSeconds: 86400, timeZone: "America/Los_Angeles", goalId: ${JSON.stringify(goal.id)} });`);
       expect([standing.prompt.startsWith("Follow this goal with public research"), standing.options]).toEqual([true, ["Approve", "Deny"]]);
-      const fireAt = new Date(Date.now() + 10 * 86_400_000).toISOString();
       for (const answer of ["Approve", "Deny"]) await refused(cardChange(chat, standing.id, { answer }));
       expect([(await untilView(api, chat, view => !!view.pendingPrompt)).pendingPrompt?.id, await granted(), await schedules(api)]).toEqual([standing.id, [], []]);
       expect((await api(`/api/conversations/${chat}/respond`, "POST", { promptId: standing.id, answer: "Deny" })).status).toBe(200);
       await untilView(api, chat, view => !view.busy);
-      const once = await waitingOn(api, chat, `return await ox.schedule.create({ purpose: "Check back", name: "Ticket check", prompt: "Check back on the tickets",
-  frequency: "once", fireAt: ${JSON.stringify(fireAt)}, conversation: "current" });`);
+      const once = await waitingOn(api, chat, taskCard("Ticket check"));
       for (const answer of ["Approve", "Approve for this task", "Deny"]) await refused(cardChange(chat, once.id, { answer }));
       expect([(await untilView(api, chat, view => !!view.pendingPrompt)).pendingPrompt?.id, await granted(), await schedules(api)]).toEqual([once.id, [], []]);
       // At the Mac it's answered as before: its Approve is that run's consent.
@@ -990,7 +988,7 @@ test("Offline edits OE-H20 (decision 0105, 3d) a chat's title, pin, archive and 
     expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineChats).toBe(true);
     const chat = await cardChat(api), main = await mainChat(api);
     // A daily task in the chat, approved at the Mac.
-    const card = await waitingOn(api, chat, `return await ox.schedule.create({ purpose: "Schedule", name: "Water the plants", frequency: "daily", hour: 8, minute: 0, conversation: "current", prompt: "Water the plants" });`);
+    const card = await waitingOn(api, chat, taskCard("Water the plants", `frequency: "daily", hour: 8, minute: 0`));
     expect((await api(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Approve" })).status).toBe(200);
     await untilView(api, chat, view => !view.busy);
     const taskChat = async () => ((await (await api("/api/schedules")).json()) as { schedules: { name: string; conversationId: number | null }[] }).schedules
@@ -1195,7 +1193,7 @@ test("Offline edits OE-H22 (decision 0105, 3d) a change to a chat deleted meanwh
   // Archiving a chat whose daily task needs Main chat to move to, with no Main chat and no model to start it: refused, as at the Mac, and nothing applies.
   await fixture(true, async ({ host, api, apply }) => {
     const chat = await cardChat(api);
-    const card = await waitingOn(api, chat, `return await ox.schedule.create({ purpose: "Schedule", name: "Water the plants", frequency: "daily", hour: 8, minute: 0, conversation: "current", prompt: "Water the plants" });`);
+    const card = await waitingOn(api, chat, taskCard("Water the plants", `frequency: "daily", hour: 8, minute: 0`));
     expect((await api(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Approve" })).status).toBe(200);
     await untilView(api, chat, view => !view.busy);
     expect((await api("/api/settings/providers/custom", "DELETE")).status).toBe(200);
@@ -1320,7 +1318,7 @@ test("Offline edits OE-H24 (decision 0105, 3e) a side chat deleted on a device w
     expect([shelf.result, shelf.reason, (shelf.item as unknown as ChatSummary).archived, await there(shelved)]).toEqual(["refused", "This chat was archived since, so it wasn't deleted.", true, true]);
     // A request working in it: asks, even confirmed with what it shows.
     const working = await cardChat(api);
-    await waitingOn(api, working, scheduleCard("Working"));
+    await waitingOn(api, working, todoCard("Working"));
     const busy = seenOf(await chatOf(api, working));
     expect([(await apply(chatDeletion(working, busy))).result, (await apply(chatDeletion(working, busy, busy))).result, await there(working)]).toEqual(["asks", "asks", true]);
     // Main chat and a temporary chat wait for the Host: refused, nothing deleted.

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page, Request as BrowserRequest } from "../../../../../apps/linux/node_modules/playwright-core";
@@ -10,7 +10,7 @@ import { fixture, latestRelease, noSideScroll, shot, shots, simulatedSpeech, typ
 import { fullHistory } from "./fixtures/full-lists";
 import { completions, native } from "./fixtures/provider-fakes";
 import { weakNetwork, type Weather } from "./fixtures/weak-network";
-import { workspaceCaller } from "./fixtures/workspace-caller";
+import { macWorkspaceCaller, workspaceCaller } from "./fixtures/workspace-caller";
 import { noisePNG } from "./fixtures/noise-png";
 import { HTTPError } from "../../../../../apps/linux/src/http";
 import { startServer } from "../../../../../apps/linux/src/server";
@@ -3526,20 +3526,20 @@ test.if(process.platform === "darwin")("NXW-59–61 / NXW-171–173 / NXW-176–
       expect((await store.get(later)).readAt).toBeNull();
       const page = await f.open(f.mac, 390, { hash: "#/goals", touch: true });
       await page.getByTestId("agent-presence-avatar").tap();
-      await page.getByTestId("muse-tasks-all").waitFor();
-      expect(await page.getByTestId("muse-task-count").innerText()).toBe("4 scheduled tasks");
-      expect(await page.locator("#muse-task-list .scheduled-task-row").count()).toBe(3);
-      expect(await page.getByTestId(`muse-task-${activity.daily}`).locator("small").innerText()).toBe("Paused · Daily at 7:15 AM");
+      // What is paused waits for nothing, so it is in the closed History (decision 0295); two rows need no "See all".
+      await page.getByTestId("muse-task-count").filter({ hasText: "2 scheduled tasks" }).waitFor();
+      expect(await page.getByTestId("muse-tasks-all").count()).toBe(0);
+      const daily = page.getByTestId(`muse-task-${activity.daily}`);
+      expect(await daily.isVisible()).toBe(false);
+      await page.getByTestId("muse-task-history").click();
+      expect(await daily.locator("small").innerText()).toBe("Paused · Daily at 7:15 AM");
       expect(await page.getByTestId(`muse-watch-${activity.watch}`).innerText()).toContain("Paused");
-      await page.getByTestId("muse-tasks-all").click();
-      const weekly = page.getByTestId(`task-row-${activity.weekly}`);
+      const weekly = page.getByTestId(`muse-task-${activity.weekly}`);
       expect(await weekly.locator("small").innerText()).toMatch(/^Paused · Thu at 7:15 AM/);
       await weekly.click();
       expect(await page.getByTestId("task-status").innerText()).toBe("Paused");
       await page.getByTestId("task-close").click();
       await page.getByTestId("task-dialog").waitFor({ state: "detached" });
-      await page.getByTestId("tasks-all-close").click();
-      await page.getByTestId("tasks-all-dialog").waitFor({ state: "detached" });
       expect((await store.get(later)).readAt).toBeNull();
       await page.getByTestId(`muse-attention-${id}`).waitFor();
       expect(await page.getByTestId(`muse-attention-${id}`).locator(".unread").count()).toBe(0);
@@ -6419,32 +6419,6 @@ test.if(process.platform === "darwin")("NXW-77–80a: a paired native sender che
     }, settings, { browser: false, name: "native-delivery" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 90_000);
-
-async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection" | "workspace-interruption" | "workspace-unseen" | "workspace-opening" | "portable-images") {
-  const build = async (...args: string[]) => {
-    const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
-      "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
-      "-parse-as-library", ...args], { cwd: work, stderr: "inherit" });
-    expect(await compile.exited).toBe(0);
-  };
-  const sources: string[] = [];
-  for (const directory of ["Shared", "macOS"]) {
-    const base = join(ROOT, "apps/native", directory);
-    for (const file of await readdir(base)) if (file.endsWith(".swift")) sources.push(join(base, file));
-  }
-  await build(...(name === "workspace-main" || name === "workspace-opening" ? ["-D", "DEBUG"] : []), "-D", "OX_NATIVE_WORKSPACE", "-enable-testing", "-module-name", "WorkspaceApp",
-    "-emit-module", "-emit-library", "-whole-module-optimization", ...sources, "-o", join(work, "libWorkspaceApp.dylib"));
-  const info = join(work, "Info.plist");
-  const hostSwitch = name === "workspace-selection" ? "<key>OXNativeHostSwitch</key><string>YES</string><key>OXNativeDiscovery</key><string>YES</string>" : "";
-  const recovery = ["workspace-interruption", "workspace-unseen", "workspace-opening"].includes(name) ? "<key>OXPhoneRecovery</key><string>YES</string>" : "";
-  await writeFile(info, `<plist version="1.0"><dict><key>OXNativeWorkspace</key><string>YES</string>
-    <key>OXMacWorkspaceChrome</key><string>YES</string><key>OXMacNativeMain</key><string>YES</string>${hostSwitch}${recovery}</dict></plist>`);
-  const app = join(work, name === "workspace-main" ? "workspace" : `selection-${crypto.randomUUID()}`);
-  await build("-I", work, "-L", work, "-lWorkspaceApp", "-Xlinker", "-rpath", "-Xlinker", work,
-    "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", info,
-    join(import.meta.dir, `fixtures/${name}.swift`), "-o", app);
-  return app;
-}
 
 test.if(process.platform === "darwin")("LPS-42a: protected WebKit distinguishes navigation from decoded template images and nested layers", async () => {
   const work = await mkdtemp(join(tmpdir(), "portable-images-"));

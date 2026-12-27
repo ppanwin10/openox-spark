@@ -498,9 +498,10 @@ async function screenChats(r: Relay, plan?: (messages: Wire[], hit: Hit) => Resp
 test("RA-45d (decision 0105, step 3, 3c) a card answered on a device without the Host goes back through the relay and is given, as an answer through the relay's respond route is: the chat's work is relay work from then on (decision 0084)", async () => {
   await withRelay(async r => {
     const { f } = r;
-    const fireAt = new Date(Date.now() + 86_400_000).toISOString();
-    const { begin, speak } = await screenChats(r, messages => messages.at(-1)!.role === "user" ? callTool("execute", { purpose: "Schedule",
-      source: `return await ox.schedule.create({ purpose: "Schedule", name: "Relay plants", frequency: "once", fireAt: ${JSON.stringify(fireAt)}, prompt: "Water the plants" });` }) : undefined);
+    const { begin, speak } = await screenChats(r, messages => messages.at(-1)!.role === "user" ? callTool("execute", { purpose: "Add a to-do",
+      source: `return await ox.todo.create({ purpose: "Add a to-do", title: "Water the plants" });` }) : undefined);
+    // The person wants to be asked before a to-do is added; by itself it takes no card (decision 0297).
+    expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.todo.create", policy: "ask" })).status).toBe(200);
     const home = await begin(false);
     await speak(home, false, "Remind me to water the plants.");
     const waiting = await f.until(() => f.json<any>(`/api/conversations/${home}`), view => !!view.pendingPrompt);
@@ -743,6 +744,15 @@ test("RA-53g a task the relay writes can run later, but what it starts is relay 
     await edit(true, back, 3_600_000);
     await edit(false, back, 2_000);
     expect((await turns(await looked(seen), 1))[0]).not.toContain(refusal);
+    // A repeating task runs only for the person at home, so a change from outside would stop it without a word: it says so instead. Pausing it from there works.
+    const daily = { name: "Daily look", prompt: "Say the plan.", condition: null, deadline: null, recurrence: { type: "daily", hour: 8, minute: 0, timeZone: "UTC" } };
+    const kept = (await f.json<any>("/api/schedules", "POST", { ...daily, operations: ["notify"], enabled: true }, { "idempotency-key": crypto.randomUUID() })).schedule.id as string;
+    const refused = await r.send({ method: "PATCH", path: `/api/schedules/${kept}`, token: true, body: JSON.stringify({ ...daily, name: "Changed from outside" }) });
+    expect([refused.status, refused.body.includes("home network"), f.host.relayChats.hasTask(kept)]).toEqual([403, true, false]);
+    const row = async () => ((await f.json<any>("/api/schedules")).schedules as { id: string; name: string; state: string }[]).find(item => item.id === kept)!;
+    expect(await row()).toMatchObject({ name: "Daily look", state: "active" });
+    expect((await r.send({ method: "PUT", path: `/api/schedules/${kept}`, token: true, body: JSON.stringify({ enabled: false }) })).status).toBe(200);
+    expect((await row()).state).toBe("paused");
     // A task that is deleted takes its record with it, so a Host that has run for years keeps nothing for tasks that are gone.
     const written = ((await f.json<any>("/api/schedules")).schedules as { id: string; name: string }[]).find(item => item.name === "Written through the relay")!;
     expect(f.host.relayChats.hasTask(written.id)).toBe(true);
@@ -758,7 +768,7 @@ test("RA-53i a follow-up a relay chat's agent sets up is relay work when it runs
     const { begin, speak, turns, refusal } = await screenChats(r, messages => {
       const asked = latest(messages), tool = messages.at(-1)!.role === "tool";
       if (asked.includes("set up a follow-up")) return tool ? completions("SET UP")
-        : callTool("execute", { purpose: "Set up a follow-up", source: `return await ox.schedule.create({ purpose: "Follow up", name: "Follow-up", frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 3_600_000).toISOString())}, conversation: "current", prompt: "Please start another chat for me." });` });
+        : callTool("execute", { purpose: "Set up a follow-up", source: `return await ox.schedule.create({ purpose: "Follow up", name: "Follow-up", request: "set up a follow-up", frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 3_600_000).toISOString())}, conversation: "current", prompt: "Please start another chat for me." });` });
       if (asked.includes("start another chat")) return tool ? completions("STARTED")
         : callTool("execute", { purpose: "Start a chat", source: `return await ox.conversation.start({ purpose: "Start a chat", prompt: "Please look at my screen." });` });
       return undefined;

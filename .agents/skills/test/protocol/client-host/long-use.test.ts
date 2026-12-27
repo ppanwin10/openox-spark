@@ -163,7 +163,8 @@ test("LU-04 finished tasks make room, tasks in use never do, and the rules of ta
     expect(now).toHaveLength(100);
     expect(now.some(row => row.id === finished[0]!.id)).toBe(false);
     expect(now.filter(row => inUse.some(task => task.id === row.id))).toHaveLength(20);
-    const asked = await act(f, model, chat, attempt(`return (await ox.schedule.create({ purpose: "Check back", name: "From the chat", prompt: "Look again.", frequency: "once", fireAt: new Date(Date.now() + 3600000).toISOString(), conversation: "current" })).name;`), "Approve");
+    const asked = await act(f, model, chat, attempt(`return (await ox.schedule.create({ purpose: "Check back", name: "From the chat", prompt: "Look again.", frequency: "once", fireAt: new Date(Date.now() + 3600000).toISOString(), conversation: "current", request: "Please do this" })).name;`));
+    expect(asked.cards).toEqual([]);
     expect(asked.result).toContain("From the chat");
     now = await tasks(f);
     expect(now).toHaveLength(100);

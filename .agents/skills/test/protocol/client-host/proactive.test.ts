@@ -1111,7 +1111,7 @@ test("FL-04 which tasks leave a line: one-time, daily, weekly and every day or s
     // A task the agent set up from the Main chat runs in the Main chat, where its result already is.
     expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.schedule.create", policy: "allow" })).status).toBe(200);
     say(request => request.messages.at(-1).role === "tool" ? completions("Set.") : callTool("execute", { purpose: "Check back here", source: `return await ox.schedule.create({ purpose: "Check back", name: "Check back here", `
-      + `frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 3_600_000).toISOString())}, conversation: "current", prompt: "Say what you found" });` }));
+      + `frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 3_600_000).toISOString())}, conversation: "current", request: "check back here in an hour", prompt: "Say what you found" });` }));
     await f.json(`/api/conversations/${main}/messages`, "POST", { text: "Please check back here in an hour" });
     const here = (await f.until(() => schedules(f), rows => rows.some(row => row.name === "Check back here"))).find(row => row.name === "Check back here");
     expect(here.conversationId).toBe(main);

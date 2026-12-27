@@ -1386,6 +1386,19 @@ test("MG-17 a transcript Activity row has a full touch target without growing th
   }));
 }, 60_000);
 
+test("MG-17b the cross that marks a failed step stands out on its red", async () => {
+  await gatesOn({ ...desktopGates, OPENOX_CLEAR_STATUS: "1" }, () => fixture(true, async ({ open, ids, say }) => {
+    const request = "Check a list that isn't there";
+    spokenScripts.set(request, { source: "throw new Error('There is no list.');", reply: () => "There is no list." });
+    try { await say(ids.main, request); } finally { spokenScripts.delete(request); }
+    const page = await open(390), cross = page.getByTestId("activity-toggle").last().locator(".step-status.error svg");
+    await cross.waitFor();
+    await shot(page, "mg17b-failed-step");
+    expect(await cross.evaluate(svg => getComputedStyle(svg).color)).toBe("rgb(255, 255, 255)");
+    await page.context().close();
+  }));
+}, 60_000);
+
 test("MW-12 the desktop Library uses the existing sections, narrowing switches back to the title menu", async () => {
   await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
     const page = await open(1280, { language: "zh", dark: true, hash: "#/library/spaces" });
@@ -4832,7 +4845,10 @@ test("App shell AS-75 Activity names the chat of each update the chat list leave
     const reply = (await notices()).find(notice => notice.targetUrl === `/#/c/${bigSur}`);
     // A temporary chat whose card waits: its update says so. (Its message goes without an identity: message actions don't take a temporary chat.)
     const temporary = ((await (await api("/api/conversations", "POST", { temporary: true })).json()) as { id: number }).id;
-    expect((await api(`/api/conversations/${temporary}/messages`, "POST", { text: `run:${Buffer.from(scheduleAsk("Check the stove")).toString("base64")}` })).status).toBe(202);
+    // It can't save a plan or a task; deleting one asks anywhere.
+    const { schedule } = (await (await api("/api/schedules", "POST", { name: "Check the stove", prompt: "Check the stove.", recurrence: { type: "daily", hour: 9, minute: 0, timeZone: "UTC" }, enabled: true })).json()) as { schedule: { id: string } };
+    const ask = `return await ox.schedule.delete({ purpose: "Tidy up", id: ${JSON.stringify(schedule.id)} });`;
+    expect((await api(`/api/conversations/${temporary}/messages`, "POST", { text: `run:${Buffer.from(ask).toString("base64")}` })).status).toBe(202);
     await until(async () => (await notices()).some(notice => notice.targetUrl === `/#/c/${temporary}`), "the temporary chat's card asking", 30_000);
     const asking = (await notices()).find(notice => notice.targetUrl === `/#/c/${temporary}`)!;
     const listed = ((await (await api("/api/conversations")).json()) as { items: { id: number }[] }).items.map(item => item.id);
@@ -8075,6 +8091,65 @@ test("App shell FO-14b (decision 0105) opening from the copy, the Host's session
     await page.context().close();
   });
 }, 120_000);
+
+test("App shell OWP-10 (decisions 0105 and 0294) the Main chat began after this device's copy was kept, or on another device while the page waited for one: the page shows it, in place, with what's being written kept", async () => {
+  await fastOpenFixture(async ({ open, ids, say }) => {
+    for (const [width, language] of [[390, "en"], [1280, "zh"]] as const) {
+      const page = await open(width, { language });
+      // As the Host answered before the chat's first message.
+      const none = async () => {
+        await page.route("**/api/conversations/main", route => route.request().method() === "GET" ? route.fulfill({ json: { id: null } }) : route.continue());
+        await page.route("**/api/conversations", route => route.request().method() === "GET" ? route.fulfill({ json: { items: [] } }) : route.continue());
+      };
+      const begun = async () => { await page.unroute("**/api/conversations/main"); await page.unroute("**/api/conversations"); };
+      const box = page.getByTestId("composer-input"), said = page.getByTestId("user-message").first();
+      const typing = () => page.evaluate(() => [(document.activeElement as HTMLTextAreaElement | null)?.dataset.testid, (document.activeElement as HTMLTextAreaElement | null)?.value]);
+      const sameDocument = () => page.evaluate(() => (window as unknown as { kept?: boolean }).kept === true);
+      await none();
+      await page.goto(page.url().replace(/#.*$/, "") + "#/main");
+      await page.reload();
+      await box.waitFor();
+      expect(await said.count()).toBe(0);
+      await background(page);
+      await until(async () => { const copy = await storedCopy(page); return !!copy && copy.paths.includes("/api/conversations/main") && copy.paths.includes("/api/settings")
+        && await page.evaluate(() => localStorage.getItem("ox.offlineCopy") === "1"); }, "the copy");
+      await begun();
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const waits = async (route: Route) => { await held; await route.continue().catch(() => {}); };
+      await page.route("**/api/**", waits);
+      await page.reload();
+      await box.waitFor();
+      expect(await said.count()).toBe(0);
+      await page.evaluate(() => { (window as unknown as { kept: boolean }).kept = true; });
+      await box.click();
+      await page.keyboard.type("Half a thought");
+      release();
+      await said.waitFor({ timeout: 10_000 });
+      expect([await typing(), await sameDocument(), new URL(page.url()).hash]).toEqual([["composer-input", "Half a thought"], true, "#/main"]);
+      await shot(page, `owp10-${width}-${language}-live`);
+      await page.unroute("**/api/**", waits);
+      // The page is open, and the chat begins elsewhere.
+      await box.fill("");
+      await none();
+      await page.goto(page.url().replace(/#.*$/, "") + "#/main");
+      await page.evaluate(() => localStorage.removeItem("ox.fastOpen"));
+      await page.reload();
+      await box.waitFor();
+      await until(async () => (await pillNow(page)) === "", "live", 10_000);
+      await Bun.sleep(500);
+      expect(await said.count()).toBe(0);
+      await page.evaluate(() => { (window as unknown as { kept: boolean }).kept = true; });
+      await box.click();
+      await page.keyboard.type("Another thought");
+      await begun();
+      await say(ids.main, `Started elsewhere ${width}`);
+      await page.getByText(`Started elsewhere ${width}`).first().waitFor({ timeout: 10_000 });
+      expect([await typing(), await sameDocument()]).toEqual([["composer-input", "Another thought"], true]);
+      await page.context().close();
+    }
+  });
+}, 180_000);
 
 // Decision 0105, slice 1c (FO-17): the apps open their saved page at once. Told it's opening, the page shows the copy and goes live in place; it says whether its
 // Host has fast opening on; without a copy it hands back to the app; a newer Host build asks the app for the live page (a reload would open the saved one again).
@@ -14907,8 +14982,13 @@ test("App shell OE-06d (decision 0105, 3b) while a memory change waits for its a
 type CardChatView = { busy: boolean; pendingPrompt?: { id: string }; messages: { role: string; content: unknown }[] };
 /** Words the fixture's model takes as a script (and what it says once the script returns), so a chat reads as a person's would. */
 const spokenScripts = new Map<string, { source: string; reply?: (output: string) => string }>();
+/** The person wants to be asked before a to-do or a task is added; by themselves neither takes a card (decisions 0295 and 0297). */
+const askFirst = async (api: Fixture["api"]) => {
+  for (const id of ["ox.todo.create", "ox.schedule.create"]) expect((await api("/api/permissions", "PUT", { scope: "action", id, policy: "ask" })).status).toBe(200);
+};
 /** A chat whose request waits on the card its script asks (sent as `said`, when given). */
 async function cardWaiting(api: Fixture["api"], source: string, said?: { text: string; reply?: (output: string) => string }) {
+  await askFirst(api);
   const chat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
   if (said) spokenScripts.set(said.text, { source, ...said.reply ? { reply: said.reply } : {} });
   expect((await api(`/api/conversations/${chat}/messages`, "POST", { text: said?.text ?? `run:${Buffer.from(source).toString("base64")}`, requestId: crypto.randomUUID() })).status).toBe(202);
@@ -14918,10 +14998,12 @@ async function cardWaiting(api: Fixture["api"], source: string, said?: { text: s
   }
   throw new Error("The card never waited");
 }
-/** What the fixture's model says once a schedule's card was answered. */
+/** What the fixture's model says once the card was answered. */
 const scheduled = (output: string) => output.includes("permission_denied") ? "Okay, I won't set that up." : "Done. I'll remind you tomorrow evening.";
-const scheduleAsk = (name: string) => `return await ox.schedule.create({ purpose: "Schedule", name: ${JSON.stringify(name)}, frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 86_400_000).toISOString())}, prompt: "Water the plants" });`;
-const scheduleNames = async (api: Fixture["api"]) => ((await (await api("/api/schedules")).json()) as { schedules: { name: string }[] }).schedules.map(schedule => schedule.name);
+const askedTitles = new Set<string>();
+const todoAsk = (title: string) => { askedTitles.add(title); return `return await ox.todo.create({ purpose: "Add a to-do", title: ${JSON.stringify(title)} });`; };
+/** Which of the to-dos asked for that way are there. */
+const askedTodos = async (api: Fixture["api"]) => ((await (await api("/api/todos")).json()) as { todos: { title: string }[] }).todos.map(todo => todo.title).filter(title => askedTitles.has(title));
 /** A card asked in a chat as a step asks it (a form with nothing secret, a hand-off), with nothing behind it but its answer. */
 function askedCard(host: Host, chat: number, request: object) {
   const answer = (host.profile as unknown as { ask(id: number, request: object, signal: AbortSignal, clock: { pause(): void; resume(): void }, step: object, publish: () => Promise<void>): Promise<unknown> })
@@ -14947,7 +15029,7 @@ const answerWaits = "Your answer goes when your Mac is back";
 /** OE-08's flow. `clear`: with clear status (decision 0074), where a card answered in a request is one of its steps once the request is done. OE-08 and
  * OE-09 run with OPENOX_CLEAR_STATUS unset, so there the card stays one of its own whatever the environment sets. */
 const cardAnsweredAway = (clear: boolean) => editsFixture(async ({ host, api, open, stopHost, startHost }) => {
-  const { chat, card } = await cardWaiting(api, scheduleAsk("Water plants"), { text: "Remind me to water the plants tomorrow evening.", reply: scheduled });
+  const { chat, card } = await cardWaiting(api, todoAsk("Water plants"), { text: "Remind me to water the plants tomorrow evening.", reply: scheduled });
   const page = await open(390, { answer: "yes", serviceWorkers: true, hash: "#/todos" });
   const sent = changesSent(page);
   await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
@@ -14956,7 +15038,7 @@ const cardAnsweredAway = (clear: boolean) => editsFixture(async ({ host, api, op
   await until(async () => await hostAwayNow(page), "the Host away", 20_000);
   // The answers that may wait are live, and the card says where they go; Always approve waits for the Mac, as before.
   const buttons = await page.locator('[data-testid="pending-approval"] .request-options button').evaluateAll(list => list.map(button => [(button as HTMLElement).dataset.testid, button.hasAttribute("data-keeps")]));
-  expect(buttons).toEqual([["approval-approve", true], ["approval-approve-for-this-task", false], ["approval-always-approve", false], ["approval-deny", true]]);
+  expect(buttons).toEqual([["approval-approve", true], ["approval-approve-for-this-task", true], ["approval-always-approve", false], ["approval-deny", true]]);
   expect(await page.getByTestId("pending-approval").evaluate(element => getComputedStyle(element, "::after").content)).toBe(JSON.stringify(answerWaits));
   await page.getByTestId("approval-always-approve").click();
   await page.getByTestId("toast-info").filter({ hasText: "Answer when your Mac is back" }).waitFor();
@@ -14979,7 +15061,7 @@ const cardAnsweredAway = (clear: boolean) => editsFixture(async ({ host, api, op
   await startHost();
   await until(async () => sent.length === 1 && !await offlinePage(page) && await page.getByTestId("card-answer-waits").count() === 0 && await waitingLine(page) === "", "given", 60_000);
   const done = await chatDone(host, chat);
-  expect([sent.map(change => [change.kind, change.fields]), await scheduleNames(api), plain(done.messages.at(-1)?.content)])
+  expect([sent.map(change => [change.kind, change.fields]), await askedTodos(api), plain(done.messages.at(-1)?.content)])
     .toEqual([[["card.answer", { chat, card, answer: "Approve" }]], ["Water plants"], "Done. I'll remind you tomorrow evening."]);
   await until(async () => (await cardGiven(page, clear)).includes("Approved"), "the card as the Host has it");
   await page.context().close();
@@ -15000,7 +15082,7 @@ test("App shell OE-08b (decision 0105, 3c) with clear status (OPENOX_CLEAR_STATU
 
 /** OE-09's flow; `clear` as in OE-08's. */
 const answeredAtTheMac = (clear: boolean) => editsFixture(async ({ host, api, open, stopHost, startHost }) => {
-  const { chat, card } = await cardWaiting(api, scheduleAsk("Call the bank"), { text: "Remind me to call the bank on Monday.", reply: scheduled });
+  const { chat, card } = await cardWaiting(api, todoAsk("Call the bank"), { text: "Remind me to call the bank on Monday.", reply: scheduled });
   const page = await open(390, { answer: "yes", hash: "#/todos" });
   const sent = changesSent(page);
   await chatKept(page, chat);
@@ -15015,7 +15097,7 @@ const answeredAtTheMac = (clear: boolean) => editsFixture(async ({ host, api, op
   const note = page.getByTestId("card-answer-note");
   await until(async () => sent.length === 1 && await note.count() === 1 && await waitingLine(page) === "", "said", 60_000);
   expect([(await note.innerText()).trim(), (await page.getByTestId("resolved-approval").locator(".request-result").innerText()).trim(), await page.getByTestId("card-answer-waits").count(),
-    await scheduleNames(api)]).toEqual(["This was already answered: Denied.", "Denied", 0, []]);
+    await askedTodos(api)]).toEqual(["This was already answered: Denied.", "Denied", 0, []]);
   await shot(page, clear ? "oe09d-already-answered-390" : "oe09-already-answered-390");
   // Once: drawn again it's still one; the chat left and opened again, it's said.
   await page.evaluate(() => window.dispatchEvent(new Event("resize")));
@@ -15035,7 +15117,7 @@ test("App shell OE-09d (decision 0105, 3c) with clear status (OPENOX_CLEAR_STATU
 
 test("App shell OE-09b (decision 0105, 3c) a card answered without the Host whose request was stopped at the Mac meanwhile: nothing is given, and the card says it had ended, when the chat is next opened (the person elsewhere as the Mac came back)", async () => {
   await editsFixture(async ({ host, api, open, stopHost, startHost }) => {
-    const { chat } = await cardWaiting(api, scheduleAsk("Pay rent"), { text: "Remind me to pay the rent on the 1st.", reply: scheduled });
+    const { chat } = await cardWaiting(api, todoAsk("Pay rent"), { text: "Remind me to pay the rent on the 1st.", reply: scheduled });
     const page = await open(390, { answer: "yes", hash: "#/todos" });
     const sent = changesSent(page);
     await chatKept(page, chat);
@@ -15053,7 +15135,7 @@ test("App shell OE-09b (decision 0105, 3c) a card answered without the Host whos
     await visit(page, ["#/goals", `#/c/${chat}`]);
     const note = page.getByTestId("card-answer-note");
     await until(async () => await note.count() === 1, "said at the card");
-    expect([(await note.innerText()).trim(), await page.getByTestId("card-answer-waits").count(), await scheduleNames(api)]).toEqual(["This had ended.", 0, []]);
+    expect([(await note.innerText()).trim(), await page.getByTestId("card-answer-waits").count(), await askedTodos(api)]).toEqual(["This had ended.", 0, []]);
     await shot(page, "oe09b-had-ended-390");
     await page.context().close();
   });
@@ -15062,7 +15144,7 @@ test("App shell OE-09b (decision 0105, 3c) a card answered without the Host whos
 // With clear status the card answered at the end is one of its request's steps (OE-08b and OE-09d test that), so this runs without it.
 test("App shell OE-09c (decision 0105, 3c) a card's answer the Host refuses is said once, naming the chat, and the card waits again as the Host has it, to be answered now", async () => {
   await gatesOff(["OPENOX_CLEAR_STATUS"], () => editsFixture(async ({ api, origin, open, stopHost, startHost }) => {
-    const { chat } = await cardWaiting(api, scheduleAsk("Check the boiler"), { text: "Remind me to check the boiler.", reply: scheduled });
+    const { chat } = await cardWaiting(api, todoAsk("Check the boiler"), { text: "Remind me to check the boiler.", reply: scheduled });
     const page = await open(390, { answer: "yes", hash: "#/todos" });
     await chatKept(page, chat);
     stopHost();
@@ -15079,7 +15161,7 @@ test("App shell OE-09c (decision 0105, 3c) a card's answer the Host refuses is s
     await page.evaluate(() => document.querySelectorAll(".toast").forEach(item => item.remove()));
     await page.getByTestId("approval-deny").click();
     await until(async () => (await page.getByTestId("resolved-approval").innerText().catch(() => "")).includes("Denied"), "answered");
-    expect(await scheduleNames(api)).toEqual([]);
+    expect(await askedTodos(api)).toEqual([]);
     await page.context().close();
   }));
 }, 240_000);
@@ -15131,7 +15213,7 @@ async function chatsKept(page: Page, chats: number[]) {
   await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, "/api/conversations") && chats.every(chat => keeps(copy, chatRead(chat))); },
     "the chats kept in the copy");
 }
-const dailyAsk = (name: string) => `return await ox.schedule.create({ purpose: "Schedule", name: ${JSON.stringify(name)}, frequency: "daily", hour: 8, minute: 0, conversation: "current", prompt: ${JSON.stringify(name)} });`;
+const dailyAsk = (name: string) => `return await ox.schedule.create({ purpose: "Schedule", name: ${JSON.stringify(name)}, frequency: "daily", hour: 8, minute: 0, conversation: "current", prompt: ${JSON.stringify(name)}, request: "every morning" });`;
 /** The chat a scheduled task runs in, as the Host lists it. */
 const taskChat = async (api: Fixture["api"], name: string) => ((await (await api("/api/schedules")).json()) as { schedules: { name: string; conversationId: number | null }[] }).schedules
   .find(schedule => schedule.name === name)?.conversationId;
@@ -15292,7 +15374,7 @@ test("App shell OE-10c (decision 0105, 3d) a chat changed without the Host and d
 
 test("App shell OE-10d (decision 0105, 3d) a card answered and its chat renamed without the Host, then Clear while still away: at once, with nothing read, the card waits again and the old title is back in the chat's header and its row; with the chat no longer in the copy nothing done to it can wait (the card's buttons wait for the Mac and a tap keeps and sends nothing; a rename, a pin and an archive say the Mac can't be reached) until it's read again, and Clear with nothing waiting takes that at once too; back, the card is answered as usual", async () => {
   await editsFixture(async ({ api, open, stopHost, startHost }) => {
-    const { chat } = await cardWaiting(api, scheduleAsk("Book the dentist"), { text: "Remind me to book the dentist.", reply: scheduled });
+    const { chat } = await cardWaiting(api, todoAsk("Book the dentist"), { text: "Remind me to book the dentist.", reply: scheduled });
     const page = await open(1280, { answer: "yes", hash: "#/main" });
     await chatKept(page, chat);
     await chatsKept(page, [chat]);
@@ -15360,7 +15442,7 @@ test("App shell OE-10d (decision 0105, 3d) a card answered and its chat renamed 
     await startHost();
     await until(async () => !await hostAwayNow(page), "the Host back again", 20_000);
     await page.getByTestId("approval-approve").click();
-    await until(async () => (await scheduleNames(api)).includes("Book the dentist") && await page.getByTestId("pending-approval").count() === 0, "answered as usual", 30_000);
+    await until(async () => (await askedTodos(api)).includes("Book the dentist") && await page.getByTestId("pending-approval").count() === 0, "answered as usual", 30_000);
     expect([writes, await waitingLine(page)]).toEqual([[`POST /api/conversations/${chat}/respond`], ""]);
   });
 }, 240_000);
@@ -15720,7 +15802,7 @@ test("App shell OE-12 (decision 0105, 3a, 3b, 3c, 3d, 3e) with OPENOX_OFFLINE_ED
     const [gift] = ids.sides as [number];
     const call = (await host.profile.todos.create({ title: "Call grandma" }, crypto.randomUUID())).todo;
     await setMemoryText(host, "- Likes tea\n");
-    const asked = await cardWaiting(api, scheduleAsk("Gate off"));
+    const asked = await cardWaiting(api, todoAsk("Gate off"));
     const page = await open(390, { answer: "yes", hash: "#/todos" });
     const sent = changesSent(page);
     await memoryKept(page);
@@ -15767,7 +15849,7 @@ test("App shell OE-12 (decision 0105, 3a, 3b, 3c, 3d, 3e) with OPENOX_OFFLINE_ED
     const [gift] = ids.sides as [number];
     const call = (await host.profile.todos.create({ title: "Call grandpa" }, crypto.randomUUID())).todo;
     await setMemoryText(host, "- Likes tea\n");
-    const asked = await cardWaiting(api, scheduleAsk("Older Host"));
+    const asked = await cardWaiting(api, todoAsk("Older Host"));
     const page = await open(390, { answer: "yes", hash: "#/todos" });
     await page.route(`${origin}/api/settings`, async route => {
       try {
@@ -15842,7 +15924,7 @@ test("App shell OE-13 (decision 0105, 3a, 3b, 3c, 3d, 3e) what waits goes with t
   await editsFixture(async ({ host, api, ids, open, stopHost, startHost }) => {
     const table = (await host.profile.todos.create({ title: "Book a table" }, crypto.randomUUID())).todo;
     const bank = (await host.profile.todos.create({ title: "Call the bank" }, crypto.randomUUID())).todo;
-    const asked = await cardWaiting(api, scheduleAsk("Cleared with the copy"));
+    const asked = await cardWaiting(api, todoAsk("Cleared with the copy"));
     const [gift] = ids.sides as [number];
     const stored = async (page: Page) => (await storedPlainly(page)).waiting?.length ?? 0;
     const tickAway = async (page: Page) => {
@@ -15923,7 +16005,7 @@ test("App shell OE-13 (decision 0105, 3a, 3b, 3c, 3d, 3e) what waits goes with t
     expect([(await storedPlainly(out)).waiting, (await host.profile.todos.get(table.id)).completed]).toEqual([null, false]);
     await out.context().close();
     // Cleared in another tab while an answer is on its way, the Host back: this tab's open chat is read again and shows the card waiting, as the Host has it (3c).
-    const cleared = await cardWaiting(api, scheduleAsk("Cleared in another tab"));
+    const cleared = await cardWaiting(api, todoAsk("Cleared in another tab"));
     const left = await opened();
     await chatKept(left, cleared.chat);
     stopHost();
@@ -15944,7 +16026,7 @@ test("App shell OE-13 (decision 0105, 3a, 3b, 3c, 3d, 3e) what waits goes with t
     expect([(await host.profile.view(cleared.chat)).pendingPrompt?.id, await left.getByTestId("pending-approval").count(), await stored(left)]).toEqual([cleared.card, 1, 0]);
     await left.context().close();
     // The gate turned off: the changes waiting go, the copy stays; a chat left open on a card answered here shows it waiting again, as the Host has it (3c).
-    const later = await cardWaiting(api, scheduleAsk("Asked before the gate went off"));
+    const later = await cardWaiting(api, todoAsk("Asked before the gate went off"));
     const other = await opened(), otherSent = changesSent(other);
     await chatKept(other, later.chat);
     await visit(other, ["#/todos"]);
@@ -16019,7 +16101,7 @@ test("App shell OE-14 (decision 0105, 3a, 3b, 3c, 3d, 3e) nothing about a change
 test("App shell OE-15 (decision 0105, 3a, 3c, 3d, 3e) with changes waiting, what never changes without the Host still waits for it: devices and sign-ins, the secure store, permissions and Data controls say they're there when the Mac is back; a card's Always approve, a hand-off, a form asking for a secret, an approval that writes a permission (a goal's daily follow-through) and one from an action not on the list (a model provider's delete) say to answer then; a chat's model isn't offered; a side chat with a message waiting to be sent from here can't be deleted", async () => {
   await gatesOff(["OPENOX_IMPLICIT_PLANNING"], () => editsFixture(async ({ host, api, ids, say, open, stopHost }) => {
     const insurance = (await host.profile.todos.create({ title: "Renew insurance" }, crypto.randomUUID())).todo;
-    const approval = await cardWaiting(api, scheduleAsk("Never without the Mac"));
+    const approval = await cardWaiting(api, todoAsk("Never without the Mac"));
     const goal = (await host.profile.goals.create({ title: "Follow public tennis news", outcome: "Hear about new articles" }, crypto.randomUUID())).goal;
     const standing = await cardWaiting(api, `return await ox.schedule.create({ purpose: "Check public news daily", name: "Tennis watch", prompt: "Check public tennis news",
   frequency: "interval", intervalSeconds: 86400, timeZone: "America/Los_Angeles", goalId: ${JSON.stringify(goal.id)} });`);

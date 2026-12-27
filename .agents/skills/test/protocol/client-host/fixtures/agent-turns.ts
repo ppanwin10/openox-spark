@@ -1,0 +1,97 @@
+import { expect } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { callTool, textOf, view, type Model, type Wire } from "./held-model";
+import type { Fixture } from "./model-browser";
+
+/** Shared by the tests of decisions 0296 and 0297: a person's message in which a scripted model makes the calls given, the Mac app's side of the bridge, and what the Host tells the person. */
+export const words = "Please set this up";
+export type Step = { name: string; args: Record<string, unknown> };
+export const lastUser = (request: { messages: Wire[] }) => textOf(request.messages.findLast(message => message.role === "user")?.content);
+/** The tool results the model has had since the last message. */
+export const sinceUser = (request: { messages: Wire[] }) => request.messages.slice(request.messages.findLastIndex(message => message.role === "user") + 1).filter(message => message.role === "tool");
+export const say = (text: string) => new Response(`data: ${JSON.stringify({ id: "said", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] })}\n\n`
+  + `data: ${JSON.stringify({ id: "said", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+export const parsed = (text: string) => { try { return JSON.parse(text) as Record<string, any>; } catch { return { error: text } as Record<string, any>; } };
+
+export type Card = { title: string; prompt: string; options: string[] };
+/** The person writes `text`; the model makes these calls in turn. Every approval card is answered with `answers`, in order; one more than that fails the test. `meanwhile`: what happens while a card waits. Gives each call's result, and the cards. */
+export async function turn(f: Fixture, model: Model, chat: number, calls: Step[], answers: string[] = [], text = words, meanwhile?: () => void) {
+  const before = model.plan, own = (request: { messages: Wire[] }) => lastUser(request).includes(text), cards: Card[] = [];
+  let next = 0;
+  model.plan = request => own(request) ? next < calls.length ? callTool(calls[next]!.name, { purpose: "Set it up", ...calls[next++]!.args }) : undefined : before?.(request);
+  await f.json(`/api/conversations/${chat}/messages`, "POST", { text });
+  try {
+    for (const end = Date.now() + 40_000; ; await Bun.sleep(20)) {
+      if (Date.now() > end) throw new Error(`The reply never ended after ${next} of ${calls.length} calls.`);
+      const shown = await view(f, chat), card = shown.pendingPrompt as { id: string; prompt: string; options: string[] } | null | undefined;
+      if (card) {
+        const answer = answers[cards.length];
+        if (answer === undefined) throw new Error(`Asked for approval: ${card.prompt}`);
+        cards.push({ title: card.prompt.split("\n")[0]!, prompt: card.prompt, options: card.options });
+        if (meanwhile) { meanwhile(); await Bun.sleep(150); }
+        await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer });
+        await f.until(() => view(f, chat), value => value.pendingPrompt?.id !== card.id);
+      } else if (!shown.busy && next === calls.length) break;
+    }
+  } finally { model.plan = before; }
+  const results = sinceUser(model.requests.findLast(own)!).map(message => textOf(message.content));
+  expect(results).toHaveLength(calls.length);
+  return { results, cards };
+}
+/** The same, where any card is one too many. */
+export const ask = async (f: Fixture, model: Model, chat: number, calls: Step[]) => (await turn(f, model, chat, calls)).results;
+
+/** What the Host notifies the person of, without the ordinary replies to their own messages ("Answer 2"). */
+export const notices = (f: Fixture) => {
+  const seen: { tag: string; body: string }[] = [], host = f.host as unknown as { notify(notice: { tag: string; body(language: string): string }): void }, notify = host.notify.bind(host);
+  host.notify = notice => { const body = notice.body("en"); if (!/^Answer \d+$/.test(body)) seen.push({ tag: notice.tag, body }); notify(notice); };
+  return seen;
+};
+
+export type Command = { type: string; id: string; op: string; app?: string; window?: string; action?: string; text?: string; key?: string };
+type Reply = { ok: boolean; data?: unknown; error?: string; message?: string } | undefined;
+export const terminal = { name: "Terminal", bundleID: "com.apple.Terminal", pid: 202 };
+const apps = [terminal, { name: "Messages", bundleID: "com.apple.MobileSMS", pid: 303 }, { name: "WeChat", bundleID: "com.tencent.xinWeChat", pid: 404 }, { name: "Google Chrome", bundleID: "com.google.Chrome", pid: 505 }];
+/** `text`: what Terminal shows. `draft`: what is typed in another app's message field, `shows`: what else its window says. `hold`: a command it never answers. `before`: what happens as each command arrives. `did`: the commands of these kinds so far. */
+type Mac = { app: typeof terminal; button: string; saved: boolean; idle: number; text: string; draft: string; shows: string[]; window: string; readable: boolean; hold: string; before?: () => void; commands: Command[];
+  messages: { type: string; on?: boolean; background?: boolean; id?: string }[]; send(value: unknown): void; status(locked: boolean, saved?: boolean): void; did(...ops: string[]): Command[] };
+/** The Mac app's side of the bridge, with Terminal and two apps to write messages in. `idle` is how many seconds nobody has used the Mac. */
+export async function macApp(f: Fixture, options: { locked?: boolean; unlockSaved?: boolean } = {}) {
+  await f.host.updateSettings({ computerUse: true });
+  const { secret } = JSON.parse(await readFile(join(f.host.paths.data, "computer-bridge.json"), "utf8")) as { secret: string };
+  const socket = new WebSocket(`${f.origin.replace("http", "ws")}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
+  const mac: Mac = { app: terminal, button: "Send", saved: options.unlockSaved === true, idle: 1, text: "Exporting 3 of 5", draft: "", shows: [], window: "Export", readable: true, hold: "", commands: [], messages: [],
+    send: value => socket.send(JSON.stringify(value)), did: (...ops) => mac.commands.filter(command => ops.includes(command.op)),
+    status: (locked, saved = mac.saved) => { mac.saved = saved; mac.send({ type: "status", version: 1, background: 1, display: { width: 1440, height: 900 }, screen: true, accessibility: true, locked, unlockSaved: saved }); } };
+  // As the Mac app does: a terminal's newest text, 500 characters of it from the window in front and 4,000 from one behind it.
+  const area = (limit: number) => mac.app === terminal || limit > 500 ? [{ id: "t1", role: "AXTextArea", label: "", value: mac.text.trim().slice(-limit), terminalText: mac.text.trim().length > limit ? "visible-tail" : "visible", x: 0, y: 0, width: 1, height: 1 }]
+    : [{ id: "m1", role: "AXTextArea", label: "Message", value: "", x: 0, y: 0.8, width: 0.8, height: 0.1 }, { id: "b1", role: "AXButton", label: mac.button, x: 0.85, y: 0.8, width: 0.1, height: 0.1 }];
+  const answer = (command: Command): Reply => {
+    if (command.op === "idle") return { ok: true, data: { seconds: mac.idle } };
+    const other = command.op === "look" && apps.find(app => app !== terminal && [app.name, app.bundleID].includes(command.app!));
+    if (other) return { ok: true, data: { app: other, window: { title: "Ann" }, windows: ["Ann"], elements: [{ id: "m1", role: "AXTextArea", label: "Message", value: mac.draft, x: 0, y: 0.8, width: 0.8, height: 0.1 }, ...mac.shows.map((label, index) => ({ id: `s${index}`, role: "AXStaticText", label, x: 0, y: 0.1, width: 0.8, height: 0.1 }))], truncated: false } };
+    if (command.op === "look") return mac.readable ? { ok: true, data: { app: terminal, window: { title: mac.window }, windows: [mac.window, "Another"], elements: area(4_000), truncated: false } }
+      : { ok: false, error: "no_window", message: mac.window };
+    if (command.op === "open_app") { mac.app = apps.find(app => app.name === command.app || app.bundleID === command.app) ?? mac.app; return { ok: true, data: { app: mac.app } }; }
+    if (command.op === "observe") return { ok: true, data: { app: mac.app, window: { title: mac.window }, display: { width: 1440, height: 900 }, elements: area(500), truncated: false } };
+    // As the Mac app does, the lock's new state follows its answer.
+    if (command.op === "unlock" || command.op === "lock") { setTimeout(() => mac.status(command.op === "lock"), 10); return { ok: true, data: { locked: command.op === "lock" } }; }
+    if (command.op === "act") { if (command.action === "type") { if (mac.app === terminal) mac.text += command.text; else mac.draft += command.text; } else if (command.key === "Enter" && mac.app !== terminal) mac.draft = ""; return { ok: true, data: { app: mac.app, window: { title: mac.window }, changed: true } }; }
+    return { ok: false, error: "failed", message: "Unknown command." };
+  };
+  socket.addEventListener("message", event => {
+    const message = JSON.parse(String(event.data));
+    mac.messages.push(message);
+    if (message.type !== "command") return;
+    mac.commands.push(message);
+    mac.before?.();
+    if (mac.hold === message.op) return;
+    const reply = answer(message);
+    if (reply) mac.send({ type: "result", id: message.id, ...reply });
+  });
+  await new Promise<void>((resolve, reject) => { socket.addEventListener("open", () => resolve()); socket.addEventListener("error", () => reject(new Error("The bridge was refused."))); });
+  mac.send({ type: "hello", version: 1, background: 1, display: { width: 1440, height: 900 }, screen: true, accessibility: true, locked: options.locked === true, unlockSaved: options.unlockSaved === true });
+  await f.until(async () => f.host.computer!.desktop, state => state.bridge && state.locked === (options.locked === true));
+  return mac;
+}

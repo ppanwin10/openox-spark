@@ -60,6 +60,8 @@ struct UpdateJourney {
             precondition(work.first { $0.id == activity.daily }?.group == .daily)
             precondition(work.first { $0.id == activity.weekly }?.group == .weekly)
             precondition(work.filter { !$0.reminder }.allSatisfy { $0.state == "paused" && $0.history.isEmpty })
+            // Each can be changed where it is listed.
+            precondition(work.allSatisfy(\.changeable))
             let checks = try await client.pageChecks()
             precondition(checks.count == 1 && checks[0].id == activity.watch && !checks[0].enabled)
         }

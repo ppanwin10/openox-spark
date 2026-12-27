@@ -248,6 +248,10 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     if (next?.name === "ox_schedule_create" && next.arguments.watchObservation === "latest") {
       next.arguments.watchObservation = results.map(result => parsed(result).observation).filter(Boolean).at(-1) ?? "missing";
     }
+    // Decision 0296: a task quotes what the person wrote, as a real model does.
+    if (next?.name === "ox_schedule_create" && next.arguments.request === "latest") {
+      next.arguments.request = key ?? /SCRIPT:[A-Za-z0-9+/=]{1,200}/.exec(plain(body.messages[index]!.content))![0];
+    }
     // `fail`: once its steps are done, the model refuses the request, as a provider does with an error.
     if (!next && script.fail) return Response.json({ error: { message: script.fail, type: "invalid_request_error" } }, { status: 400 });
     const delta = next ? { tool_calls: [next, ...script.sibling && !routing ? [script.sibling] : []].map((step, index) =>
@@ -331,8 +335,10 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
       const nonce = crypto.randomUUID().slice(0, 8), scenario = { nonce, calls, ...chatOptions.waits ? { waits: chatOptions.waits } : {} };
       const script = Buffer.from(JSON.stringify(scenario)).toString("base64");
       if (chatOptions.task) scripted.set(chatOptions.task, scenario);
+      // Decision 0296: a step that runs by itself is in the person's own words.
+      const steps = calls.flatMap(item => { const asked = item.arguments?.asked as { text?: string } | undefined; return asked?.text ? [asked.text] : []; });
       const send = options.plans && chatOptions.plain ? local : api;
-      expect((await send(`/api/conversations/${id}/messages`, "POST", { text: chatOptions.task ?? `${chatOptions.say ? `${chatOptions.say}\n` : ""}SCRIPT:${script}`, ...chatOptions.plain ? {} : { requestId: crypto.randomUUID() } })).status).toBe(202);
+      expect((await send(`/api/conversations/${id}/messages`, "POST", { text: chatOptions.task ?? `${chatOptions.say ? `${chatOptions.say}\n` : ""}${steps.length ? `When that's done, send: ${steps.join(" | ")}\n` : ""}SCRIPT:${script}`, ...chatOptions.plain ? {} : { requestId: crypto.randomUUID() } })).status).toBe(202);
       const prompts: Prompt[] = [];
       for (const deadline = Date.now() + 30_000; Date.now() < deadline; await Bun.sleep(40)) {
         const view = await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; error?: string | null; pendingPrompt?: Prompt; messages: { role: string; content: unknown }[] };
@@ -1949,7 +1955,7 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds).toIS
 const scheduleCall = (name: string, args: Record<string, unknown> = {}): Call => name === "complete"
   ? { name: "execute", arguments: { purpose: "Condition met", source: "return await ox.schedule.complete({ purpose: \"Condition met\" });" } }
   : { name: `ox_schedule_${name}`, arguments: { purpose: `Schedule ${name}`, ...args } };
-const followThrough = (args: Record<string, unknown> = {}) => scheduleCall("create", { name: "Send the prompt to the Terminal agent", frequency: "interval", intervalSeconds: 60,
+const followThrough = (args: Record<string, unknown> = {}) => scheduleCall("create", { name: "Send the prompt to the Terminal agent", request: "latest", frequency: "interval", intervalSeconds: 60,
   finishAfterFirst: true, deadline: later(2 * 3_600_000), conversation: "current", condition: "The Terminal agent has finished", prompt: "Type the prompt into Terminal and press Return", ...args });
 async function poll<T>(load: () => Promise<T>, done: (value: T) => boolean, what: string, timeout = 20_000): Promise<T> {
   for (const deadline = Date.now() + timeout; ; await Bun.sleep(50)) {
@@ -1971,10 +1977,10 @@ const toolResults = (requests: any[], marker: string) => {
   return messages.slice(messages.findLastIndex(sent) + 1).filter(message => message.role === "tool").map(message => plain(message.content));
 };
 
-test("Follow-through FT-01/02/10 without the gate a condition check asks; with it one the user asked for in this chat is created without a card within its bounds, and the guidance is there", async () => {
+test("Follow-through FT-01/02/10 without the gate a condition check nobody asked for asks first; with it one the user asked for is created without a card within its bounds, and the guidance is there", async () => {
   await fixture({ rich: true, planning: true }, async ({ requests, chat }) => {
     const cards: Prompt[] = [];
-    await chat([followThrough()], { answer: prompt => { cards.push(prompt); return prompt.options.at(-1); } });
+    await chat([followThrough({ request: undefined })], { answer: prompt => { cards.push(prompt); return prompt.options.at(-1); } });
     expect(cards).toHaveLength(1);
     expect(plain(requests[0].messages[0].content)).not.toContain("<follow_through>");
   });
@@ -1987,15 +1993,14 @@ test("Follow-through FT-01/02/10 without the gate a condition check asks; with i
     const system = plain(requests[0].messages[0].content);
     expect(system).toContain("<follow_through>");
     for (const rule of ["don't ask whether they want you to", "Never say you're watching", "can't wait or sleep inside a step"]) expect(system).toContain(rule);
-    const cards: string[] = [];
-    const answer = (prompt: Prompt) => { cards.push(prompt.prompt); return prompt.options.at(-1); };
-    for (const args of [{ services: ["example.com"] }, { deadline: later(30 * 3_600_000) }, { intervalSeconds: 2 * 3_600, deadline: later(3 * 3_600_000) }, { conversation: "new" }])
-      await chat([followThrough(args)], { conversation: first.id, answer });
-    expect(cards).toHaveLength(4);
+    // Decision 0295: a wait may last days and always reports here; none of these asks (a chat's ten waits and the 30 days are BGT-04b). One that needs an account's service is an ordinary task.
+    for (const args of [{ deadline: later(30 * 3_600_000) }, { intervalSeconds: 2 * 3_600, deadline: later(3 * 3_600_000) }, { conversation: "new" }]) {
+      const more = parsed((await chat([followThrough(args)], { conversation: first.id })).results[0]!);
+      expect(more).toMatchObject({ status: "active", followThrough: true });
+      expect((await rowOf(api, more.id)).conversationId).toBe(first.id);
+    }
+    expect(parsed((await chat([followThrough({ services: ["example.com"] })], { conversation: first.id })).results[0]!)).not.toHaveProperty("followThrough");
     expect(parsed((await chat([followThrough({ intervalSeconds: 10 })], { conversation: first.id })).results[0]!).error).toContain("intervalSeconds: expected >= 30");
-    for (let count = 0; count < 2; count++) expect((await chat([followThrough()], { conversation: first.id })).prompts).toEqual([]);
-    await chat([followThrough()], { conversation: first.id, answer });
-    expect(cards).toHaveLength(5);
   });
 }, 120_000);
 
@@ -2259,13 +2264,13 @@ test("Follow-through FT-08 at its deadline it stops waiting and says so; a Host 
     const checking = (await store.create(draft, Date.now())).schedule, finishing = (await store.create(draft, Date.now())).schedule;
     await store.claim(checking.id, Date.now());
     await store.finishing(finishing.id, await store.claim(finishing.id, Date.now()), true);
-    expect(await store.recover(true)).toBe(2);
+    expect((await store.recover(true)).count).toBe(2);
     expect(store.get(checking.id)).toMatchObject({ state: "active", followThrough: { finishing: false } });
     expect(store.get(finishing.id)).toMatchObject({ state: "paused", followThrough: { finishing: true }, lastOutcome: { kind: "failed" } });
     // With the gate off, an interrupted check pauses like any other scheduled run.
     const gateOff = (await store.create(draft, Date.now())).schedule;
     await store.claim(gateOff.id, Date.now());
-    expect(await store.recover(false)).toBe(1);
+    expect((await store.recover(false)).count).toBe(1);
     expect(store.get(gateOff.id)).toMatchObject({ state: "paused", lastOutcome: { kind: "failed" } });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }, 90_000);
@@ -2431,7 +2436,7 @@ test("Follow-through FT-08b a Host shutting down during the final step leaves it
       const { ScheduleStore } = await import("../../../../../apps/linux/src/vm/schedules-store");
       const store = new ScheduleStore(copy, () => {});
       await store.load();
-      expect(await store.recover(true)).toBe(1);
+      expect((await store.recover(true)).count).toBe(1);
       expect(store.get(id)).toMatchObject({ state: "paused", followThrough: { finishing: true } });
     } finally { await rm(copy, { recursive: true, force: true }); }
   });
@@ -2514,6 +2519,8 @@ test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting,
       await note.waitFor();
       expect(await note.getAttribute("data-kind")).toBe("blocked");
       expect(await note.locator(".follow-note-name").innerText()).toBe("Send the prompt to the Terminal agent");
+      // Something to put right keeps its lock; what only waits for a free computer shows a clock (QFU-11b).
+      expect(await note.locator(".follow-note-name svg path").first().getAttribute("d")).toStartWith("M7 10V7a5");
       expect(await note.locator(".follow-note-text").innerText()).toBe(`${hostName} is locked, so I can't carry on yet. I'll continue by myself once it's unlocked, so there's no need to tell me.`);
       await card(id).getByTestId("schedule-card-summary").filter({ hasText: "Waiting for the Mac to unlock" }).waitFor();
       if (shots) await page.screenshot({ path: join(shots, "follow-blocked-1280.png"), animations: "disabled" });
@@ -2526,7 +2533,7 @@ test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting,
 
       await open(waiting.id);
       const summary = await card(parsed(waiting.results[0]!).id).getByTestId("schedule-card-summary").innerText();
-      expect(summary).toStartWith("Waiting · until ");
+      expect(summary).toStartWith("Every 1 min · ends when it happens or by ");
 
       await poll(() => viewOf(api, expiring.id), view => said(view).length === 1, "the deadline line", 50_000);
       await open(expiring.id);
@@ -2561,16 +2568,15 @@ const never = () => `${encoded({ nonce: "never", calls: [] })} Never`;
 const day = 24 * 3_600_000;
 const parameters = (body: any, name: string) => JSON.stringify((body.tools as { function: { name: string; parameters: unknown } }[]).find(tool => tool.function.name === name)?.function.parameters);
 
-test("Follow-through FU-01/07/08 (decision 0073) with the gate a wait with no limit gets 24 hours and can record the step asked for, and the guidance says so; without it 2 hours and no asked; only the person's own turn records one", async () => {
+test("Follow-through FU-01/07/08 (decision 0073) a wait with no limit gets 24 hours; with the gate it can record the step asked for, and the guidance says so; only the person's own turn records one", async () => {
+  const waiting = async (api: Fixture["api"]) => ((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules;
   await fixture({ rich: true, follow: true, planning: true }, async ({ api, requests, chat }) => {
     const made = await chat([followThrough({ deadline: undefined }), followThrough({ asked: askedStep, prompt: askedPrompt })]);
-    const system = plain(requests[0].messages[0].content);
-    expect(system).toContain("a deadline within 24 hours (2 hours from now if the user gave none)");
-    expect(system).not.toContain("add asked");
+    expect(plain(requests[0].messages[0].content)).not.toContain("add asked");
     expect(parameters(requests[0], "ox_schedule_create")).not.toContain('"asked"');
-    expect(made.results[0]).toContain("- deadline: missing");
+    expect((await rowOf(api, parsed(made.results[0]!).id)).deadline! - Date.now()).toBeGreaterThan(day - 60_000);
     expect(made.results[1]).toContain("- asked: ");
-    expect(((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules).toEqual([]);
+    expect(await waiting(api)).toHaveLength(1);
   });
   await fixture({ rich: true, follow: true, until: true, planning: true }, async ({ api, requests, flags, bridge, chat }) => {
     await bridge();
@@ -2581,11 +2587,9 @@ test("Follow-through FU-01/07/08 (decision 0073) with the gate a wait with no li
     expect(row.deadline! - Date.now()).toBeGreaterThan(day - 60_000);
     expect(row.deadline! - Date.now()).toBeLessThanOrEqual(day);
     const system = plain(requests[0].messages[0].content);
-    expect(system).toContain("the user's deadline if they gave one (within 24 hours; leave it out otherwise, and it waits 24 hours)");
-    expect(system).not.toContain("2 hours from now");
-    for (const rule of ["add asked with the app, the exact text and the key that sends it", "type the text, then press the key once",
-      "look now, and check ox_schedule_list: if one already waits for it again, just say so.",
-      "set the follow-through up again with ox_schedule_create (with the same asked step if they had asked for it). Don't ask whether to keep waiting."]) expect(system).toContain(rule);
+    // Decision 0296: what the user would want followed is the agent's own follow-up.
+    for (const rule of ["add asked with the app, the exact text copied from their message, and the key that sends it", "type the text, then press the key once", "check it with ox_followUp_list and look again before answering",
+      "start it again. Don't ask whether to keep going."]) expect(system).toContain(rule);
     expect(parameters(requests[0], "ox_schedule_create")).toContain('"asked"');
 
     // What asked must be: the exact text, on one line and in the step, and a key the Mac can press; and only for a follow-through in this chat.
@@ -2593,29 +2597,26 @@ test("Follow-through FU-01/07/08 (decision 0073) with the gate a wait with no li
       followThrough({ asked: { ...askedStep, key: "Return" }, prompt: askedPrompt }), followThrough({ asked: { ...askedStep, text: "Next\ttask" }, prompt: "Type Next\ttask" }),
       followThrough({ asked: askedStep, prompt: askedPrompt, conversation: "new" })], { conversation: made.id });
     for (const result of refused.results.slice(0, 4)) expect(result).toContain("asked needs the app, the exact text on one line");
-    expect(refused.results[4]).toContain("Only a follow-through set up in the person's own turn can name a step that runs without asking.");
+    expect(refused.results[4]).toContain("already waits to do that step");
     // FU-07: the gate turned off while the Host runs refuses asked.
     process.env.OPENOX_FOLLOW_THROUGH_UNTIL_DONE = "0";
     try { expect((await chat([followThrough({ asked: askedStep, prompt: askedPrompt })], { conversation: made.id })).results[0]).toContain("Only a follow-through set up in the person's own turn"); }
     finally { process.env.OPENOX_FOLLOW_THROUGH_UNTIL_DONE = "1"; }
-    // Anything that won't be a follow-through still needs its deadline (no 24 hours, no card): a check every 25 hours, or a fourth wait in this chat.
-    expect((await chat([followThrough({ deadline: undefined, intervalSeconds: 25 * 3_600 })], { conversation: made.id })).results[0]).toContain("The schedule is invalid.");
-    await chat([followThrough(), followThrough()], { conversation: made.id });
-    expect((await chat([followThrough({ deadline: undefined })], { conversation: made.id })).results[0]).toContain("The schedule is invalid.");
-    expect(((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules).toHaveLength(3);
+    expect((await chat([followThrough({ deadline: undefined, intervalSeconds: 25 * 3_600 })], { conversation: made.id })).results[0]).toContain("A wait checks at an interval of up to a day.");
+    expect(await waiting(api)).toHaveLength(1);
 
     // FU-08: the follow-through's own step (a turn the Host continues) can't record one.
     flags.add("ready");
-    const final = encoded({ nonce: "final-08", calls: [followThrough({ asked: askedStep, prompt: askedPrompt })] });
-    const step = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`, prompt: `${final} Set it up` })]);
+    const final = encoded({ nonce: "final-08", calls: [followThrough({ request: "When that's done", asked: askedStep, prompt: askedPrompt })] });
+    const step = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`, prompt: `${final} Set it up` })], { say: "When that's done, carry on." });
     await runNow(api, parsed(step.results[0]!).id);
     await poll(() => rowOf(api, parsed(step.results[0]!).id), row => row.state === "completed", "the final step");
-    expect(toolResults(requests, final)[0]).toContain("Only a follow-through set up in the person's own turn");
+    expect(toolResults(requests, final)[0]).toContain("Work that runs by itself can't set up tasks for the user");
     // Nor is a chat the agent starts.
-    const started = encoded({ nonce: "started", calls: [followThrough({ asked: askedStep, prompt: askedPrompt })] });
+    const started = encoded({ nonce: "started", calls: [followThrough({ request: "When that's done", asked: askedStep, prompt: askedPrompt })] });
     await chat([{ name: "execute", arguments: { purpose: "Start a chat", source: `return await ox.conversation.start({ purpose: "Start a chat", prompt: ${JSON.stringify(`${started} Set it up`)} });` } }]);
     await poll(async () => toolResults(requests, started), results => results.length > 0, "the started chat's step");
-    expect(toolResults(requests, started)[0]).toContain("Only a follow-through set up in the person's own turn");
+    expect(toolResults(requests, started)[0]).toContain("aren't in the user's messages");
   });
 }, 120_000);
 
@@ -2853,7 +2854,7 @@ test("Follow-through UI FU-09 (decision 0073) the card names the step that won't
 
       const desk = await pageFor(1280, 860, "en", "light");
       await desk.open(waiting.id);
-      await card(desk.page, waitingID).getByTestId("schedule-card-summary").filter({ hasText: "Waiting · until " }).waitFor();
+      await card(desk.page, waitingID).getByTestId("schedule-card-summary").filter({ hasText: "ends when it happens or by " }).waitFor();
       expect(await card(desk.page, waitingID).getByTestId("schedule-card-asked").innerText()).toBe("Then types your text in Terminal and presses Return without asking");
       await card(desk.page, waitingID).scrollIntoViewIfNeeded();
       if (shots) await desk.page.screenshot({ path: join(shots, "fu-card-1280.png"), animations: "disabled" });
@@ -2884,7 +2885,7 @@ test("Follow-through UI FU-09 (decision 0073) the card names the step that won't
       if (shots) await desk.page.screenshot({ path: join(shots, "fu-expired-1280.png"), animations: "disabled" });
       await keep.click();
       await keep.waitFor({ state: "detached" });
-      await card(desk.page, expiredID).getByTestId("schedule-card-summary").filter({ hasText: "Waiting · until " }).waitFor();
+      await card(desk.page, expiredID).getByTestId("schedule-card-summary").filter({ hasText: "ends when it happens or by " }).waitFor();
       expect(await card(desk.page, expiredID).getByTestId("schedule-card-asked").innerText()).toBe("Then types your text in Terminal and presses Return without asking");
       expect((await rowOf(api, expiredID)).deadline! - Date.now()).toBeGreaterThan(day - 60_000);
       if (shots) await desk.page.screenshot({ path: join(shots, "fu-renewed-1280.png"), animations: "disabled" });
@@ -3161,7 +3162,7 @@ test("FTP-05 only a current Terminal check and a matching fresh look release the
 
 const taskTrigger = "Each time the current report is ready";
 const recurring = (changes: Record<string, unknown> = {}) => scheduleCall("create", {
-  name: "Review completed reports", prompt: "Track each finished report", frequency: "interval", intervalSeconds: 600,
+  name: "Review completed reports", prompt: "Track each finished report", request: "latest", frequency: "interval", intervalSeconds: 600,
   conversation: "current", condition: taskTrigger, deadline: later(36 * 3_600_000), ...changes,
 });
 const jobEvent = (matched = true) => scheduleCall("event", { matched });
@@ -3185,29 +3186,33 @@ const jobTarget = async (f: Fixture) => {
 };
 const tasks = async (f: Fixture) => ((await (await f.api("/api/schedules")).json()) as { schedules: Row[] }).schedules;
 const savedTodos = async (f: Fixture) => ((await (await f.api("/api/todos")).json()) as { todos: { title: string; id: string; revision: number }[] }).todos;
-const approveJob = async (f: Fixture, operations: string[]) => {
-  const result = await f.chat([deskLook, recurring({ watchObservation: "latest", operations })], { answer: () => "Approve" });
-  expect(result.prompts).toHaveLength(1);
+/** Decision 0295: what the person asks for starts without a card. */
+const startJob = async (f: Fixture, operations: string[]) => {
+  const result = await f.chat([deskLook, recurring({ watchObservation: "latest", operations })]);
+  expect(result.prompts).toEqual([]);
   const id = parsed(result.results[1]!).id;
   expect(id).toBeString();
   return { id: String(id), chat: result.id };
 };
 
-test("TGP-01 recurring work defaults to a single task review even with no requested extra powers", async () => {
+test("TGP-01 recurring work starts without a card and does only what it lists; the person's own Ask rule still shows all of it first", async () => {
   await fixture({ rich: true, shell: true, planning: true }, async f => {
-    const deadline = later(6 * 3_600_000);
-    const denied = await f.chat([recurring({ deadline })], { answer: async prompt => {
+    const deadline = later(6 * 3_600_000), rule = async (policy: string | null) =>
+      expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.schedule.create", policy })).status).toBe(200);
+    await rule("ask");
+    const denied = await f.chat([recurring({ deadline, operations: ["readTodos", "notify"] })], { answer: async prompt => {
       expect((await tasks(f)).length).toBe(0);
       expect(prompt.options).toEqual(["Approve", "Deny"]);
-      for (const line of ["background task", taskTrigger, "Review completed reports", deadline.slice(0, 16), "Notify", "revoke"])
+      for (const line of ["background task", taskTrigger, "Review completed reports", deadline.slice(0, 16), "Notify", "pause or delete it at any time"])
         expect(prompt.prompt).toContain(line);
       return "Deny";
     } });
     expect(denied.prompts).toHaveLength(1);
     expect((await tasks(f)).length).toBe(0);
-    const accepted = await f.chat([recurring({ condition: undefined, operations: ["createTodo"], prompt: "Prepare a checklist" })], { answer: () => "Approve" });
-    expect(accepted.prompts).toHaveLength(1);
-    const id = parsed(accepted.results[0]!).id;
+    await rule(null);
+    const made = await f.chat([recurring({ condition: undefined, operations: ["createTodo"], prompt: "Prepare a checklist" })]);
+    expect(made.prompts).toEqual([]);
+    const id = parsed(made.results[0]!).id;
     expect(id).toBeString();
     f.scripted.set("Prepare a checklist", { calls: [jobTodo("Check the result")], say: "Saved" });
     for (let i = 1; i <= 2; i++) {
@@ -3224,13 +3229,13 @@ test("TGP-01 recurring work defaults to a single task review even with no reques
 
 test("TGP-01b ongoing event tasks work without planning or wait switches, and only the worker sees the event tool", async () => {
   await fixture({}, async f => {
-    const made = await f.chat([recurring({ deadline: undefined, operations: ["readTodos", "notify"] })], { answer: () => "Approve" });
+    const made = await f.chat([recurring({ deadline: undefined, operations: ["readTodos", "notify"] })]);
     expect(parameters(f.requests[0], "ox_schedule_create")).toContain('"operations"');
     expect(parameters(f.requests[0], "ox_schedule_event")).toBeUndefined();
-    expect(made.prompts).toHaveLength(1);
-    expect(made.prompts[0]!.prompt).toContain("Until you revoke access.");
+    expect(made.prompts).toEqual([]);
     const task = parsed(made.results[0]!).id;
     expect(task).toBeString();
+    expect((await rowOf(f.api, task)).authorization?.description).toContain("Until you stop it.");
     f.scripted.set(taskTrigger, { calls: [{ name: "ox_todo_list", arguments: { purpose: "Read the task list" } }, jobEvent()], say: "Ready." });
     const first = f.requests.length;
     expect(await tick(f.api, task)).toMatchObject({ state: "active", deadline: null, lastError: null });
@@ -3245,7 +3250,7 @@ test("TGP-02 one task grant covers real operations on each event, never the iden
   await fixture({ ...progressGates, routed: true }, async f => {
     const { mac, state, window } = await jobTarget(f);
     const operations = ["observeWindow", "scrollWindow", "createTodo", "notify"];
-    const made = await approveJob(f, operations);
+    const made = await startJob(f, operations);
     const initial = await rowOf(f.api, made.id);
     for (const word of ["QA Notes", "Weekly review", "Scroll", "to-dos", "Notify"]) expect(initial.authorization?.description).toContain(word);
     expect(JSON.stringify(initial)).not.toContain(window);
@@ -3266,8 +3271,9 @@ test("TGP-02 one task grant covers real operations on each event, never the iden
     expect((await savedTodos(f)).map(todo => todo.title).sort()).toEqual(["Review A", "Review B"]);
     expect((await viewOf(f.api, made.chat)).pendingPrompt).toBeFalsy();
     const records = await f.host.profile.approvalHistory.list();
-    expect(records.filter(item => item.decision === "approved")).toHaveLength(1);
-    expect(records.find(item => item.decision === "approved")?.scope).toBe("task");
+    expect(new Set(records.map(item => item.decision))).toEqual(new Set(["allowedByPolicy"]));
+    expect(records.filter(item => item.action === "ox.schedule.create")).toHaveLength(1);
+    expect(records.find(item => item.action === "ox.todo.create")?.scope).toBe("task");
     expect(JSON.stringify(f.requests)).not.toContain(window);
   });
 }, 70_000);
@@ -3275,7 +3281,7 @@ test("TGP-02 one task grant covers real operations on each event, never the iden
 test("TGP-02b a new occurrence of an identical condition rearms after a verified non-match", async () => {
   await fixture({ rich: true, shell: true, planning: true, follow: true, until: true }, async f => {
     const trigger = "Each time all work is done";
-    const made = await f.chat([recurring({ condition: trigger, deadline: undefined, operations: ["readTodos", "readGoals", "notify"] })], { answer: () => "Approve" });
+    const made = await f.chat([recurring({ condition: trigger, deadline: undefined, operations: ["readTodos", "readGoals", "notify"] })]);
     const id = parsed(made.results[0]!).id;
     expect(id).toBeString();
     expect((await rowOf(f.api, id)).deadline).toBeNull();
@@ -3285,14 +3291,14 @@ test("TGP-02b a new occurrence of an identical condition rearms after a verified
       expect(await tick(f.api, id)).toMatchObject({ state: "active", lastError: null });
       expect(f.notices.filter(n => n.tag === `task-${id}`)).toHaveLength(count);
     }
-    expect((await f.host.profile.approvalHistory.list()).filter(row => row.decision === "approved")).toHaveLength(1);
+    expect((await f.host.profile.approvalHistory.list()).filter(row => row.decision !== "allowedByPolicy")).toEqual([]);
   });
 }, 60_000);
 
 test("TGP-02c a change in either observed list counts, but reading the same lists in another order does not", async () => {
   await fixture({ planning: true }, async f => {
     const condition = "Whenever there is a new report in either list";
-    const made = await f.chat([recurring({ condition, operations: ["readTodos", "readGoals", "notify"] })], { answer: () => "Approve" });
+    const made = await f.chat([recurring({ condition, operations: ["readTodos", "readGoals", "notify"] })]);
     const id = parsed(made.results[0]!).id;
     expect(id).toBeString();
     const read = ["ox_todo_list", "ox_goal_list"].map(name => ({ name, arguments: { purpose: "Look for reports" } }));
@@ -3312,14 +3318,19 @@ test("TGP-02c a change in either observed list counts, but reading the same list
 test("TGP-03 unlisted effects and a same-title replacement window are skipped with a reason, not another card", async () => {
   await fixture(progressGates, async f => {
     const { mac, state } = await jobTarget(f);
-    const first = await approveJob(f, ["observeWindow", "createTodo"]);
-    const second = await approveJob(f, ["observeWindow"]);
+    const first = await startJob(f, ["observeWindow", "createTodo"]);
+    const second = await startJob(f, ["observeWindow"]);
     state.text = "Ready to review";
     f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Private to first job")], say: "Claimed success" });
     const refused = await tick(f.api, second.id);
     expect(refused.state).toBe("active");
     expect(refused.lastError).toContain("outside");
     expect(refused.runs[0]?.note).toContain("outside");
+    // Nor does access to one window reach another app, in front or behind.
+    f.scripted.set(taskTrigger, { calls: [call("observe", { app: "Messages", screenshot: false })], say: "Read something else" });
+    expect((await tick(f.api, second.id)).lastError).toContain("outside");
+    expect(mac.commands.filter(command => command.op === "look")).toEqual([]);
+    f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Private to first job")], say: "Claimed success" });
     expect(await savedTodos(f)).toHaveLength(0);
     expect((await tick(f.api, first.id)).state).toBe("active");
     expect(await savedTodos(f)).toHaveLength(1);
@@ -3337,8 +3348,8 @@ test("TGP-03 unlisted effects and a same-title replacement window are skipped wi
 test("TGP-04 revoke cancels an outstanding bridge read and permanently fences this task alone", async () => {
   await fixture(progressGates, async f => {
     const { mac, state } = await jobTarget(f);
-    const task = await approveJob(f, ["observeWindow", "scrollWindow", "createTodo"]);
-    const other = await approveJob(f, ["observeWindow", "createTodo"]);
+    const task = await startJob(f, ["observeWindow", "scrollWindow", "createTodo"]);
+    const other = await startJob(f, ["observeWindow", "createTodo"]);
     const path = `/api/schedules/${task.id}`;
     f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Only one surviving job")], say: "Ready" });
     const before = mac.commands.length;
@@ -3369,7 +3380,7 @@ test("TGP-04 revoke cancels an outstanding bridge read and permanently fences th
 test("TGP-04b removing a running task's permission in Settings also cancels its read and cannot rearm it", async () => {
   await fixture(progressGates, async f => {
     const { mac, state } = await jobTarget(f);
-    const task = await approveJob(f, ["observeWindow", "createTodo"]);
+    const task = await startJob(f, ["observeWindow", "createTodo"]);
     f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Not authorized now")], say: "No action." });
     state.hold = true;
     await runNow(f.api, task.id);
@@ -3377,24 +3388,25 @@ test("TGP-04b removing a running task's permission in Settings also cancels its 
     const held = mac.commands[1]!;
     const change = async (policy: string | null) => {
       const { revision } = await (await f.api("/api/permissions/@muse")).json();
-      expect((await f.api("/api/permissions/@muse", "POST", { requestId: crypto.randomUUID(), expectedRevision: revision,
-        operation: "action", id: `ox.schedule.execute:${task.id}`, policy })).status).toBe(200);
+      return (await f.api("/api/permissions/@muse", "POST", { requestId: crypto.randomUUID(), expectedRevision: revision,
+        operation: "action", id: `ox.schedule.execute:${task.id}`, policy })).status;
     };
-    await change("block");
+    expect(await change("block")).toBe(200);
     try {
       await poll(() => rowOf(f.api, task.id), row => row.authorization?.revokedAt != null, "permanent revocation", 2_000);
       expect(mac.messages.some(item => item.type === "cancel" && item.id === held.id)).toBeTrue();
     } finally { mac.reply(held, { ok: false, error: "cancelled" }); }
-    await change("allow");
+    // It has ended, so it is no row of that page any more.
+    expect(await change("allow")).toBe(400);
     expect((await f.api(`/api/schedules/${task.id}/run`, "POST")).status).toBe(409);
     expect(await savedTodos(f)).toEqual([]);
   });
 }, 60_000);
 
-test("TGP-05 an approved recurring task cannot type, pay, delete, or override a more restrictive app rule", async () => {
+test("TGP-05 a recurring task cannot type, pay, delete, or override a more restrictive app rule", async () => {
   await fixture(progressGates, async f => {
     const { mac, state } = await jobTarget(f);
-    const task = await approveJob(f, ["observeWindow", "scrollWindow", "createTodo", "readTodos"]);
+    const task = await startJob(f, ["observeWindow", "scrollWindow", "createTodo", "readTodos"]);
     const created = await f.host.profile.todos.create({ title: "Keep this task" }, crypto.randomUUID());
     const remove = { name: "execute", arguments: { purpose: "Delete", source: `return await ox.todo.delete({purpose:"Delete",id:"${created.todo.id}",expectedRevision:1})` } };
     const steps = [typeText("a password"), call("act", { action: "click", target: { x: .5, y: .2 }, commits: "Pay now" }),
@@ -3406,6 +3418,9 @@ test("TGP-05 an approved recurring task cannot type, pay, delete, or override a 
       expect(result.lastError).toContain("high-risk");
       expect(result.state).toBe("active");
       expect((await viewOf(f.api, task.chat)).pendingPrompt).toBeFalsy();
+      // A check that goes well in between: three failures in a row would stop the task (BGT-08).
+      f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(false)], say: "Waiting" });
+      expect((await tick(f.api, task.id)).lastError).toBeNull();
     }
     for (const rule of ["ask", "block"]) {
       expect((await f.local("/api/computer/agent/apps", "PUT", { mode: "all", rules: { [notes.bundleID]: rule } })).ok).toBeTrue();
@@ -3414,14 +3429,14 @@ test("TGP-05 an approved recurring task cannot type, pay, delete, or override a 
     }
     expect(mac.commands.filter(command => command.op !== "observe")).toEqual([]);
     expect((await savedTodos(f)).map(todo => todo.title)).toEqual(["Keep this task"]);
-    expect((await f.host.profile.approvalHistory.list()).filter(row => row.decision === "approved")).toHaveLength(1);
+    expect((await f.host.profile.approvalHistory.list()).filter(row => row.decision === "approved")).toEqual([]);
   });
 }, 75_000);
 
 test("TGP-06 event state survives reload but an expired, altered or downgraded grant cannot run", async () => {
   await fixture(progressGates, async f => {
     const { window } = await jobTarget(f);
-    const task = await approveJob(f, ["observeWindow", "createTodo"]);
+    const task = await startJob(f, ["observeWindow", "createTodo"]);
     f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("one receipt")], say: "Saved" });
     await tick(f.api, task.id);
     const source = (await readdir(f.data, { recursive: true })).find(p => p.endsWith(join("vm", "state", "schedules.json")))!;
@@ -3449,10 +3464,10 @@ test("TGP-06 event state survives reload but an expired, altered or downgraded g
   });
 }, 60_000);
 
-test("TGP-06b restarting during a window read pauses the task and discards the isolated worker without resuming it as a chat", async () => {
+test("TGP-06b a restart during a window read puts the task back to waiting and discards the isolated worker without resuming it as a chat", async () => {
   await fixture(progressGates, async f => {
     const { mac, state } = await jobTarget(f);
-    const task = await approveJob(f, ["observeWindow", "createTodo"]);
+    const task = await startJob(f, ["observeWindow", "createTodo"]);
     f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Not after a restart")], say: "Done." });
     state.hold = true;
     await runNow(f.api, task.id);
@@ -3467,8 +3482,10 @@ test("TGP-06b restarting during a window read pauses the task and discards the i
       const reopened = await Host.open({ data, hostID: hostName, version: "fixture", quiet: true });
       try {
         const file = join(reopened.paths.profiles, reopened.settings.profile.id, "vm/state/schedules.json");
-        const { schedules } = JSON.parse(await readFile(file, "utf8")) as { schedules: Row[] };
-        expect(schedules.find(s => s.id === task.id)?.state).toBe("paused");
+        const saved = async () => (JSON.parse(await readFile(file, "utf8")) as { schedules: Row[] }).schedules.find(s => s.id === task.id)!;
+        // Decision 0295: it checks again by itself; here without the Mac app, so it reads nothing, asks no model and goes on waiting.
+        const again = await poll(saved, row => row.state === "active" && row.runs?.length === 1, "the check after the restart");
+        expect(again.runs[0]).toMatchObject({ outcome: "failed", note: "Skipped: the Mac was locked or unavailable." });
         await expect(reopened.profile.summary(worker)).rejects.toThrow("Conversation not found");
         expect((await reopened.profile.summary(task.chat)).temporary).toBeFalsy();
         expect(await reopened.profile.todos.list()).toEqual([]);
@@ -3478,11 +3495,11 @@ test("TGP-06b restarting during a window read pauses the task and discards the i
   });
 }, 60_000);
 
-test("TGP-06c the clock fires an authorized job without an extra card and expiry cancels its outstanding read", async () => {
+test("TGP-06c the clock fires a job without any card and expiry cancels its outstanding read", async () => {
   await fixture({ trust: true, outlineOnly: true, planning: true }, async f => {
     const { mac, state } = await jobTarget(f);
     const request = recurring({ watchObservation: "latest", operations: ["observeWindow", "createTodo"], intervalSeconds: 30, deadline: later(37_000) });
-    const made = await f.chat([deskLook, request], { answer: () => "Approve" });
+    const made = await f.chat([deskLook, request]);
     const id = parsed(made.results[1]!).id;
     expect(id).toBeString();
     state.hold = true;
@@ -3495,7 +3512,7 @@ test("TGP-06c the clock fires an authorized job without an extra card and expiry
     expect((await f.api(`/api/schedules/${id}/run`, "POST")).status).toBe(409);
     expect((await viewOf(f.api, made.id)).pendingPrompt).toBeFalsy();
     expect(await savedTodos(f)).toEqual([]);
-    expect((await f.host.profile.approvalHistory.list()).filter(row => row.decision === "approved")).toHaveLength(1);
+    expect((await f.host.profile.approvalHistory.list()).filter(row => row.decision === "approved")).toEqual([]);
   });
 }, 65_000);
 
@@ -3545,8 +3562,8 @@ test("TGP-07c the manual recurring editor lists permissions without a switch and
       await form.getByTestId("schedule-condition").fill("When a new report appears");
       await scope.getByTestId("task-operation-readTodos").check();
       expect(await form.getByTestId("schedule-enabled").isChecked()).toBeTrue();
-      expect(await form.getByTestId("dialog-confirm").innerText()).toContain("Authorize");
-      expect(await scope.innerText()).toContain("revoke");
+      expect(await form.getByTestId("dialog-confirm").innerText()).toBe("Save and start");
+      expect(await scope.innerText()).toContain("pause or delete");
       expect(await tasks(f)).toEqual([]);
       if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "tgp-manual.png"), animations: "disabled" });
       const saved = page.waitForResponse(response => response.url().endsWith("/api/schedules") && response.request().method() === "POST");
@@ -3555,19 +3572,20 @@ test("TGP-07c the manual recurring editor lists permissions without a switch and
       const rows = await tasks(f);
       expect(rows).toHaveLength(1);
       expect(rows[0]!.authorization?.operations).toEqual(["notify", "readTodos"]);
-      expect(rows[0]!.authorization?.description).toContain("Until you revoke access.");
+      expect(rows[0]!.authorization?.description).toContain("Until you stop it.");
       expect(rows[0]!.state).toBe("active");
       await page.context().close();
     });
   } finally { await browser.close(); }
 }, 60_000);
 
-test("TGP-07 review all permissions in chat, inspect from Activity and revoke from the task itself", async () => {
+test("TGP-07 what a task may do is readable in its chat and in Activity, and on the card of someone who asks to see it first; it is paused and deleted from there", async () => {
   const engine = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await answered(process.env.OX_ENGINE === "webkit" ? engine.webkit : engine.chromium).launch({ headless: true });
   try {
     for (const zh of [false, true]) await fixture(progressGates, async f => {
       const { mac } = await jobTarget(f);
+      expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.schedule.create", policy: "ask" })).status).toBe(200);
       const { id } = await (await f.api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json() as { id: number };
       const request = zh ? "每次报告生成时都加一条待办。" : "Add a to-do each time a report is ready.", deadline = later(36 * 3_600_000);
       f.scripted.set(request, { calls: [deskLook, recurring({ watchObservation: "latest", operations: ["observeWindow", "createTodo"], deadline,
@@ -3595,12 +3613,12 @@ test("TGP-07 review all permissions in chat, inspect from Activity and revoke fr
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTrue();
           if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `tgp-${zh ? "zh" : "en"}-${stage}.png`), animations: "disabled" });
         };
-        for (const word of ["QA Notes", "Weekly review", zh ? "待办" : "to-dos", zh ? "撤销" : "revoke"]) expect(await review.innerText()).toContain(word);
+        for (const word of ["QA Notes", "Weekly review", zh ? "待办" : "to-dos", zh ? "暂停或删除" : "pause or delete"]) expect(await review.innerText()).toContain(word);
         expect(await review.getByTestId("approval-approve").innerText()).toContain(zh ? "任务" : "this task");
         const ends = await page.evaluate(([at, language]) => new Date(at).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" }), [deadline, zh ? "zh-CN" : "en-US"] as const);
         const readable = async (view: ReturnType<typeof page.getByTestId>) => {
           const text = await view.innerText();
-          for (const words of zh ? [ends, "有效期至", "每 10 分钟", "允许的操作"] : [ends, "Until", "Every 10 min", "It can"]) expect(text).toContain(words);
+          for (const words of zh ? [ends, "结束时间", "每 10 分钟", "允许的操作"] : [ends, "Until", "Every 10 min", "It can"]) expect(text).toContain(words);
           for (const raw of ["UTC", deadline.slice(0, 16), "600"]) expect(text).not.toContain(raw);
           expect(await view.locator("li").count()).toBe(2);
         };
@@ -3626,13 +3644,13 @@ test("TGP-07 review all permissions in chat, inspect from Activity and revoke fr
           expect(await page.getByTestId("task-dialog").getByTestId("task-authorization").innerText()).toContain("Weekly review");
           await capture("activity");
         }
-        const revoke = page.getByTestId("task-revoke");
-        expect(await poll(() => revoke.evaluate(item => Math.round(item.getBoundingClientRect().height)), height => height >= 44, "the settled dialog")).toBeGreaterThanOrEqual(44);
-        await revoke.click();
-        const current = await poll(() => rowOf(f.api, saved!.id), row => !!row.authorization?.revokedAt, "revoked");
-        expect(current.state).toBe("paused");
-        await page.getByTestId("task-revoked").waitFor();
-        await capture("revoked");
+        const open = zh ? detail : page.getByTestId("task-dialog"), toggle = open.getByTestId(zh ? "schedule-pause" : "task-toggle");
+        await toggle.click();
+        expect((await poll(() => rowOf(f.api, saved!.id), row => row.state === "paused", "paused")).authorization?.revokedAt).toBeNull();
+        await capture("paused");
+        await open.getByTestId(zh ? "schedule-details-delete" : "task-delete").click();
+        await page.locator('dialog[open] [data-testid="dialog-confirm"]').last().click();
+        await poll(() => tasks(f), rows => rows.length === 0, "deleted");
         expect(await draft.inputValue()).toBe("Keep this draft");
         expect(acts(mac)).toEqual([]);
       } finally { await context.close(); }
@@ -3917,7 +3935,7 @@ test("FDP-01 only a current direct request can bind its observed desktop app; a 
       return;
     }
     expect(parsed(first.results[1]!).id).toBeString();
-    expect(plain(requests[0].messages[0].content)).toContain("watchObservation");
+    expect(parameters(requests[0], "ox_schedule_create")).toContain('"watchObservation"');
     const old = parsed(first.results[0]!).observation;
     for (const conversation of [first.id, undefined]) {
       const other = await chat([watchExport({ watchObservation: old })], { conversation });
@@ -5483,7 +5501,7 @@ async function statusPage(browser: Browser, origin: string, localCookie: string,
   if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
   return { context, page };
 }
-const askChat52 = "Yes wait until it completed and then send the prompt", askTests = "Run the tests in Terminal and tell me how it goes", askPlain = "What's on my calendar tomorrow?";
+const askChat52 = "Yes wait until it completed and then send: Investigate the screen-sharing flicker in my recording", askTests = "Run the tests in Terminal and tell me how it goes", askPlain = "What's on my calendar tomorrow?";
 const statusReply52 = "I'm waiting for your Terminal Copilot to finish its current build task. As soon as it's ready, I'll send the prompt and let you know here.";
 const statusReplyTests = "The tests are running in Terminal. I'll tell you when they finish.";
 /** The scripts: chat 52's request (a locked Mac, then a follow-through), a Terminal command with a progress update and the Run a command card, a plain question. */
@@ -5813,7 +5831,7 @@ test("Status UI ST-07 (decision 0074) a failed request keeps its failure message
       const profile = host.profile as unknown as { entries: (reference: unknown, limit?: number) => Promise<{ model?: unknown }[]> };
       const entries = profile.entries.bind(profile);
       profile.entries = async (reference: unknown, limit?: number) => {
-        const all = await entries(reference, limit), at = all.findLastIndex(entry => JSON.stringify(entry.model ?? []).includes("When the build finishes, tell me"));
+        const all = await entries(reference, limit), at = all.findLastIndex(entry => { const text = JSON.stringify(entry.model ?? []); return text.includes('"role":"user"') && text.includes("When the build finishes, tell me"); });
         return all.slice(at + 1);
       };
       try {
@@ -6159,6 +6177,9 @@ const press = (key: string) => call("act", { action: "press", key });
 const click = (element: string) => call("act", { action: "click", target: { element } });
 const typeText = (text: string) => call("act", { action: "type", text });
 const confirmIn = (app: string, ...lines: string[]): [string, string[]] => [`Confirm in ${app}\n\n${lines.join("\n")}`, ["Approve once", "Deny"]];
+// Decision 0297: a command that doesn't delete, act as the administrator or send something out can also be approved for the request, or from then on.
+const terminalNote = "Always approve covers commands in a terminal. Deleting, acting as administrator and sending things out still ask. You can change it in Permissions.";
+const commandIn = (...lines: string[]): [string, string[]] => [confirmIn("Terminal", ...lines, terminalNote)[0], ["Approve once", "Approve for this task", "Always approve", "Deny"]];
 // Sorted: records made within the same millisecond come back in no particular order.
 const history = async (api: Fixture["api"]) => ((await (await api("/api/approvals/history")).json()) as { records: { decision: string; action: string }[] }).records
   .filter(record => record.action.startsWith("ox.computer.")).map(record => [record.action, record.decision]).sort();
@@ -6185,15 +6206,16 @@ test("Computer use CT-02/03 (decision 0093) with OPENOX_COMPUTER_TRUST, a termin
       call("open_app", { app: "Terminal Dialog" }), look, click("td1"), click("td2"), click("td3")], { answer: () => { sent.push(acts(mac).length); return answers.shift()!; } });
     // After the history key, the click and the rest, the Host doesn't know what's on the line: the card shows only what the agent typed at its end.
     // In a new tab it knows: the whole command (and after ⌃U on a line it knows).
+    // Decision 0297: only a command it can see whole, and stopping or closing one, can be approved for longer.
     expect(run.prompts.map(prompt => [prompt.prompt, prompt.options])).toEqual([
-      confirmIn("Terminal", "Run what's on the command line", "…&& git status"), confirmIn("Terminal", "Run a command", "git log"),
+      confirmIn("Terminal", "Run what's on the command line", "…&& git status"), commandIn("Run a command", "git log"),
       confirmIn("Terminal", "Run a command", "rm -rf build"), confirmIn("Terminal", "Press ↩", "It answers what's running here."),
       confirmIn("Terminal", "Press ⌃M", "It answers what's running here."), confirmIn("Terminal", "Press ⌃J", "It answers what's running here."),
       confirmIn("Terminal", "Press ⌃O", "It answers what's running here."), confirmIn("Terminal", "Paste into the command line", "Press ⌘V"),
-      confirmIn("Terminal", "Stop what's running", "Press ⌃C"), confirmIn("Terminal", "Stop what's running", "Press ⌘."), confirmIn("Terminal", "Stop what's running", "Press ⌃["),
-      confirmIn("Terminal", "Stop what's running", "Press ⌃⇧C"), confirmIn("Terminal", "Stop what's running", "Press ⎋"),
-      confirmIn("Terminal", "Press ⌃X", "It goes to what's running here."), confirmIn("Terminal", "Close a window or tab", "Press ⌘W"),
-      confirmIn("Terminal", "Quit Terminal", "Press ⌘Q"), confirmIn("Terminal", "Stop what's running", "Click \"Terminate\""),
+      commandIn("Stop what's running", "Press ⌃C"), commandIn("Stop what's running", "Press ⌘."), commandIn("Stop what's running", "Press ⌃["),
+      commandIn("Stop what's running", "Press ⌃⇧C"), commandIn("Stop what's running", "Press ⎋"),
+      confirmIn("Terminal", "Press ⌃X", "It goes to what's running here."), commandIn("Close a window or tab", "Press ⌘W"),
+      commandIn("Quit Terminal", "Press ⌘Q"), commandIn("Stop what's running", "Click \"Terminate\""),
       confirmIn("Terminal", "Run a command", "Click \"Run\"")]);
     // Every card came before its step reached the computer; the fourteen steps that look around, type and copy went first, without one.
     expect(sent).toEqual([15, 18, 19, ...Array(14).fill(20), 21]);
@@ -6230,14 +6252,15 @@ test("Computer use CT-03b (decision 0093) a terminal's command on the card: all 
       if (answers.length === 16) { mac.send({ type: "local-input" }); await Bun.sleep(150); }
       return answers.shift()!;
     } });
-    const card = (first: string, last: string) => `Confirm in Terminal\n\n${first}\n${last}`;
-    const unknown = (last: string) => card("Run what's on the command line", last), known = (last: string) => card("Run a command", last);
+    const unknown = (last: string) => commandIn("Run what's on the command line", last)[0], known = (last: string) => commandIn("Run a command", last)[0];
+    // Decision 0297: what the Host can't see whole has no longer answer, nor has what deletes.
+    const deletes = (last: string) => confirmIn("Terminal", "Run a command", last)[0], unseen = (last: string) => confirmIn("Terminal", "Run what's on the command line", last)[0];
     // After a command it ran from a line it didn't know, it still doesn't know the line; nor after an open quote.
-    expect(run.prompts.map(prompt => prompt.prompt)).toEqual([unknown("…ls"), unknown("…pwd"), unknown("…whoami"), unknown("…echo hi"), known("cd /tmp↵rm -rf build"),
+    expect(run.prompts.map(prompt => prompt.prompt)).toEqual([unknown("…ls"), unknown("…pwd"), unknown("…whoami"), unseen("…echo hi"), deletes("cd /tmp↵rm -rf build"),
       known("echo one"), known("echo tw"),
-      unknown("Press ↩"), known("y".repeat(350)), unknown(`…${"x".repeat(300)}`), unknown("…gi⇥status"), unknown("…ls"), unknown("…status"), unknown("…pwd"),
-      known("echo \"a"), unknown("…b\""), unknown("Type \"␁echo hi\""), unknown("…echo hi"), unknown("…a␁b"), unknown("…ls"), unknown(`…${"z".repeat(300)}`),
-      known("echo ⟨U+202E⟩; rm -rf ~ #")]);
+      unseen("Press ↩"), known("y".repeat(350)), unseen(`…${"x".repeat(300)}`), unseen("…gi⇥status"), unknown("…ls"), unseen("…status"), unknown("…pwd"),
+      known("echo \"a"), unknown("…b\""), unseen("Type \"␁echo hi\""), unseen("…echo hi"), unseen("…a␁b"), unknown("…ls"), unknown(`…${"z".repeat(300)}`),
+      deletes("echo ⟨U+202E⟩; rm -rf ~ #")]);
     const key = (name: string) => ({ action: "press", key: name }), text = (value: string) => ({ action: "type", text: value }), tab = key("ControlOrMeta+t");
     expect(acts(mac)).toEqual([text("ls\n"), text("pwd"), key("Enter"), text("whoami"), key("Control+a"), key("Control+u"), text("echo hi"), tab, text("echo one\r\necho two"), key("Backspace"), tab,
       text("y".repeat(350)), tab, text("x".repeat(1_200)), tab, tab, text("gi\t"), text(" status"), tab, { action: "type", text: "pwd", element: "t1" }, tab,
@@ -6259,7 +6282,8 @@ test("Computer use CT-03c (decision 0093) after a command the shell may still be
       ["ls \\", "-la", false], ["time for f in one two", "do echo $f", false], ["echo $'it\\'s'", "ls", true], ["echo 'a\\'", "ls", true],
       ["!!:0-4", "do echo body $f", false], ["echo \"$(echo hi\"", "x", false], ["echo $[1+", "2]", false], ["^one^two", "ls", false], ["[ a != b ]", "ls", true],
       ["echo \"a", "b\"", false]];
-    const card = (first: string, last: string) => `Confirm in Terminal\n\n${first}\n${last}`;
+    // Decision 0297: a line that goes on after a backslash may be half a word, and one from the history can't be seen, so neither has a longer answer.
+    const card = (first: string, last: string) => (/\.ssh|curl|rm |…-la|^!!|^\^/.test(last) ? confirmIn("Terminal", first, last) : commandIn(first, last))[0];
     for (const [first, then, whole, typed] of cases) {
       // In a new tab the line is known; the first command's card is approved, the next one's denied.
       const answers = ["Approve once", "Deny"];
@@ -6359,10 +6383,11 @@ test("Computer use CT-06 (decision 0093) with OPENOX_COMPUTER_TRUST, installers,
     const run = await chat([call("open_app", { app: "Setup.pkg" }), call("open_app", { app: "QA Mail" }), look, click("m1"),
       call("open_app", { app: "QA Notes" }), look, click("n1"), call("open_app", { app: "QA Vault" }), look, typeText("hunter2"), call("open_app", { app: "QA Big" })],
       { answer: () => answers.shift() });
-    expect(run.prompts.map(prompt => prompt.prompt)).toEqual(["Confirm in Installer\n\nInstall software\nOpen \"Setup.pkg\"", "Confirm in QA Mail\n\nClick \"Send\"",
+    expect(run.prompts.map(prompt => prompt.prompt)).toEqual(["Confirm in Installer\n\nInstall software\nOpen \"Setup.pkg\"",
+      `Confirm in QA Mail\n\nClick "Send"${trust ? "\nAlways approve covers only messages sent in QA Mail. You can change it in Permissions." : ""}`,
       "Confirm in QA Notes\n\nThis app asks before each step\nOpen \"QA Notes\"", "Confirm in QA Notes\n\nThis app asks before each step\nClick \"Note\"",
       `Your turn in QA Vault\n\nFill in this field yourself on ${hostName}, then choose Done. The assistant never types passwords, codes or card details.`]);
-    expect(run.prompts[1]!.options).toEqual(["Approve once", "I'll do it myself", "Deny"]);
+    expect(run.prompts[1]!.options).toEqual(["Approve once", ...trust ? ["Approve for this task", "Always approve"] : [], "I'll do it myself", "Deny"]);
     expect(run.results[10]).toContain("QA Big is blocked on");
     // Only the typing went to the Mac, which refused it in the secure field (as CU-08); the person typed it themselves.
     expect(acts(mac)).toEqual([{ action: "type", text: "hunter2" }]);

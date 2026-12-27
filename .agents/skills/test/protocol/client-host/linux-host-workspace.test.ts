@@ -1238,7 +1238,7 @@ test("Assistant voice AV-11 planning turns tell the agent to schedule its own on
           expect(system).toContain("When the user asks you to do something later");
           expect(system).toContain("frequency once");
           expect(system).toContain("[9 AM](#/say?t=9%20AM)");
-          expect(system).toContain("pause the old schedule");
+          expect(system).toContain("delete the old schedule");
           expect(system).not.toContain("without an invented clock time");
         } else expect(system).not.toContain("When the user asks you to do something later");
       }, false, false, true);
@@ -1246,7 +1246,7 @@ test("Assistant voice AV-11 planning turns tell the agent to schedule its own on
   }
 }, 90_000);
 
-test("Rich answers RA-06 like Muse, a reminder without a time defaults to 9 AM and a 'let me know if' watch is offered as a chip instead of asking a time; daily watches still ask", async () => {
+test("Rich answers RA-06 like Muse, a reminder without a time defaults to 9 AM, and a watch the user asks for, 'let me know if' included, is set up at once (decision 0295)", async () => {
   for (const rich of [false, true]) {
     const previous = [process.env.OPENOX_ASSISTANT_VOICE, process.env.OPENOX_RICH_ANSWERS];
     process.env.OPENOX_ASSISTANT_VOICE = "1"; if (rich) process.env.OPENOX_RICH_ANSWERS = "1"; else delete process.env.OPENOX_RICH_ANSWERS;
@@ -1260,8 +1260,8 @@ test("Rich answers RA-06 like Muse, a reminder without a time defaults to 9 AM a
         if (rich) {
           expect(system).toContain("use 9:00 AM that day for this reminder");
           expect(system).toContain("Want a different time, just let me know");
-          expect(system).toContain("For a bare \"let me know if/when\" request");
-          expect(system).toContain("When the user explicitly asks you to watch or keep checking something");
+          expect(system).toContain("When the user asks you to watch or keep checking something, or to tell them if or when something happens");
+          expect(system).toContain("set it up now as a task; don't ask whether to.");
           expect(system).toContain("don't look up a link");
           expect(system).not.toContain("Show the real task link");
         } else { expect(system).not.toContain("use 9:00 AM that day for this reminder"); expect(system).toContain("Show the real task link"); }
@@ -1271,7 +1271,8 @@ test("Rich answers RA-06 like Muse, a reminder without a time defaults to 9 AM a
           await learnProvider();
           const before = evidenceRequests.length;
           await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
-          expect(evidenceRequests.slice(before).find(request => request.names.includes("ox_evidence_answer"))!.system).toContain("For a bare \"let me know if/when\" request");
+          // An answer from public pages can't set up a task (BGT-17 sends such requests past it), so it offers it instead of promising.
+          expect(evidenceRequests.slice(before).find(request => request.names.includes("ox_evidence_answer"))!.system).toContain("this answer can't set it up: never say you will");
         }, true));
       }
     } finally {
@@ -1833,13 +1834,16 @@ test("J08 match time is answered in chat, not through a time picker; the same re
       json: { name: "Paused court bulletin", prompt: "Synthetic control only", recurrence: { type: "once", fireAt: Date.now() + 86_400_000 }, enabled: false } }), 201);
     await page.evaluate(() => localStorage.setItem("ox.language","zh-Hans")); await page.setViewportSize({ width: 390, height: 844 });
     await page.reload(); await page.getByTestId("muse-agent-open").click();
-    const jobRow = page.getByTestId(`muse-task-${job.schedule.id}`);
-    await jobRow.waitFor(); expect(await page.getByTestId("muse-task-count").innerText()).toContain("2 项定时任务");
+    // A paused task waits for nothing, so it is in the closed History (decision 0295).
+    const jobRow = page.getByTestId(`muse-task-${job.schedule.id}`), history = page.getByTestId("muse-task-history");
+    await history.waitFor(); expect(await jobRow.isVisible()).toBe(false);
+    expect(await page.getByTestId("muse-task-count").innerText()).toContain("1 项定时任务");
+    await history.click(); await jobRow.waitFor();
     expect(await item.locator("time").getAttribute("datetime")).toBe(timed!.dueAt);
     if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS,"match-activity-compact.png"), animations: "disabled" });
     expect((await api(`/api/todos/${day!.id}`, { method: "PATCH", json: { expectedRevision: timed!.revision, dueAt: null, timeZone: null, plannedFor: null } })).status).toBe(200);
     await item.waitFor({ state: "detached" }); await jobRow.waitFor();
-    expect(await page.getByTestId("muse-task-count").innerText()).toContain("1 项定时任务");
+    expect(await page.getByTestId("muse-task-count").innerText()).toContain("0 项定时任务");
     expect(requests.length).toBe(calls);
   } finally { await browser.close(); }
 }, false, false, true), 60_000);
@@ -2548,11 +2552,11 @@ test("J09 a daily Goal approval shows the requested clock time before the owner 
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (process.env.OPENOX_TEST_ARTIFACTS) await card.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `j09-consent-${language}.png`), animations: "disabled" });
     }
-    expect(await read("/api/schedules")).toEqual({ schedules: [] });
+    expect(await read("/api/schedules")).toMatchObject({ schedules: [] });
     expect(requests.length).toBe(count);
     await page.getByTestId("approval-deny").click();
     await until(() => read<View>(`/api/conversations/${chat}`), v => !v.busy && !v.pendingPrompt);
-    expect(await read("/api/schedules")).toEqual({ schedules: [] });
+    expect(await read("/api/schedules")).toMatchObject({ schedules: [] });
   } finally { await browser.close(); }
   async function readGoalFixture() {
     return await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
@@ -10345,7 +10349,11 @@ test("Schedules run on time in new conversations, complete conditions, pause, re
   expect(resumed.nextFireAt!).toBeGreaterThan(Date.now());
   const listed = await value<Record<string, unknown>[]>(id, `return await ox.schedule.list({ purpose: "List" });`);
   conforms("ox.schedule.list", listed.result);
-  expect(listed.result.map(entry => entry.id)).toEqual(expect.arrayContaining([scheduleID, conditionID, waitingID, attentionID]));
+  // Decision 0295: what is over comes only when asked for.
+  expect(listed.result.map(entry => entry.id)).toEqual(expect.arrayContaining([waitingID, attentionID]));
+  expect(listed.result.map(entry => entry.id)).not.toContain(scheduleID);
+  const everything = await value<Record<string, unknown>[]>(id, `return await ox.schedule.list({ purpose: "List", includeEnded: true });`);
+  expect(everything.result.map(entry => entry.id)).toEqual(expect.arrayContaining([scheduleID, conditionID, waitingID, attentionID]));
   expect((await turn(id, `return await ox.schedule.create({ purpose: "Past", name: "Late", frequency: "once", fireAt: "2020-01-01T00:00:00Z", prompt: "x" });`)).output).toContain("fireAt must be a future ISO-8601 timestamp");
 
   const removed = await value(id, `return await ox.schedule.delete({ purpose: "Delete", id: ${JSON.stringify(attentionID)} });`, approve);
@@ -12182,8 +12190,10 @@ test("Unified automation summaries count existing scheduled jobs without exposin
     expect(text).not.toContain("private-summary-schedule-prompt");
     expect(text).not.toContain("Private scheduled title");
     const summary = JSON.parse(text) as { total: number; enabled: number; attention: number };
-    const { schedules } = await read<{ schedules: Row[] }>("/api/schedules");
-    expect(summary.total).toBe(schedules.length);
+    const { schedules } = await read<{ schedules: (Row & { phase: string })[] }>("/api/schedules");
+    // Decision 0295: what is over isn't counted.
+    expect(schedules.some(row => row.phase === "ended")).toBe(true);
+    expect(summary.total).toBe(schedules.filter(row => row.phase !== "ended").length);
     expect(summary.enabled).toBe(schedules.filter(row => ["active", "running"].includes(row.state)).length);
     expect(requests).toHaveLength(before);
   } finally { expect((await api(`/api/schedules/${id}`, { method: "DELETE" })).status).toBe(200); }
@@ -12632,9 +12642,9 @@ test("Scheduled tasks SJ-01/02/03 with rich pages a reminder is a Muse scheduled
     reminders.push(created.todo);
   }
   const daily = (await dcRead(await api("/api/schedules", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
-    json: { name: "Tennis world daily refresh", prompt: "Synthetic control only", recurrence: { type: "daily", hour: 7, minute: 48, timeZone: zone }, enabled: false } }), 201)).schedule;
+    json: { name: "Tennis world daily refresh", prompt: "Synthetic control only", recurrence: { type: "daily", hour: 7, minute: 48, timeZone: zone }, enabled: true } }), 201)).schedule;
   const weekly = (await dcRead(await api("/api/schedules", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
-    json: { name: "Weekly flight check", prompt: "Synthetic control only", recurrence: { type: "weekly", weekday: 1, hour: 9, minute: 0, timeZone: zone }, enabled: false } }), 201)).schedule;
+    json: { name: "Weekly flight check", prompt: "Synthetic control only", recurrence: { type: "weekly", weekday: 1, hour: 9, minute: 0, timeZone: zone }, enabled: true } }), 201)).schedule;
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await chromium.launch({ headless: true });
@@ -12683,7 +12693,7 @@ test("Scheduled tasks SJ-01/02/03 with rich pages a reminder is a Muse scheduled
     await all.getByTestId(`task-row-${daily.id}`).click();
     await dialog.waitFor();
     expect((await dialog.getByTestId("task-title").innerText()).trim()).toBe("Tennis world daily refresh");
-    expect(await dialog.getByTestId("task-when").innerText()).toBe("Daily at 7:48 AM");
+    expect(await dialog.getByTestId("task-when").innerText()).toBe("Daily at 7:48 AM · until you stop it");
     await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
     await page.keyboard.press("Escape"); await all.waitFor({ state: "detached" });
 

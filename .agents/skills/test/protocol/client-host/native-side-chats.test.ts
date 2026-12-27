@@ -564,15 +564,13 @@ test("NXW-125/534: archiving the original moves only its recurring task and pres
   const model = await useModel(f), id = await newChat(f);
   for (const [name, fields] of [["Every week", { frequency: "weekly", weekday: "wednesday", hour: 14, minute: 5 }],
     ["Just once", { frequency: "once", fireAt: new Date(Date.now() + 86_400_000).toISOString() }]] as const) {
-    const input = { name, ...fields, prompt: "Only for this fixture", conversation: "current", timeZone: "America/Los_Angeles", purpose: name };
+    const input = { name, ...fields, prompt: "Only for this fixture", conversation: "current", timeZone: "America/Los_Angeles", purpose: name, request: name };
     model.plan = req => req.messages.at(-1)?.role === "user"
       ? callTool("execute", { purpose: name, source: `return await ox.schedule.create(${JSON.stringify(input)});` }) : completions("Recorded.");
     await f.json(`${path(id)}/messages`, "POST", { text: name });
-    const waiting = await f.until(() => view(f, id), v => v.pendingPrompt || !v.busy);
-    expect(waiting.pendingPrompt).toMatchObject({ options: expect.arrayContaining(["Approve"]) });
-    expect((await list(f)).find(row => row.id === id)?.sideActions).toBeUndefined();
-    await f.json(`${path(id)}/respond`, "POST", { promptId: waiting.pendingPrompt.id, answer: "Approve" });
-    expect(await f.until(() => view(f, id), v => !v.busy)).toMatchObject({ busy: false, error: null });
+    const done = await f.until(() => view(f, id), v => v.pendingPrompt || !v.busy);
+    expect(done).toMatchObject({ busy: false, error: null });
+    expect(done.pendingPrompt ?? null).toBeNull();
   }
   const schedules = async () => (await f.json("/api/schedules")).schedules as { name: string; id: string; conversationId: number }[];
   const before = await schedules();
