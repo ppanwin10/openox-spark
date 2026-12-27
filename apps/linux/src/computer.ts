@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { nativeAppsEnabled, nativeWatchGuideEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled, webWatchTalkEnabled } from "./config";
+import { awayMs, nativeAppsEnabled, nativeWatchGuideEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled, webWatchTalkEnabled } from "./config";
 import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
@@ -75,7 +75,7 @@ type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since
   handedBack?: boolean;
   frame(frame: Frame): void; notice(event: string, data: unknown): void; end(reason: EndReason): void };
 /** `device` (decision 0092): the device that took control, still named once it has let go. */
-type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control"; device?: string } | { kind: "stopped"; by: "mac" | "off" };
+type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control"; device?: string } | { kind: "stopped"; by: "mac" | "off" | "person" };
 export type ChatLabel = { chat: string; mainChat: boolean };
 export interface AgentTask extends ChatLabel { readonly conversation: number; readonly stopped: AbortSignal; state: AgentState; asking: number; quietUntil: number;
   /** Decision 0092: the card the agent waits on while the person has the computer, and the answer that hands it back. */ waitingCard?: { id: string; answer: string };
@@ -538,8 +538,41 @@ export class Computer {
     return [...seen.values()];
   }
 
-  recordAgent(conversation: number, app: AgentApp | null, action: string) {
-    const task = this.task?.conversation === conversation ? this.task : this.stoppedChats.get(conversation);
+  /** Decision 0296: whether a chat's work at the computer is in the background, so it gives way to the person at once. The computer-use module says. */
+  background?: (conversation: number) => boolean;
+  /** The Mac app can read an app's window without bringing it forward, and says how long ago the person last used the Mac. */
+  readsInBackground = false;
+  /** When a device last let go of the computer: what it did there reaches the Mac as OpenOx's own input. */
+  private controlledAt = 0;
+  /** Milliseconds since anyone last used the computer, at its keys or from a device in control, OpenOx's own work left out; undefined when the Mac app can't say. */
+  async idle(): Promise<number | undefined> {
+    if (this.controllers.length) return 0;
+    if (!this.readsInBackground) return undefined;
+    const result = await this.command("idle", {}, 3_000), data = result.ok && isObject(result.data) ? result.data : {};
+    // Someone watching something, or presenting, touches nothing.
+    return data.watching === true ? 0 : finite(data.seconds) && data.seconds >= 0 ? Math.min(data.seconds * 1_000, Date.now() - this.controlledAt) : undefined;
+  }
+  /** 0 when nobody has used the computer for long enough, else how long until that may be so. */
+  async awayIn(): Promise<number> {
+    if (!this.bridge) return 0;
+    if (this.task && !this.background?.(this.task.conversation)) return awayMs();
+    const idle = await this.idle();
+    return idle === undefined ? awayMs() : Math.max(0, awayMs() - idle);
+  }
+  /** Decision 0296: the step under way is cancelled, OpenOx's notice goes and no card asks for the computer. */
+  private giveBack(task: AgentTask & { stop: AbortController }) {
+    task.state = { kind: "stopped", by: "person" };
+    this.host.logs.info("computer", `background work gave the computer back conversation=${task.conversation}`);
+    clearInterval(this.watching);
+    this.task = null;
+    task.stop.abort("person");
+    this.clearGuide();
+    this.sync();
+    this.agentChanged();
+  }
+
+  recordAgent(conversation: number, app: AgentApp | null, action: string, label?: ChatLabel) {
+    const task = label ?? (this.task?.conversation === conversation ? this.task : this.stoppedChats.get(conversation));
     if (!task) return;
     this.actions.push({ at: new Date().toISOString(), conversation, ...labelOf(task), app: app && { name: app.name, bundleID: app.bundleID }, action });
     if (this.actions.length > 50) this.actions.shift();
@@ -580,6 +613,8 @@ export class Computer {
     // Someone at the Mac itself is using it, so it's theirs now: OpenOx won't lock it again. A device taking control doesn't count: it may not know the password.
     if (by === "local" && this.unlockedByOx) { this.unlockedByOx = false; clearTimeout(this.relockTimer); this.host.logs.info("computer", "no relock: someone is using the Mac"); }
     const task = this.task;
+    // While its card waits nothing is done at the computer, and the card is for them to answer.
+    if (task && !task.asking && this.background?.(task.conversation)) return this.giveBack(task);
     if (!task || task.state.kind !== "working" || task.asking > 0 || Date.now() < task.quietUntil) return;
     task.state = { kind: "paused", by, ...device ? { device } : {} };
     this.host.logs.info("computer", `agent paused conversation=${task.conversation} by=${by}`);
@@ -643,6 +678,7 @@ export class Computer {
     if (this.bridge !== socket) return;
     this.checkedVersion = 0;
     this.checkedEvents = false;
+    this.readsInBackground = false;
     this.checkedEpoch++;
     this.clearGuide(false);
     this.bridge = null;
@@ -679,6 +715,7 @@ export class Computer {
       }
       this.checkedVersion = checkedVersion;
       this.checkedEvents = value.checkedEvents === true;
+      this.readsInBackground = value.background === 1;
       this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true, unlockSaved: value.unlockSaved === true };
       const changedDisplay = before.display?.width !== display?.width || before.display?.height !== display?.height ||
         JSON.stringify(before.displays) !== JSON.stringify(displays);
@@ -1074,7 +1111,7 @@ export class Computer {
         this.host.logs.info("computer", `${kind} ended device=${device.id} reason=${ending ?? "closed"}`);
         this.sync();
         if (viewer.held.length) this.sendHeld();
-        if (viewer.control) this.agentChanged();
+        if (viewer.control) { this.controlledAt = Date.now(); this.agentChanged(); }
       }
       wake?.();
     };
@@ -1166,7 +1203,7 @@ export class Computer {
     if (!on && viewer.binding) this.refreshBinding(viewer);
     if (viewer.speechBinding) viewer.speechBinding = crypto.randomUUID();
     viewer.unlockReference = undefined;
-    if (!on) this.personEpoch++;
+    if (!on) { this.personEpoch++; this.controlledAt = Date.now(); }
     this.host.logs.info("computer", `remote control ${on ? "taken" : "ended"} device=${viewer.device.id}`);
     if (on) this.interrupt("control", viewer.device.name);
     // Decision 0058: the device may not know the Mac's password, so a Mac OpenOx unlocked is locked at once; the agent unlocks it again to go on, once control ends.
@@ -1345,7 +1382,7 @@ export class Computer {
     const capture = JSON.stringify(capturing ? this.capture(viewers, watchers.length ? 10 : 1) : { type: "capture", on: false });
     const sessions = JSON.stringify({ type: "sessions", devices: [...new Set(watchers.map(item => item.device.name))] });
     const enabled = JSON.stringify({ type: "enabled", on: this.enabled });
-    const agent = computerUseEnabled() ? JSON.stringify(this.task ? { type: "agent", on: true, ...labelOf(this.task) } : { type: "agent", on: false }) : "";
+    const agent = computerUseEnabled() ? JSON.stringify(this.task ? { type: "agent", on: true, ...labelOf(this.task), ...this.background?.(this.task.conversation) ? { background: true } : {} } : { type: "agent", on: false }) : "";
     // Decision 0058: with a saved password the display may sleep while a follow-through waits, so the person's own auto-lock applies; OpenOx unlocks it when needed.
     const awake = followThroughEnabled() ? JSON.stringify({ type: "awake", on: this.awake, ...macUnlockEnabled() && this.state.unlockSaved ? { displaySleep: true } : {} }) : "";
     const keepAwake = appShellEnabled() ? JSON.stringify({ type: "keep-awake", on: this.keepAwakeOnPower }) : "";

@@ -341,7 +341,7 @@ export class Services {
         throw fail("permission_denied", "This connector is disconnected. No action was dispatched.", "Reconnect explicitly in Settings before using it.");
       }
       if (this.approvals.scheduled(call)) await this.approvals.require(call, `ox.connector.background:${snapshot.domain}`, "ask",
-        { title: "Scheduled connector access", sourceURL: snapshot.definition.baseUrl ?? snapshot.definition.endpoint });
+        { title: "Scheduled connector access", reads: true, sourceURL: snapshot.definition.baseUrl ?? snapshot.definition.endpoint });
     }
     const hostStandard = isHostStandard(snapshot.definition, actionId);
     let preapproved = false;
@@ -391,7 +391,7 @@ export class Services {
     if (lookup && !anonymousSearch) throw fail("permission_denied", "This public lookup cannot use an account or custom connector.");
     if (!preapproved && (museParityEnabled() || actionId !== "conversation" || input.operation === "submit")) {
       await this.approvals.require(call, name, this.approvals.connectorFallback(definition.kind, action.requireApproval),
-        { title: `${this.title(definition)} - ${action.label}`, args: recorded, sourceURL: definition.baseUrl ?? definition.endpoint, anonymousSearch });
+        { title: `${this.title(definition)} - ${action.label}`, args: recorded, sourceURL: definition.baseUrl ?? definition.endpoint, anonymousSearch, reads: !action.requireApproval });
     }
     await this.approvals.guard(call);
     if (museParityEnabled()) await this.spaceAccess(call, snapshot);

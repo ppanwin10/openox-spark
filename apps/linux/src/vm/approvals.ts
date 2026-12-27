@@ -26,9 +26,13 @@ type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL
   chat?: ChatScope;
   /** Decision 0105 (step 3, 3c): approving leads the caller to write a permission (a one-time run's consent); with `standing`, the card is that permission.
    * Either way the card says so, so its answer is given only at the Host. */
-  grants?: boolean };
+  grants?: boolean;
+  /** Decision 0296: it only reads, so what the person allowed for it holds for the agent's own follow-ups as well. */
+  reads?: boolean };
 const trustedBrowser = new Set(["visit", "publicPages", "read", "interact", "download"]);
-type TaskScope = { id: string; expires: number; foreground: boolean; person?: boolean; liveSpeech?: true; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string>;
+type TaskScope = { id: string; expires: number; foreground: boolean; person?: boolean; liveSpeech?: true;
+  /** Decision 0295: nobody can answer a card here (a task's own worker), so what would ask is refused instead. */
+  unattended?: true; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string>;
   discoveryActive?: () => boolean;
   /** Decision 0057: one audit record for all of a follow-through's checks (same key, same chat), so repeated checks don't each add one. */
   audit?: { key: string; conversation: number } };
@@ -147,6 +151,7 @@ export interface ApprovalEntry { action: string; policy: Policy; kind: "service"
 export function describeAction(action: string, policy: Policy): ApprovalEntry {
   if (action.startsWith("ox.web.browser:")) return { action, policy, kind: "browser", label: "Browser", target: action.slice("ox.web.browser:".length) };
   if (action.startsWith("ox.service.attach:")) return { action, policy, kind: "service", label: "Attach", target: action.slice("ox.service.attach:".length) };
+  if (action.startsWith("ox.computer.send:")) return { action, policy, kind: "function", label: "Send messages", target: action.slice("ox.computer.send:".length) };
   if (action.startsWith("ox.")) return { action, policy, kind: "function", label: functionLabels[action] ?? actionLabel(action) ?? action, target: null };
   const separator = action.lastIndexOf(":");
   return { action, policy, kind: "service", label: separator < 0 ? action : action.slice(separator + 1), target: sourceID(action) };
@@ -177,12 +182,46 @@ export async function approvalAnswer(call: FunctionCall, action: string, scope: 
   try { return await call.untimed(() => call.ask(request)); }
   catch (error) {
     if (call.signal.aborted || error instanceof OxError && error.code === "cancelled") await recordApproval(call, action, "cancelled", scope, sourceURL);
+    else if (error instanceof OxError && error.code === "permission_denied") await recordApproval(call, action, "denied", scope, sourceURL);
     throw error;
   }
 }
 
 const implicitPlanActions = new Set(["ox.plan.capture", "ox.todo.create", "ox.todo.update", "ox.goal.list", "ox.goal.create", "ox.goal.update", "ox.goal.delete",
   "ox.schedule.create", "ox.schedule.delete", "ox.schedule.enable", "ox.schedule.list"]);
+
+const planSteps = new Set(["ox.todo.create", "ox.todo.update", "ox.goal.list", "ox.goal.create", "ox.goal.update"]);
+/** Decision 0297: the agent's own steps (what it plans, keeps an eye on and puts on the person's own pages) never ask. Deleting what is the person's does. */
+const ownSteps = new Set(["ox.plan.capture", ...planSteps, "ox.todo.preferences", "ox.library.list", "ox.library.tag", "ox.space.list", "ox.space.create", "ox.space.update", "ox.feed.list", "ox.feed.setPrompt", "ox.feed.publish",
+  "ox.idea.list", "ox.idea.publish", "ox.identity.get", "ox.memory.propose", "ox.skill.propose", "ox.schedule.list", "ox.schedule.enable", "ox.watch.list", "ox.watch.update"]);
+/** More of them, but not for a run nobody asked for just then: setting up, starting and deleting what is in the person's list. */
+const ownTasks = new Set(["ox.schedule.create", "ox.schedule.run", "ox.schedule.delete", "ox.watch.create", "ox.watch.delete"]);
+/** These last: what it remembers, how it behaves, its settings. No card in the person's own request, unless the chat has read something from outside, which could be behind the change, and it isn't what they said. */
+const ownChanges = new Set(["ox.memory.remember", "ox.skill.create", "ox.skill.update", "ox.identity.update", "ox.identity.setSoul", "ox.settings.change", "ox.app.setDefaultModel", "ox.app.logs"]);
+const outsideCall = /^ox\.(?:(?:web|shop|service|computer|code|network|media)\.|fs\.(?:read|grep|attach|convert|unzip)$|conversation\.(?:get|search|wait|children)$|space\.(?:data|source)\.read$)/;
+/** What the Host itself keeps about the person and the agent isn't from outside. */
+const ownDocument = /^\/?(?:(?:MEMORY|SOUL|IDENTITY|USER|AGENTS)\.md|skills\/.*)$/i;
+/** Words that say little by themselves, and the ways a note about someone begins. */
+const small = new Set("the a an is are was were be been am to of and or that this these those it its in on at for with by from as so i me my mine you your yours he him his she her hers they them their theirs we us our ours do does did have has had will would can could should please user users prefer prefers preferred like likes liked want wants wanted s t m re ll ve d 用 户 的 是 了 在 有 和 也 就 他 她 我 你 们 请 把 会 要 很".split(" "));
+/** These limit what is said, and those turn it round, whichever of them it is. A note can neither add one nor leave one of theirs out. */
+const limiting = new Set("always all any every everything everyone only unless until except without before ask 都 总 必 须 只 除 非 先 问".split(" "));
+const turning = new Set("no not never none nothing nobody don doesn didn isn aren wasn won wouldn cannot stop avoid hate dislike 不 没 别 勿 停".split(" "));
+/** Decision 0297: whether what would last is what the person has just said, so that no page can be behind it: in other forms of their words ("I like" and "likes"), with one word of its own at most. */
+export function mostlySaid(args: Record<string, unknown>, said: string) {
+  const words = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}]+/gu)?.map(word => /^ask(?:s|ed|ing)?$/.test(word) ? "ask" : word) ?? [];
+  const alike = (one: string, other: string) => {
+    if (one === other) return true;
+    const short = Math.min(one.length, other.length), same = [...one].findIndex((char, index) => char !== other[index]), shared = same < 0 ? one.length : same;
+    return short >= 3 && shared >= Math.max(3, short - 1) && Math.abs(one.length - other.length) <= 4 && /^[a-z]+$/.test(one + other);
+  };
+  const theirs = [...new Set(words(said.replace(/\b(?:don['’]?t|do not|never) forget\b|(?:别|不要)忘(?:了|记)?/giu, " ")))];
+  const texts = (value: unknown): string[] => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
+  const { purpose: _purpose, ...saved } = args, all = [...new Set(texts(saved).flatMap(words))];
+  if ([...limiting].some(word => all.includes(word) !== theirs.includes(word)) || all.some(word => turning.has(word)) !== theirs.some(word => turning.has(word))) return false;
+  const heard = all.filter(word => !small.has(word) && !turning.has(word) && theirs.some(other => !small.has(other) && alike(word, other))), own = all.filter(word => !small.has(word) && !turning.has(word) && !heard.includes(word) && !theirs.includes(word));
+  // One character of Chinese is about half a word.
+  return heard.length > 0 && own.reduce((sum, word) => sum + (/^[\p{L}\p{N}]$/u.test(word) && !/[a-z0-9]/.test(word) ? 0.5 : 1), 0) <= 1;
+}
 
 /** Browser job functions a search-only job may run without per-site prompts (reading and filling a public search form). */
 const searchJobFunctions = new Set(["ox.web.browser.navigate", "ox.web.browser.getPageState", "ox.web.browser.readText", "ox.web.browser.interact"]);
@@ -306,7 +345,9 @@ export class Approvals {
     const chosen = group.find(value => value !== undefined);
     const visit = publicRead ? this.singleBrowserResolution(site, "visit") : original;
     if (group.includes("block") || original.policy === "block" || visit.policy === "block") return { policy: "block", scope: "action", restricted: true };
-    if (!chosen || !foreground) return original;
+    if (!chosen) return original;
+    // Where nobody is there to see it, an Allow for public pages isn't enough by itself, but the person's Ask counts.
+    if (!foreground) return chosen === "ask" ? { policy: "ask", scope: "action" } : original;
     const restrict = this.defaults.web === "ask" || [original, visit].some(row => row.policy === "ask" && row.scope !== "fallback");
     return { policy: restrict || group.includes("ask") ? "ask" : chosen, scope: "action", ...(restrict ? { restricted: true } : {}) };
   }
@@ -362,6 +403,25 @@ export class Approvals {
     // Decision 0118: so are the approvals for a chat.
     this.endChats("permission changed");
     if (museParityEnabled()) for (const changed of this.changes) changed();
+  }
+  /** Decision 0296: whether a chat's work now is a follow-up of the agent's own. The schedules module says. */
+  ownWork?: (conversation: number) => boolean;
+  private readonly outside = new Set<number>();
+  /** Decision 0297: lets something just set up run by itself. That restricts nothing, so the revision stays, and with it what the person has approved meanwhile and the card they are answering. */
+  permit(action: string) {
+    return this.serial.run(async () => {
+      await this.load();
+      if (museParityEnabled() || this.file.muse?.version === 1) await this.verifyOwnerPolicy();
+      if (this.file.actions[action] === undefined) await this.allowNew(action);
+    });
+  }
+  private async allowNew(action: string) {
+    const next = clone(this.file);
+    next.actions[action] = "allow";
+    this.dropEndedTaskRules(next);
+    if (Object.keys(next.sources).length + Object.keys(next.actions).length > 5000) throw new HTTPError(409, "You have 5,000 saved permission rules. Remove some in Permissions, then try again.");
+    try { await writeJSONFile(this.path, next); } catch { throw ownerUnavailable(); }
+    this.file = next;
   }
   onBrowserRevoke(close: () => Promise<void>) { this.browserRevokers.add(close); return () => { this.browserRevokers.delete(close); }; }
   onChanged(changed: () => void) { this.changes.add(changed); return () => { this.changes.delete(changed); }; }
@@ -429,10 +489,10 @@ export class Approvals {
       this.file = next;
     });
   }
-  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>, person = false, discoveryActive?: () => boolean) {
+  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>, person = false, discoveryActive?: () => boolean) {
     if (!museParityEnabled()) return work();
     if (this.tasks.has(conversation) || this.tasks.size >= 128) throw fail("conflict", "This task's original permission identity is unavailable.");
-    const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, discoveryURLs, expires: schedule ? Date.now() + taskLifetime() : Infinity, ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
+    const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, discoveryURLs, expires: schedule ? Date.now() + taskLifetime() : Infinity, ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.unattended ? { unattended: true as const } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
       discoveryActive, grants: new Set([...schedule?.goal ? ["ox.goal.update"] : [], ...person && this.carried.delete(id) ? [carriedAction] : []]), denials: new Set() };
     this.tasks.set(conversation, task);
     try {
@@ -535,6 +595,30 @@ export class Approvals {
   }
   approvedBy(call: FunctionCall) { return this.leases.get(call)?.approvedBy; }
   scheduledFollowUp(call: FunctionCall) { return this.tasks.get(call.conversationId)?.followUp === true; }
+  /** Decision 0297: the person's request this call belongs to, for an approval that covers the rest of it. */
+  private personTask(call: FunctionCall) {
+    const task = this.tasks.get(call.conversationId);
+    return task?.person === true && !task.schedule && !call.page && this.validTask(call, task) ? task : undefined;
+  }
+  taskAllows(call: FunctionCall, action: string) { return this.personTask(call)?.grants.has(action) === true; }
+  allowForTask(call: FunctionCall, action: string) {
+    const task = this.personTask(call);
+    if (!task) throw permissionDenied();
+    remember(task.grants, action);
+  }
+  /** Decision 0297: what a chat reads from outside stays in it, so the mark does too. */
+  async readOutside(call: FunctionCall) {
+    if (outsideCall.test(call.name) && !(call.name === "ox.fs.read" && ownDocument.test(String(call.args.path ?? "")))) await this.heardOutside(call);
+  }
+  async heardOutside(call: FunctionCall) {
+    if (call.page || this.outside.has(call.conversationId)) return;
+    await call.profile.markOutside(call.conversationId);
+    this.outside.add(call.conversationId);
+  }
+  private async ownChange(call: FunctionCall) {
+    if (!this.outside.has(call.conversationId) && !await call.profile.readOutside(call.conversationId)) return true;
+    return mostlySaid(call.args, (await call.profile.personTexts(call.conversationId, 1, true))[0] ?? "");
+  }
   discoveryTurn(call: FunctionCall) {
     return !call.page && !call.signal.aborted ? this.discoverySubmission(call.conversationId) : undefined;
   }
@@ -715,9 +799,15 @@ export class Approvals {
       // Browser trust (decision 0045): in a chat the user started, Browser needs no cards; the user's own rules, uploads and commits still ask.
       const implicitBrowser = browserTrustEnabled() && regularTurn && !options.standing && !!options.browser && trustedBrowser.has(options.browser.capability)
         && this.defaults.web !== "ask" && resolved.policy === "ask" && (resolved.scope === "fallback" || resolved.scope === "default");
+      const own = implicitPlanningEnabled() && !!task && !task.goal && !call.page && !options.standing && !options.explicit && resolved.scope === "fallback" && resolved.policy !== "block"
+        && (ownSteps.has(selected) || !task.schedule && (ownTasks.has(selected) || ownChanges.has(selected) && task.person === true && await this.ownChange(call)))
+        && !(planSteps.has(selected) && !["allow", undefined].includes(this.file.actions["ox.plan.capture"]));
+      // Decision 0296: what the person allowed for good is for what they ask for. With it a follow-up of the agent's own may read, and nothing else.
+      const standing = !own && !call.page && resolved.policy === "allow" && resolved.scope !== "fallback" && fallback === "ask" && this.ownWork?.(call.conversationId) === true
+        && !(options.browser ? trustedBrowser.has(options.browser.capability) : options.reads);
       return { action: selected, revision: this.revision, task, ...resolved,
         implicitLookup: !!implicitLookup || implicitPublic || implicitPlan || implicitSearch || implicitDiscovery || implicitSignIn || implicitBrowser, implicitStanding,
-        policy: resolved.policy === "allow" && (once || options.standing && this.file.actions[selected] !== "allow") ? "ask" as const : resolved.policy };
+        policy: own ? "allow" as const : standing ? "ask" as const : resolved.policy === "allow" && (once || options.standing && this.file.actions[selected] !== "allow") ? "ask" as const : resolved.policy };
     });
     action = snapshot.action;
     const denialKey = sha256(options.standing ? `goal-follow:${options.standing}` : action === "ox.plan.capture" ? action
@@ -748,7 +838,7 @@ export class Approvals {
       await this.serial.run(async () => {
         await this.verifyOwnerPolicy();
         if (snapshot.revision !== this.revision || call.signal.aborted || !this.validTask(call, snapshot.task)) throw permissionDenied();
-        const next = clone(this.file); next.actions[action] = "allow"; await this.publish(next);
+        await this.allowNew(action);
         this.leases.set(call, { revision: this.revision, task: snapshot.task });
       });
       return;
@@ -758,6 +848,10 @@ export class Approvals {
       // What the approval for the chat lets through is recorded as the task's approval is, in its own words (decision 0118).
       await (chatGrant ? record("allowedByPolicy", "task", chatLabel()) : record("allowedByPolicy")); await check();
       this.leases.set(call, { revision: this.revision, task: snapshot.task }); return;
+    }
+    if (snapshot.task?.unattended) {
+      await record("denied");
+      throw fail("permission_denied", "This needs the user's approval, and background work can't ask for it, so it wasn't done.", "Go on without it, and say what you couldn't read.");
     }
     const detail = options.detail ?? (options.args === undefined ? undefined : JSON.stringify(options.args, null, 2).slice(0, 4000));
     const body = options.body ?? call.step.purpose ?? "";
@@ -868,6 +962,7 @@ export const approvalsModule: VMFactory = async context => {
     beforeFunction: async call => {
       // Decision 0082 (12b): This iPhone's card when a request needs a computer only shows the person something; a public lookup may still say so.
       if (call.name === "ox.phone.needsComputer") return;
+      await approvals.readOutside(call);
       const lookup = !call.page && approvals.publicLookup(call.conversationId);
       if (!lookup) return;
       if (call.name === "ox.web.search" && lookup.kind === "search" && call.args.sessions === undefined && call.args.cursors === undefined

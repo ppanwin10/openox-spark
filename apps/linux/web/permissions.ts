@@ -262,7 +262,7 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
     if (!selected) { object = undefined; draw(); return; }
     const steps = selected.id === "@computer", name = steps ? stepsName : selected.name;
     bridge.heading(name, true);
-    frame(section("", ...selected.actions.map(action => steps ? policy(action) : policy(action, t("ppComputerUseApp", { app: selected.name })))),
+    frame(section("", ...selected.actions.map(action => steps ? policy(action) : policy(action, t(action.id.startsWith("ox.computer.send:") ? "ppComputerSendApp" : "ppComputerUseApp", { app: selected.name })))),
       button(t("ppReset"), "permission-reset-object", () => void reset(`computer:${selected.id}`, name), "ghost danger"),
       note(steps ? t("ppComputerBoundary", { agent: about.agent }) : t("ppComputerAppBoundary", { agent: about.agent, app: selected.name })));
   }

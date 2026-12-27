@@ -14,6 +14,7 @@ export type ScheduleRow = { id: string; name: string; prompt: string; recurrence
   lastOutcome: string | { outcome?: string; kind?: string; status?: string } | null; lastError?: string | null; conversationId: number | string | null; condition?: string | null; deadline?: number | string | null;
   goal?: import("@openox/agent/linux").GoalTaskBinding; lastReport?: import("@openox/agent/linux").GoalRunReport | null;
   limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: { at: number | string; outcome: string; asleepAt?: number | string; note?: string }[];
+  phase?: "live" | "paused" | "ended"; endedAt?: number | null; space?: object;
   authorization?: { description: string; operations: string[]; approvedAt: number; revokedAt: number | null };
   followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string };
     desktopCheck?: import("@openox/agent/linux").DesktopCheck }; renewable?: boolean };
@@ -385,13 +386,48 @@ export const cachedSchedules = scheduleCache.cached, loadSchedules = scheduleCac
 export const cachedSkills = skillCache.cached, loadSkills = skillCache.load;
 const watchSchedules = scheduleCache.watch;
 const scheduleOn = (schedule: ScheduleRow) => schedule.state === "active" || schedule.state === "running";
-const dateTime = (value: number | string | null | undefined, zone?: unknown) => {
+export const dateTime = (value: number | string | null | undefined, zone?: unknown) => {
   const milliseconds = time(value);
   if (milliseconds === null) return "";
   const other = typeof zone === "string" && zone && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? zone : null;
   const text = new Date(milliseconds).toLocaleString(region(), { dateStyle: "medium", timeStyle: "short", ...(other ? { timeZone: other } : {}) });
   return other ? `${text} (${other})` : text;
 };
+
+/** Decision 0295: the lists show what is live; a paused or ended task is history. A copy saved by an earlier Host has only the state to go by. */
+export const taskPhase = (schedule: ScheduleRow) => schedule.phase
+  ?? (scheduleOn(schedule) ? "live" : schedule.state === "paused" && !schedule.authorization?.revokedAt ? "paused" : "ended");
+const oneTime = (schedule: ScheduleRow) => typeof schedule.recurrence === "object" && String(schedule.recurrence.type ?? schedule.recurrence.kind ?? "") === "once";
+/** How often a task runs and when it ends: what the chat says once it is set up. */
+export function taskLife(schedule: ScheduleRow, every = recurrenceText(schedule.recurrence, schedule.summary)) {
+  if (oneTime(schedule)) return every;
+  const time = when(schedule.deadline);
+  return time ? t(schedule.followThrough ? "taskLifeWait" : "taskLifeUntil", { every, time }) : t("taskLifeOpen", { every });
+}
+/** One word or two for where a task stands. */
+export function taskStanding(schedule: ScheduleRow) {
+  const phase = taskPhase(schedule), outcome = outcomeOf(schedule.lastOutcome);
+  if (phase === "live") return t(schedule.state === "running" ? "taskRunning" : "taskScheduled");
+  if (phase === "paused") return t(outcome === "failed" ? "taskPausedFailed" : "taskPaused");
+  return t(schedule.authorization?.revokedAt || schedule.state === "completed" && outcome === "cancelled" ? "taskEndStopped"
+    : schedule.state === "completed" ? outcome === "failed" ? "taskEndFailed" : "taskEndDone"
+    : oneTime(schedule) && !schedule.lastRunAt ? "taskEndMissed" : "taskEndLate");
+}
+export const taskPastText = (schedule: ScheduleRow) => [taskStanding(schedule), taskPhase(schedule) === "paused" ? recurrenceText(schedule.recurrence, schedule.summary) : when(schedule.endedAt)].filter(Boolean).join(" · ");
+/** The closed History below a list: what can go on first, then the latest to end. `state` outlives a redraw of the page around it. */
+export function taskHistory(schedules: ScheduleRow[], state: { open: boolean; shown: number }, testID: string, row: (schedule: ScheduleRow) => Node, record: Node | null = null) {
+  const rank = (schedule: ScheduleRow) => taskPhase(schedule) === "paused" ? Infinity : schedule.endedAt ?? 0;
+  const past = schedules.filter(schedule => taskPhase(schedule) !== "live").sort((a, b) => rank(a) === rank(b) ? a.name.localeCompare(b.name) : rank(b) - rank(a));
+  if (!past.length && !record) return null;
+  const list = h("div", { id: `${testID}-list`, className: "task-past-list", "data-testid": `${testID}-list`, hidden: !state.open });
+  const draw = () => list.replaceChildren(...past.slice(0, state.shown).map(row), ...past.length > state.shown
+    ? [h("button", { type: "button", className: "muse-tasks-all", "data-testid": `${testID}-more`, onclick: () => { state.shown += 10; draw(); } }, t("taskSeeMore"))] : [], ...record ? [record] : []);
+  const toggle = h("button", { type: "button", className: "task-past-toggle", "aria-expanded": String(state.open), "aria-controls": list.id, "data-testid": testID, onclick: () => {
+    state.open = !state.open; list.hidden = !state.open; toggle.setAttribute("aria-expanded", String(state.open));
+  } }, h("span", {}, t("taskPast")), icon("chevron", 12));
+  draw();
+  return h("section", { className: "task-past" }, toggle, list);
+}
 
 const followCard = { locked: "followCardLocked", bridge: "followCardBridge", screen: "followCardScreen", accessibility: "followCardAccessibility", off: "followCardOff" } as const;
 const desktopChecks = { missed: "desktopMissed", uncertain: "desktopUncertain", decision: "desktopDecision",
@@ -408,13 +444,11 @@ const askedLine = (schedule: ScheduleRow | null | undefined) => {
 export function scheduleSummary(schedule: ScheduleRow | null | undefined) {
   if (schedule === undefined) return "";
   if (schedule === null) return t("scheduleUnavailable");
-  if (schedule.authorization && schedule.authorization.revokedAt !== null) return t("taskGrantRevoked");
-  // Decision 0057: a follow-through says what it's waiting for, what's in its way, or how it ended.
-  const follow = schedule.followThrough;
-  if (follow && scheduleOn(schedule)) return follow.blocked ? t(followCard[follow.blocked as keyof typeof followCard] ?? "followCardLocked") : t("followCardWaiting", { time: when(schedule.deadline) });
-  if (follow && schedule.state === "completed") return t("followCardDone");
+  // Decision 0057: a follow-through says what's in its way, or how it ended.
+  const follow = schedule.followThrough, live = taskPhase(schedule) === "live";
+  if (follow?.blocked && live) return t(followCard[follow.blocked as keyof typeof followCard] ?? "followCardLocked");
   if (follow && schedule.state === "expired") return t("followCardExpired");
-  return scheduleOn(schedule) ? recurrenceText(schedule.recurrence, schedule.summary) : translated("state", schedule.state);
+  return live ? taskLife(schedule) : taskPastText(schedule);
 }
 
 export function scheduleCard(created: { id: string; name?: string }, schedule: ScheduleRow | null | undefined, element?: HTMLButtonElement) {
@@ -446,50 +480,37 @@ const sheetRow = (title: string, options: { value?: string; description?: string
       options.description ? h("div", { className: "setting-description" }, options.description) : null),
     options.value ? h("span", { className: "setting-value" }, options.value) : null);
 
-const scopeRows: Record<string, StringKey> = { "Each new match:": "taskScopeWhen", "Access ends (UTC):": "taskScopeUntil", "App and window:": "taskScopeWindow",
+const scopeRows: Record<string, StringKey> = { "Each new match:": "taskScopeWhen", "Ends (UTC):": "taskScopeUntil", "App and window:": "taskScopeWindow",
   "Run the selected model and save results in this task:": "taskScopeModel" };
-const scopeNotes = new Set(["These permissions apply only to this task. You can revoke them at any time.",
+const scopeNotes = new Set(["It can only do what is listed. You can pause or delete it at any time.",
   "Other actions are skipped and recorded. No passwords, payments, sending or deletion."]);
-/** A recurring task's permission, a labelled row each, with times on this device's clock; then what the task may do. A line it doesn't know is shown as it came. */
-export function taskScope(description: string) {
+/** What a recurring task does, a labelled row each, with times on this device's clock; then what it may do. A line it doesn't know is shown as it came. */
+export function taskScope(description: string, saved?: ScheduleRow) {
   const lines = description.split("\n"), rows: [string, string][] = [], can: string[] = [], notes: string[] = [];
   const plain = (line = "") => { try { return String(JSON.parse(line)); } catch { return line; } };
   let once = false;
   for (let index = 2; index < lines.length; index++) {
     const line = lines[index]!, key = scopeRows[line], seconds = /^every (\d+) seconds$/.exec(line)?.[1];
     if (key) {
-      const value = plain(lines[++index]);
+      // The app's own identifier is for the Host.
+      const said = plain(lines[++index]), value = key === "taskScopeWindow" ? said.replace(/ \([\w-]+(?:\.[\w-]+)+\)(?= · )/, "") : said;
       rows.push([t(key), key === "taskScopeUntil" ? dateTime(value) || `${value} (UTC)` : key === "taskScopeModel" ? t("taskScopeSaves", { model: value }) : value]);
     } else if (seconds) rows.push([t(once ? "taskScopeRuns" : "taskScopeChecks"), recurrenceText({ type: "interval", seconds: Number(seconds) })]);
-    else if (/^(daily|weekly) /.test(line)) rows.push([t(once ? "taskScopeRuns" : "taskScopeChecks"), hostText(line)]);
-    else if (line === "Until you revoke access.") rows.push([t("taskScopeUntil"), t("taskScopeUntilRevoked")]);
+    else if (/^(daily|weekly) /.test(line)) rows.push([t(once ? "taskScopeRuns" : "taskScopeChecks"), saved ? recurrenceText(saved.recurrence, saved.summary) : hostText(line)]);
+    else if (line === "Until you stop it.") rows.push([t("taskScopeUntil"), t("taskScopeUntilStopped")]);
     else if (line === "No app or window access.") rows.push([t("taskScopeWindow"), t("taskScopeNoWindow")]);
     else if (line === "At every scheduled run:") once = true;
     else (scopeNotes.has(line) ? notes : can).push(hostText(line));
   }
   return h("div", { className: "task-scope", "data-testid": "task-scope" },
-    h("div", {}, h("strong", {}, plain(lines[0])), h("p", {}, plain(lines[1]))),
+    h("div", {}, saved ? null : h("strong", {}, plain(lines[0])), h("p", {}, plain(lines[1]))),
     h("dl", {}, ...rows.flatMap(([label, value]) => [h("dt", {}, label), h("dd", { dir: "auto" }, value)])),
     can.length ? h("div", {}, h("div", { className: "task-scope-label" }, t("taskScopeCan")), h("ul", {}, ...can.map(line => h("li", {}, icon("check", 14), h("span", {}, line))))) : null,
     h("p", { className: "task-scope-note" }, notes.join(locale === "zh-Hans" ? "" : " ")));
 }
-export function taskAuthorization(schedule: ScheduleRow, changed: () => void) {
-  const grant = schedule.authorization;
-  if (!grant) return null;
-  const revoked = () => h("p", { className: "task-revoked", role: "status", "data-testid": "task-revoked" }, t("taskGrantRevoked"));
-  const revoke = h("button", { type: "button", className: "button secondary task-revoke", "data-testid": "task-revoke", onclick: async () => {
-    revoke.disabled = true;
-    try {
-      const result = await api<{ id: string; revoked: boolean }>(`/api/schedules/${encodeURIComponent(schedule.id)}/authorization`, { method: "DELETE" });
-      if (result.id !== schedule.id || result.revoked !== true) throw new Error(t("taskGrantUnknown"));
-      revoke.replaceWith(revoked());
-      changed();
-    } catch (error) { revoke.disabled = false; failed(error); }
-  } }, t("taskGrantRevoke"));
-  return h("section", { className: "task-authorization", "data-testid": "task-authorization" },
-    h("h3", {}, t("taskGrantTitle")), taskScope(grant.description),
-    grant.revokedAt !== null ? revoked() : schedule.state === "expired" || schedule.state === "completed" ? null : revoke);
-}
+/** Under its name, what a recurring task does and may do. It stops with Pause or Delete. */
+export const taskAuthorization = (schedule: ScheduleRow) => schedule.authorization ? h("section", { className: "task-authorization", "data-testid": "task-authorization" },
+  h("h3", {}, t("taskGrantTitle")), taskScope(schedule.authorization.description, schedule)) : null;
 
 export function openScheduleDetails(id: string, fallback: string, onClose?: () => void, protectDraft = false) {
   let stop = () => {};
@@ -503,7 +524,7 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
     const scroll = view.dialog.querySelector(".sheet-body")?.scrollTop ?? 0;
     const tool = (name: IconName, label: string, testID: string, run: () => void, disabled = false) =>
       h("button", { type: "button", className: "icon-button", "aria-label": label, title: label, "data-testid": testID, disabled, onclick: run }, icon(name, 20));
-    const on = !!schedule && scheduleOn(schedule);
+    const phase = schedule ? taskPhase(schedule) : null, on = phase === "live";
     const outcome = schedule ? outcomeOf(schedule.lastOutcome) : null;
     const check = schedule?.followThrough?.desktopCheck;
     const failure = schedule && outcome === "failed" && !(check?.status === "missed" && on) ? schedule.lastError : null;
@@ -511,7 +532,8 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
     const body = schedule === undefined ? h("div", { className: "page-loading" }, h("span", { className: "spinner", "aria-hidden": "true" }))
       : schedule === null ? sheetGroup(null, sheetRow(t("scheduleUnavailable"), { testID: "schedule-unavailable", muted: true }))
       : h("div", {},
-        taskAuthorization(schedule, () => void refresh()),
+        on ? null : sheetGroup(null, sheetRow(taskPastText(schedule), { testID: "schedule-standing" })),
+        taskAuthorization(schedule),
         schedule.goal ? sheetGroup(t("pfGoalFollowing"),
           sheetRow(t("pfGoalModel"), { value: `${schedule.goal.model.provider}/${schedule.goal.model.modelId}`, testID: "schedule-model" }),
           sheetRow(t("pfClockZone", { zone: schedule.goal.timeZone }), { testID: "schedule-goal-zone" }),
@@ -548,8 +570,8 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
     view.dialog.replaceChildren(
       h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title", "data-testid": "schedule-title" }, schedule?.name ?? fallback),
         h("div", { className: "sheet-tools" },
-          schedule && !schedule.authorization ? tool("pencil", t("edit"), "schedule-edit", () => void editSchedule(schedule, protectDraft), schedule.state === "running") : null,
-          schedule && (schedule.nextFireAt !== null || check) && (on || schedule.state === "paused") ? tool(on ? "pause" : "play", on ? t("pause") : t("resume"), "schedule-pause",
+          schedule && phase !== "ended" ? tool("pencil", t("edit"), "schedule-edit", () => void editSchedule(schedule, protectDraft), schedule.state === "running") : null,
+          schedule && (schedule.nextFireAt !== null || check) && phase !== "ended" ? tool(on ? "pause" : "play", on ? t("pause") : t("resume"), "schedule-pause",
             () => void api(path, { method: "PUT", json: { enabled: !on } }).then(refresh, failed)) : null,
           tool("close", t("close"), "schedule-close", () => view.close()))),
       h("div", { className: "sheet-body" }, body));
@@ -670,10 +692,12 @@ export async function editSchedule(schedule?: ScheduleRow, protectDraft = false,
   const hasDeadline = h("input", { type: "checkbox", className: "switch", role: "switch", checked: deadline !== null, "aria-label": t("deadline"), "data-testid": "schedule-has-deadline" });
   const stopAfter = h("input", { className: "field", type: "datetime-local", min: localInput(Date.now()), value: localInput(deadline ?? Date.now() + 86_400_000) });
   const enabled = h("input", { type: "checkbox", className: "switch", role: "switch", checked: false, "data-testid": "schedule-enabled", "aria-label": t("automationEnableSchedule") });
-  const grants = !schedule && !space && document.documentElement.hasAttribute("data-task-grants");
+  const grants = !schedule && !space && document.documentElement.hasAttribute("data-task-grants"), repeats = !!schedule?.authorization;
+  // A task that repeats stays one: what it may do was settled for that.
+  if (repeats) repeat.querySelector("option[value=once]")?.remove();
   const reviewTask = () => grants && repeat.value !== "once";
   const save = () => t(reviewTask() ? "taskGrantSave" : "save");
-  const choices = ([["notify", "taskGrantNotify"], ["readTodos", "taskGrantReadTodos"], ["readGoals", "taskGrantReadGoals"],
+  const choices = ([["notify", "taskGrantNotify"], ["readWeb", "taskGrantReadWeb"], ["readTodos", "taskGrantReadTodos"], ["readGoals", "taskGrantReadGoals"],
     ["createTodo", "taskGrantCreateTodo"]] as const).map(([operation, key]) => {
     const label = t(key);
     const control = h("input", { type: "checkbox", className: "switch", role: "switch", checked: operation === "notify",
@@ -705,10 +729,10 @@ export async function editSchedule(schedule?: ScheduleRow, protectDraft = false,
     if (grants && !choseActivation) enabled.checked = reviewTask();
     const confirm = repeat.closest("form")?.querySelector<HTMLButtonElement>("[data-testid=dialog-confirm]");
     if (confirm) confirm.textContent = save();
-    const label = t(reviewTask() ? "taskGrantWhen" : "stopWhenOptional");
+    const label = t(reviewTask() || repeats ? "taskGrantWhen" : "stopWhenOptional");
     trigger.firstElementChild!.textContent = label;
     condition.setAttribute("aria-label", label);
-    conditionNote.textContent = t(reviewTask() ? "taskGrantNote" : "conditionNote");
+    conditionNote.textContent = t(reviewTask() || repeats ? "taskGrantNote" : "conditionNote");
     conditionNote.hidden = !condition.value.trim();
   };
   for (const control of [repeat, hasDeadline]) control.addEventListener("change", sync);
@@ -752,7 +776,7 @@ export async function editSchedule(schedule?: ScheduleRow, protectDraft = false,
 
 export function scheduleListRow(schedule: ScheduleRow, refresh: () => void, options: { triggerLabel?: string; protectDraft?: boolean } = {}) {
   const action = (label: string, iconName: IconName, run: () => Promise<unknown>, testID: string): MenuItem => ({ label, icon: iconName, testID, run: () => void run().then(refresh, failed) });
-  const outcome = outcomeOf(schedule.lastOutcome), paused = schedule.state === "paused", finished = schedule.state === "completed" || schedule.state === "expired" || !!schedule.authorization?.revokedAt;
+  const outcome = outcomeOf(schedule.lastOutcome), phase = taskPhase(schedule), paused = phase === "paused", finished = phase === "ended";
   const failure = outcome === "failed" && schedule.lastError ? document.documentElement.hasAttribute("data-muse") ? hostText(schedule.lastError) : schedule.lastError : null;
   const base = `/api/schedules/${encodeURIComponent(schedule.id)}`;
   return h("div", { className: "row schedule-row", "data-testid": "schedule-row", "data-schedule": schedule.id, "data-automation-type": "schedule" },
@@ -761,12 +785,12 @@ export function scheduleListRow(schedule: ScheduleRow, refresh: () => void, opti
       h("div", { className: "row-text" },
         h("div", { className: "row-heading" }, h("span", { className: "row-name" }, schedule.name),
           options.triggerLabel ? h("span", { className: "tag subtle automation-kind" }, options.triggerLabel) : null,
-          h("span", { className: `tag${paused || finished ? " muted-tag" : ""}` }, translated("state", schedule.state))),
-        h("div", { className: "muted small" }, [recurrenceText(schedule.recurrence, schedule.summary), !finished && !paused && schedule.nextFireAt ? t("nextRun", { time: when(schedule.nextFireAt, typeof schedule.recurrence === "object" ? schedule.recurrence.timeZone : undefined) }) : null].filter(Boolean).join(" · ")),
+          h("span", { className: `tag${paused || finished ? " muted-tag" : ""}` }, phase === "live" ? translated("state", schedule.state) : taskStanding(schedule))),
+        h("div", { className: "muted small" }, [phase === "live" ? taskLife(schedule) : recurrenceText(schedule.recurrence, schedule.summary), !finished && !paused && schedule.nextFireAt ? t("nextRun", { time: when(schedule.nextFireAt, typeof schedule.recurrence === "object" ? schedule.recurrence.timeZone : undefined) }) : null].filter(Boolean).join(" · ")),
         schedule.lastRunAt ? h("div", { className: `small ${outcome === "failed" ? "error-text" : "muted"}` },
           [t("lastRun", { time: when(schedule.lastRunAt) }), outcome ? translated("outcome", outcome) : null, failure].filter(Boolean).join(" · ")) : null)),
     h("div", { className: "row-actions" }, more(schedule.name, "schedule-menu", () => [
-      ...(schedule.state === "running" || schedule.authorization ? [] : [{ label: t("edit"), icon: "pencil" as const, testID: "schedule-menu-edit", run: () => void editSchedule(schedule, options.protectDraft).then(saved => { if (saved) refresh(); }) }]),
+      ...(schedule.state === "running" || finished ? [] : [{ label: t("edit"), icon: "pencil" as const, testID: "schedule-menu-edit", run: () => void editSchedule(schedule, options.protectDraft).then(saved => { if (saved) refresh(); }) }]),
       ...(finished ? [] : [action(t("runNow"), "play", () => api(`${base}/run`, { method: "POST" }).then(() => toast(t("scheduleStarted"))), "schedule-run"),
         action(paused ? t("resume") : t("pause"), paused ? "play" : "pause", () => api(base, { method: "PUT", json: { enabled: paused } }), "schedule-toggle")]),
       ...(schedule.conversationId !== null && schedule.conversationId !== undefined ? [{ label: t("openLastRun"), icon: "forward" as const, testID: "schedule-open", run: () => { location.hash = `#/c/${schedule.conversationId}`; } }] : []),
@@ -777,6 +801,7 @@ export function scheduleListRow(schedule: ScheduleRow, refresh: () => void, opti
     ])));
 }
 
+const schedulesPast = { open: false, shown: 20 };
 export async function renderSchedules(context: PageHost) {
   if (context.route() !== "schedules") return;
   if (!context.main.querySelector(".schedules-page")) loading(context, t("schedules"));
@@ -784,9 +809,10 @@ export async function renderSchedules(context: PageHost) {
   try { schedules = await loadSchedules(); } catch (error) { failure(context, t("schedules"), error); return; }
   if (context.route() !== "schedules") return;
   const refresh = () => void renderSchedules(context);
-  const restore = keepFocus(context.main);
+  const restore = keepFocus(context.main), current = schedules.filter(schedule => taskPhase(schedule) === "live"), line = (schedule: ScheduleRow) => scheduleListRow(schedule, refresh);
   context.main.replaceChildren(context.topbar(t("schedules")), h("div", { className: "page schedules-page", "data-testid": "schedules-page" },
-    schedules.length ? h("div", { className: "group" }, ...schedules.map(schedule => scheduleListRow(schedule, refresh)))
-      : h("div", { className: "empty-state compact", "data-testid": "schedules-empty" }, icon("clock", 28), h("h2", {}, t("noSchedules")), h("p", { className: "muted" }, t("noSchedulesBody")))));
+    current.length ? h("div", { className: "group" }, ...current.map(line))
+      : h("div", { className: "empty-state compact", "data-testid": "schedules-empty" }, icon("clock", 28), h("h2", {}, t("noSchedules")), h("p", { className: "muted" }, t("noSchedulesBody"))),
+    taskHistory(schedules, schedulesPast, "schedules-history", line)));
   restore();
 }

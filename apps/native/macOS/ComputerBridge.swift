@@ -41,6 +41,7 @@ final class ComputerBridge {
     private var runningCommands: Set<String> = []
     private var cancelledCommands: Set<String> = []
     private var agentStops = 0
+    private var frontBefore: NSRunningApplication?
     private let localInput = LocalInput()
     /// Decision 0057: the Host has a follow-through waiting that needs this Mac, so the display stays awake (and the Mac doesn't lock itself)
     /// until it's done, unless the person chooses to let the Mac sleep. Decision 0058: with a saved Mac password only the Mac stays on;
@@ -277,6 +278,7 @@ final class ComputerBridge {
         remoteOn = false
         controllers = []
         agentChat = nil
+        putBack()
         awakeWanted = false
         sleepAllowed = false
         applyAwake()
@@ -320,6 +322,9 @@ final class ComputerBridge {
             showIndicators()
         case "agent":
             if message["on"] as? Bool != true { agent.invalidatePlan() }
+            // Decision 0296: work in the background leaves the Mac as it was: the app that was in front comes back when it ends, or at the person's first touch.
+            if message["on"] as? Bool != true { putBack() }
+            else if agentChat == nil, message["background"] as? Bool == true { frontBefore = NSWorkspace.shared.frontmostApplication }
             agentChat = message["on"] as? Bool != true ? nil : message["mainChat"] as? Bool == true ? String(localized: "Main chat") : message["chat"] as? String ?? ""
             showIndicators()
         case "awake":
@@ -392,6 +397,12 @@ final class ComputerBridge {
         default:
             break
         }
+    }
+
+    private func putBack() {
+        guard let app = frontBefore else { return }
+        frontBefore = nil
+        if !app.isTerminated, app.activationPolicy == .regular, NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier { app.activate(from: .current, options: []) }
     }
 
     /// The first request shows the system prompt, which also lists OpenOx in System Settings; later requests open the setting itself.
@@ -482,7 +493,9 @@ final class ComputerBridge {
         guard let socket else { return }
         let bounds = CGDisplayBounds(CGMainDisplayID())
         var status: [String: Any] = ["version": 1, "display": ["width": Int(bounds.width), "height": Int(bounds.height)], "displays": Self.displays(),
-                                     "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(), "locked": locked, "unlockSaved": MacUnlock.saved]
+                                     "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(), "locked": locked, "unlockSaved": MacUnlock.saved,
+                                     // Decision 0296: it can read a window in the background and say how long nobody has used this Mac.
+                                     "background": 1]
         if DesktopAgent.checkedPlans { status["checkedPlan"] = 1; status["checkedEvents"] = true }
         guard let state = try? JSONSerialization.data(withJSONObject: status, options: .sortedKeys), let key = String(data: state, encoding: .utf8) else { return }
         if type == "status", key == lastStatus { return }
@@ -789,6 +802,7 @@ struct DesktopInput {
         #if DEBUG
         if let sink { sink(event); return }
         #endif
+        PersonInput.willPost()
         event.post(tap: .cghidEventTap)
     }
 }

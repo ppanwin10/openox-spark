@@ -385,10 +385,12 @@ struct WorkspaceUpdate: View {
         let finished = note.kind == "finished"
         let name = note.name ?? ""
         VStack(alignment: .leading, spacing: 6) {
-            Label(finished ? ui("Finished: \(name)") : ui("Update · \(name)"),
-                  systemImage: finished ? "checkmark.circle" : note.kind == "terminal" || note.kind == "desktop" ? "exclamationmark.triangle" : "clock")
+            Label(finished ? ui("Finished: \(name)") : note.isWait ? name : ui("Update · \(name)"),
+                  systemImage: finished ? "checkmark.circle" : ["terminal", "desktop", "failed", "interrupted"].contains(note.kind) ? "exclamationmark.triangle" : note.kind == "blocked" && note.reason == "locked" ? "lock" : "clock")
                 .font(.callout.weight(.medium))
-            if let summary = note.updateText(ui), !summary.isEmpty { Text(verbatim: summary).textSelection(.enabled) }
+            // Decision 0295: a task's result reads as a reply does.
+            if finished, let text = note.text, !text.isEmpty { WorkspaceText(text: text, markdown: true).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            else if let summary = note.updateText(ui), !summary.isEmpty { Text(verbatim: summary).textSelection(.enabled) }
             if let url = note.updateSource, let site = url.host {
                 Link(destination: url) {
                     Label(ui("Source: \(site)"), systemImage: "arrow.up.forward")
@@ -543,9 +545,30 @@ extension WorkspaceClient.Block {
             kind.title == "Share one window?" || kind.title == "Allow one Terminal step?" || kind.title == "Allow this background task?")
     }
 
+    /// What the Host itself writes on the card of a step on the computer.
+    private static let computerLines: Set<String> = [
+        "Run a command", "Run what's on the command line", "Stop what's running", "Paste into the command line", "Close a window or tab",
+        "It answers what's running here.", "It goes to what's running here.", "This app asks before each step", "Install software",
+        "Change a system setting", "Delete files for good", "Move files to the Trash",
+        "Always approve covers commands in a terminal. Deleting, acting as administrator and sending things out still ask. You can change it in Permissions.",
+    ]
+
+    /// The Host's own lines in the reader's language; what the step types, presses or sends stays as it is.
+    private func computerText(_ text: String, ui: WorkspaceStrings) -> String {
+        guard kind.promptKind == "approval", let title = kind.title, title.hasPrefix("Confirm in ") else { return text }
+        let app = String(title.dropFirst("Confirm in ".count))
+        return text.components(separatedBy: "\n").map { line in
+            if line == title { return ui("Confirm in \(app)") }
+            if line == "Always approve covers only messages sent in \(app). You can change it in Permissions." {
+                return ui("Always approve covers only messages sent in \(app). You can change it in Permissions.")
+            }
+            return Self.computerLines.contains(line) ? ui.catalog(line) : line
+        }.joined(separator: "\n")
+    }
+
     func permissionText(_ text: String, ui: WorkspaceStrings) -> String {
-        guard scopedPermission else { return text.replacingOccurrences(of: "↩", with: "⏎") }
-        if kind.title == "Allow this background task?" { return ui.taskPermissionText(text) }
+        guard scopedPermission else { return computerText(text, ui: ui).replacingOccurrences(of: "↩", with: "⏎") }
+        if kind.title == "Allow this background task?" || kind.title == "Allow one Terminal step?" { return ui.taskPermissionText(text) }
         return text.components(separatedBy: "\n").map { line in
             if line.isEmpty || line.hasPrefix("~/") || line.hasPrefix("\"") { return line }
             return ui.catalog(line)
@@ -721,6 +744,9 @@ struct WorkspaceDecisionCard: View {
                     }
                 }
                 Text(verbatim: block.permissionText(body, ui: ui)).fixedSize(horizontal: false, vertical: true)
+            } else if block.kind.title == "Allow this background task?", let body = block.kind.prompt, body.hasPrefix("\"") {
+                Text(ui("Allow this background task?")).font(.body.weight(.medium)).accessibilityAddTraits(.isHeader)
+                WorkspaceTaskScope(description: body).accessibilityIdentifier("workspace.task-scope")
             } else {
                 Text(verbatim: block.permissionText(prompt.prompt, ui: ui)).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
             }

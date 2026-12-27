@@ -31,24 +31,28 @@ nonisolated struct DesktopOutline {
 
     /// Walks the focused window of `app`: at most `limit` elements and a bounded number of visits, so a huge window can't stall the bridge.
     /// IDs carry `prefix`, unique per observation, so the Host can tell an ID from an older observation.
+    /// `behind`: this window of the app, read where it is (decision 0296), so nothing about it depends on what is in front. An app that answers slowly is read for a few seconds at most.
     static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e", checked: Bool = false,
-                     visibleTerminal: Bool = false, reviewWindow: Bool = false, terminalProgress: Bool = false, watchWindow: Bool = false) -> DesktopOutline {
+                     visibleTerminal: Bool = false, reviewWindow: Bool = false, terminalProgress: Bool = false, watchWindow: Bool = false,
+                     behind: AXUIElement? = nil) -> DesktopOutline {
         var outline = DesktopOutline(app: app)
         guard let app else { return outline }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 1)
         let focused = element(root, kAXFocusedWindowAttribute)
         let terminal = visibleTerminal && app.bundleIdentifier == "com.apple.Terminal"
-        guard let window = focused ?? (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.first else { return outline }
+        guard let window = behind ?? focused ?? (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.first else { return outline }
         if checked || terminal && terminalProgress || watchWindow { outline.checkedWindow = focused }
         outline.windowTitle = string(window, kAXTitleAttribute)
         let display = CGDisplayBounds(CGMainDisplayID())
         var visits = 0
+        let end = behind == nil ? nil : ContinuousClock.now + .seconds(4)
         // Some apps report an element among its own descendants (even the application itself), so each element is visited once.
         var seen = Set<AXUIElement>()
         func walk(_ node: AXUIElement, depth: Int) {
             guard depth < 40, visits < 4000 else { if reviewWindow { outline.truncated = true }; return }
             guard !outline.truncated, seen.insert(node).inserted else { return }
+            if let end, ContinuousClock.now > end { outline.truncated = true; return }
             let role = string(node, kAXRoleAttribute)
             if watchWindow, role == kAXScrollAreaRole,
                let bar = element(node, kAXVerticalScrollBarAttribute), string(bar, kAXRoleAttribute) == kAXScrollBarRole,
@@ -62,7 +66,7 @@ nonisolated struct DesktopOutline {
             guard role != kAXApplicationRole else { return }
             visits += 1
             if let entry = describe(node, display: display, id: "\(prefix)\(outline.elements.count + 1)", checked: checked,
-                                    terminal: terminal, terminalProgress: terminalProgress) {
+                                    terminal: terminal, terminalProgress: terminalProgress, behind: behind != nil) {
                 guard outline.elements.count < limit else { outline.truncated = true; return }
                 outline.elements.append(entry)
             }
@@ -73,11 +77,27 @@ nonisolated struct DesktopOutline {
         return outline
     }
 
-    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool, terminal: Bool, terminalProgress: Bool) -> Element? {
+    /// Decision 0296: the windows of `app` on this Space, the one in use there first, with their titles.
+    static func windows(of app: NSRunningApplication) -> [(window: AXUIElement, title: String)] {
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 1)
+        let first = [element(root, kAXFocusedWindowAttribute), element(root, kAXMainWindowAttribute)].compactMap { $0 }
+        var seen = Set<AXUIElement>()
+        return (first + (attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? [])).filter { string($0, kAXRoleAttribute) == kAXWindowRole && seen.insert($0).inserted }
+            .map { ($0, string($0, kAXTitleAttribute) ?? "") }
+    }
+
+    /// The window a title means: the same words first, then one that contains them; without a title, the one in use.
+    static func pick(_ title: String?, from titles: [String]) -> Int? {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return titles.isEmpty ? nil : 0 }
+        return titles.firstIndex { $0.localizedCaseInsensitiveCompare(title) == .orderedSame } ?? titles.firstIndex { $0.localizedCaseInsensitiveContains(title) }
+    }
+
+    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool, terminal: Bool, terminalProgress: Bool, behind: Bool) -> Element? {
         guard let role = string(node, kAXRoleAttribute), roles.contains(role) || (checked && role == kAXRowRole),
               let frame = frame(of: node), frame.width > 1, frame.height > 1 else { return nil }
         let secure = string(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
-        let sample = terminal && role == kAXTextAreaRole && !secure ? terminalSample(node, limit: 500, compact: terminalProgress) : nil
+        let sample = terminal && role == kAXTextAreaRole && !secure ? terminalSample(node, limit: behind ? 4_000 : 500, compact: terminalProgress || behind, behind: behind) : nil
         let text = secure || sample != nil ? sample?.text : (attribute(node, kAXValueAttribute) as? String).map { String($0.prefix(500)) }
         let named = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute].lazy.compactMap { string(node, $0) }.first { !$0.isEmpty }
         let label = String((named ?? (role == "AXStaticText" ? text : nil) ?? "").prefix(200))
@@ -151,15 +171,19 @@ nonisolated struct DesktopOutline {
         return summary
     }
 
-    private static func terminalSample(_ node: AXUIElement, limit: Int, compact: Bool = false) -> (text: String?, status: String) {
-        func visible() -> CFRange? {
-            var pid: pid_t = 0, range = CFRange()
+    private static func terminalSample(_ node: AXUIElement, limit: Int, compact: Bool = false, behind: Bool = false) -> (text: String?, status: String) {
+        /// What is on the line of the window in front may be about to change; one behind it is only read.
+        func inUse() -> Bool {
+            var pid: pid_t = 0
             guard !IsSecureEventInputEnabled(), AXUIElementGetPid(node, &pid) == .success,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                  let window = element(node, kAXWindowAttribute),
-                  element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute) == window,
-                  element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) == node,
-                  let value = attribute(node, kAXVisibleCharacterRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID(),
+                  let window = element(node, kAXWindowAttribute) else { return false }
+            return element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute) == window
+                && element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) == node
+        }
+        func visible() -> CFRange? {
+            var range = CFRange()
+            guard behind || inUse(), let value = attribute(node, kAXVisibleCharacterRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID(),
                   AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length > 0,
                   let count = attribute(node, kAXNumberOfCharactersAttribute) as? Int, count >= range.length,
                   range.location <= count - range.length else { return nil }

@@ -17,6 +17,7 @@ import { fileContracts } from "./file-contracts";
 import { codingContracts } from "./coding-contracts";
 import { recallContracts } from "./recall-contracts";
 import { childrenContracts, childStart } from "./children-contracts";
+import { followUpContracts, followUpFunctions } from "./follow-up-contracts";
 import { searchContracts } from "./search-contracts";
 import { phoneContracts } from "./phone-contracts";
 import { folderRequestAction, folderSettingsHandoff, settingsContracts } from "./settings-contracts";
@@ -33,12 +34,12 @@ export const planningDirectFunctions = [
   "ox.discovery.propose",
   "ox.todo.list", "ox.todo.create", "ox.todo.update", "ox.todo.preferences",
   "ox.goal.list", "ox.goal.create", "ox.goal.update",
-  "ox.schedule.create", "ox.schedule.list", "ox.schedule.enable", "ox.schedule.report", "ox.schedule.event",
+  "ox.schedule.create", "ox.schedule.list", "ox.schedule.enable", "ox.schedule.delete", "ox.schedule.report", "ox.schedule.event",
 ] as const;
 export const browserJobFunctions = ["ox.web.browser.interact", "ox.web.browser.readText", "ox.web.browser.signIn", "ox.web.browser.humanCheck", "ox.web.browser.waitForUserInteraction",
   "ox.web.browser.extensions.install", "ox.web.browser.extensions.list", "ox.web.browser.extensions.remove"] as const;
 export const computerUseFunctions = ["ox.computer.observe", "ox.computer.act", "ox.computer.open_app", "ox.computer.unlock", "ox.computer.plan", "ox.computer.fill"] as const;
-export const taskOperations = ["observeWindow", "scrollWindow", "readTodos", "readGoals", "createTodo", "notify"] as const;
+export const taskOperations = ["observeWindow", "scrollWindow", "readTodos", "readGoals", "createTodo", "notify", "readWeb"] as const;
 export type TaskOperation = typeof taskOperations[number];
 /** Decision 0082 (12b): This iPhone's own tools. */
 export const phoneFunctions = ["ox.phone.needsComputer"] as const;
@@ -47,7 +48,7 @@ export const phoneTodoFunctions = ["ox.todo.list", "ox.todo.create", "ox.todo.up
 export const goalTaskFunctions = ["ox.web.fetch", "ox.web.search", "ox.goal.update", "ox.schedule.report"] as const;
 export const directToolName = (name: string) => name.replaceAll(".", "_");
 export function directToolSource(tool: string, args: unknown, readSources = false, options: { engine?: boolean } = {}) {
-  const name = [...directFunctions, ...learningDirectFunctions, ...planningDirectFunctions, ...browserJobFunctions, ...computerUseFunctions, ...phoneFunctions].find(name => directToolName(name) === tool);
+  const name = [...directFunctions, ...learningDirectFunctions, ...planningDirectFunctions, ...followUpFunctions, ...browserJobFunctions, ...computerUseFunctions, ...phoneFunctions].find(name => directToolName(name) === tool);
   if (!name) return undefined;
   const json = JSON.stringify(args), input = readSources ? `JSON.parse(${JSON.stringify(json)})` : json;
   if (name === "ox.shop.search" && readSources) return `const input = ${input};
@@ -117,15 +118,24 @@ export function directToolGuidance(names: readonly string[]) {
 const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.service.create"];
 const scheduleCreate = contracts["ox.schedule.create"];
 const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema, terminalCheck: terminalCheckSchema, desktopCheck: desktopCheckSchema,
-  taskOperations: { type: "array", items: { type: "string", enum: taskOperations } }, revoked: { type: "boolean" } };
+  request: { type: "string" }, lastResult: { type: "string" }, taskOperations: { type: "array", items: { type: "string", enum: taskOperations } }, revoked: { type: "boolean" } };
 const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...fileContracts, ...searchContracts, ...phoneContracts, ...codingContracts, ...recallContracts, ...childrenContracts,
-  ...settingsContracts,
+  ...settingsContracts, ...followUpContracts,
   "ox.schedule.create": { ...scheduleCreate,
     description: `${scheduleCreate.description} With conversational planning enabled, an explicit continuing public-research delegation may include goalId. This creates a scoped daily follow-through with the current selected model pinned and explicit user time zone. This tool presents the exact standing-confirmation UI before enabling work: call it for a clear continuing request instead of asking for a preliminary conversational confirmation. Approval/denial remains mandatory. Use frequency:daily with a stated clock/zone, or frequency:interval and intervalSeconds:86400 for one check per day without an invented clock time. Saving a Goal alone starts no work. Other schedules retain their original semantics.`,
     inputSchema: { ...scheduleCreate.inputSchema, properties: { ...scheduleCreate.inputSchema.properties, goalId: { type: "string", format: "uuid" } } },
     outputSchema: { ...scheduleCreate.outputSchema, properties: scheduleFields } },
-  "ox.schedule.enable": { ...contracts["ox.schedule.enable"], outputSchema: { ...contracts["ox.schedule.enable"].outputSchema, properties: scheduleFields } },
-  "ox.schedule.list": { ...contracts["ox.schedule.list"], outputSchema: { ...contracts["ox.schedule.list"].outputSchema,
+  "ox.schedule.enable": { ...contracts["ox.schedule.enable"],
+    description: "Pause or resume a task the user wants to keep: `await ox.schedule.enable({ purpose, id, enabled })`. Pausing cancels its active check and takes it off the list of current tasks. "
+      + "Resuming does not replay missed checks; a task whose time is up needs a new one. To replace or stop a task you set up yourself, delete it instead.",
+    outputSchema: { ...contracts["ox.schedule.enable"].outputSchema, properties: scheduleFields } },
+  "ox.schedule.delete": { ...contracts["ox.schedule.delete"],
+    description: "Delete a task and cancel its active check: `await ox.schedule.delete({ purpose, id })`. Use it for a task you set up yourself once it is replaced or no longer needed, and for any task the user asks to remove. Ask before deleting something else." },
+  "ox.schedule.list": { ...contracts["ox.schedule.list"],
+    description: "List the tasks that are running, waiting or paused: `await ox.schedule.list({ purpose })`. One that isn't there has ended; pass includeEnded true to see how.",
+    inputSchema: { ...contracts["ox.schedule.list"].inputSchema, properties: { ...contracts["ox.schedule.list"].inputSchema.properties,
+      includeEnded: { type: "boolean", description: "Also list tasks that are done, ran out of time or stopped." } } },
+    outputSchema: { ...contracts["ox.schedule.list"].outputSchema,
     items: { ...scheduleCreate.outputSchema, properties: scheduleFields } } },
   "ox.schedule.report": goalReportContract,
   "ox.schedule.event": {
@@ -156,7 +166,7 @@ const productSchema = { type: "object", description: "The product and price this
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 /** Contract variants a Host's gates choose. */
-export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; watchPreflight?: boolean; taskGrants?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean };
+export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; watchPreflight?: boolean; taskGrants?: boolean; ownSteps?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean };
 /** Decision 0093 (OPENOX_COMPUTER_TRUST): where a key goes, and what the Host asks before on this computer, as it is with the gate. */
 const trustedActs = new WeakMap<Contract, Contract>();
 function trustedAct(contract: Contract): Contract {
@@ -225,28 +235,56 @@ const untilDone = (contract: Contract, desktop: boolean, preflight: boolean) => 
       description: "Only when the user's own message asked for the final step: where it happens, what it types and the key that sends it.",
       properties: {
         app: { type: "string", minLength: 1, maxLength: 200, description: "The app, named as computer use names it (for example Terminal)." },
-        text: { type: "string", minLength: 1, maxLength: 4000, description: "The exact text to type, one line, character for character as it appears in prompt." },
+        text: { type: "string", minLength: 1, maxLength: 4000, description: "The exact text to type, one line, copied from the user's message and written the same in prompt." },
         key: { type: "string", minLength: 1, maxLength: 100, description: "The key that sends it, such as Enter." } } } } } as unknown as TSchema };
-const recurringContracts = new WeakMap<Contract, Contract>();
-function recurringContract(contract: Contract) {
-  const previous = recurringContracts.get(contract);
+const recurringContracts = [new WeakMap<Contract, Contract>(), new WeakMap<Contract, Contract>()] as const;
+/** `followUps`: the agent has follow-ups of its own (decision 0296), so a task is only what the user asked for in their own words. */
+function recurringContract(contract: Contract, followUps: boolean) {
+  const previous = recurringContracts[followUps ? 1 : 0].get(contract);
   if (previous) return previous;
   const schema = contract.inputSchema as TSchema & Pick<typeof scheduleCreate.inputSchema, "properties" | "anyOf">;
   const recurring = { not: { anyOf: [
     { properties: { frequency: { const: "once" } } }, { required: ["goalId"] },
-    { required: ["finishAfterFirst"], properties: { finishAfterFirst: { const: true } } },
+    ...followUps ? [] : [{ required: ["finishAfterFirst"], properties: { finishAfterFirst: { const: true } } }],
   ] } };
-  const result = { ...contract, description: "Create a schedule. One-time reminders use once and fireAt. Recurring interval, daily or weekly tasks get a single task-wide review. A condition triggers each new event. Set an ISO deadline if requested; otherwise the task continues until revoked. Specify all needed operations and watchObservation for a window. Use finishAfterFirst only for a requested one-time wait. Never use asked for recurring work. Goal watches use goalId and their own review.",
+  const result = { ...contract, description: "Create a task the user asked for: a reminder, work at set times, or something to watch for them. Put their own words for it in request. " + (followUps ? "What you decide to follow up on yourself isn't a task: use ox.followUp.start. " : "")
+    + "It starts at once, without an approval, and is in their task list; the chat shows its name, how often it runs and when it ends. "
+    + "In your reply say in one sentence what it does, how often and until when. One-time work uses once and fireAt. "
+    + (followUps ? "A condition without operations is one wait: Ox looks by itself, also at the screen, and it ends at the first match. Without a deadline it ends after 24 hours; the longest is 30 days. "
+      : "A condition without operations is one wait, which ends at the first match and needs a deadline. ")
+    + "Work at set times, or for every new match, repeats until its deadline or until the user stops it: list all the operations it needs, and pass watchObservation for a window. With a condition it must be able to read the window, to-dos or goals. "
+    + "For anything it has to look up, include readWeb: it searches and reads public pages, without the user's accounts. What it finds is posted in this chat. "
+    + "To change a task (its time, what it does, when it ends), create it again with replaces. Use goalId only for research toward a Goal the user has. "
+    + "For one wait that ends with a line the user told you to send in Terminal, add asked. In their own words it runs without a card; a line you wrote is shown to them once, now, and doesn't ask again. Never use asked for recurring work.",
     inputSchema: { ...schema, anyOf: [...schema.anyOf, recurring], properties: { ...schema.properties,
-      finishAfterFirst: { type: "boolean", description: "Only for an explicit one-time wait ending after the first match." },
+      request: { type: "string", minLength: 1, maxLength: 400, description: "The user's exact words in this chat that ask for this task, copied, not translated. " + (followUps ? "Always needed." : "Without them the user is asked first.") },
+      replaces: { type: "string", minLength: 36, maxLength: 36, description: "The id of the user's task this one takes the place of, when they asked to change it." },
+      finishAfterFirst: { type: "boolean", description: "Not needed: a condition without operations already ends at its first match." },
       operations: { type: "array", uniqueItems: true, maxItems: taskOperations.length, items: { type: "string", enum: taskOperations },
-        description: "All extra operations for this recurring task. Omit for notification only. Window operations require a current observation. No arbitrary input or destructive actions." },
+        description: "For repeating work only: everything it may do. readWeb searches and reads public pages; notify tells the user the result. Leave out for one wait. Window operations require a current observation and can't be combined with readWeb. No arbitrary input or destructive actions." },
       watchObservation: { type: "string", minLength: 1, maxLength: 96, description: "Current app window's observation from this direct request with screenshot false." },
     } } };
-  recurringContracts.set(contract, result);
+  recurringContracts[followUps ? 1 : 0].set(contract, result);
   return result;
 }
+let askedWatch: Contract | undefined;
+/** Decision 0296: a page watch is in the user's list, so it takes their words as well. */
+const requestedWatch = (contract: Contract) => askedWatch ??= { ...contract, description: `${contract.description} Only for a page the user asked you to watch: put their exact words for it in request. What you decide to keep an eye on yourself is a follow-up: use ox.followUp.start.`,
+  inputSchema: { ...contract.inputSchema, properties: { ...(contract.inputSchema as unknown as { properties: Record<string, unknown> }).properties,
+    request: { type: "string", minLength: 1, maxLength: 400, description: "The user's exact words in this chat that ask for this watch, copied, not translated." } } } as unknown as TSchema };
+/** Decision 0297: the agent's own steps run without a card, so what it reads about them doesn't send it to ask first. */
+const ownStep = /^ox\.(?:todo\.(?:create|update|preferences)|goal\.(?:list|create|update)|watch\.|library\.(?:list|tag)|space\.(?:list|create|update)|feed\.|idea\.|identity\.|memory\.propose|skill\.(?:create|update|propose)|settings\.(?:change|chooseModel))/;
+const withoutAsking = (text: string) => text.replace(/,? after (?:a one-time |explicit |separate |action )?approval\b/g, "").replace("Writes require approval.", "Saving needs no approval; deleting does.")
+  .replace("enabled:true is explicitly approved", "enabled:true is passed").replace("explicit request and approval", "explicit request").replace("Read approved bounded", "Read bounded");
+const unasked = new WeakMap<Contract, Contract>();
 function contractFor(name: string, supported: ReadonlySet<string>, options: ContractOptions = {}): Contract {
+  if (options.ownSteps) {
+    const contract = contractFor(name, supported, { ...options, ownSteps: false });
+    if (!ownStep.test(name)) return contract;
+    let found = unasked.get(contract);
+    if (!found) unasked.set(contract, found = { ...contract, description: withoutAsking(contract.description) });
+    return found;
+  }
   if (options.nonblockingHandoffs) return withHandBack(name, contractFor(name, supported, { ...options, nonblockingHandoffs: false }));
   if (options.computerTrust && name === "ox.computer.act") return trustedAct(contractFor(name, supported, { ...options, computerTrust: false }));
   if (options.fastComputerUse && Object.hasOwn(fastComputerUseContracts, name)) return fastComputerUseContracts[name as keyof typeof fastComputerUseContracts] as unknown as Contract;
@@ -257,8 +295,9 @@ function contractFor(name: string, supported: ReadonlySet<string>, options: Cont
   if (name === "ox.conversation.start" && supported.has("ox.conversation.wait")) return childStart as unknown as Contract;
   if (name === "ox.schedule.create") {
     const create = options.followThroughUntilDone ? untilDone(contract, options.desktopProgress === true, options.watchPreflight === true) : contract;
-    return options.taskGrants ? recurringContract(create) : create;
+    return options.taskGrants ? recurringContract(create, supported.has("ox.followUp.start")) : create;
   }
+  if (name === "ox.watch.create" && options.taskGrants && supported.has("ox.followUp.start")) return requestedWatch(contract);
   if (options.clearTools && name === "ox.service.inspect") return withActionIndex(contract);
   if (name === "ox.web.fetch" && supported.has("ox.shop.search")) {
     const output = contract.outputSchema as unknown as { properties: Record<string, unknown> };
@@ -273,6 +312,7 @@ function contractFor(name: string, supported: ReadonlySet<string>, options: Cont
   return named;
 }
 const namespaceGuidance: Record<string, string> = {
+  "namespace.followUp": "Keep an eye on something by yourself after your reply, without a task, a card or a question; it speaks up only when the user needs to know.",
   "namespace.settings": "Help a person manage the current Workspace. Only confirmed writes change settings. Never accept secrets in chat.",
   "namespace.shop": "Find current product offers from Google Search and the owner's retailer sources, with prices checked on the product pages.",
   "namespace.media": "Generate images, transcribe speech, read text aloud, and look inside videos and document pages with models running on this Host.",
@@ -319,11 +359,12 @@ export function supportedFunctions(extra: Iterable<string> = []) {
   return [...names].sort();
 }
 
-export function functionCatalog(names: readonly string[]) {
+export function functionCatalog(names: readonly string[], ownSteps = false) {
   const namespaces = [...new Set(names.map(name => name.split(".")[1]!))];
+  const plain = (text: string, own: boolean) => ownSteps && own ? withoutAsking(text) : text;
   return [
-    ...namespaces.map(name => `ox.${name} — ${namespaceGuidance[`namespace.${name}`] ?? guidanceText(`namespace.${name}`)}`), "",
-    ...names.map(name => `${name} — ${summary(catalog[name]!)}`).sort(),
+    ...namespaces.map(name => `ox.${name} — ${plain(namespaceGuidance[`namespace.${name}`] ?? guidanceText(`namespace.${name}`), name !== "network")}`), "",
+    ...names.map(name => `${name} — ${plain(summary(catalog[name]!), ownStep.test(name))}`).sort(),
   ].join("\n");
 }
 
@@ -332,7 +373,7 @@ export function scriptContracts(names: readonly string[], options: ContractOptio
   return Object.fromEntries(Object.keys(catalog).filter(name => (!name.startsWith("ox.todo.") && !Object.hasOwn(reviewContracts, name) && !Object.hasOwn(watchContracts, name)
     && !Object.hasOwn(goalContracts, name) && !Object.hasOwn(libraryContracts, name) && !Object.hasOwn(discoveryContracts, name) && !Object.hasOwn(identityContracts, name)
     && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(computerUseContracts, name) && !Object.hasOwn(fileContracts, name) && !Object.hasOwn(searchContracts, name)
-    && !Object.hasOwn(settingsContracts, name) && !Object.hasOwn(phoneContracts, name) && !Object.hasOwn(codingContracts, name) && !Object.hasOwn(recallContracts, name) && !Object.hasOwn(childrenContracts, name)) || supported.has(name))
+    && !Object.hasOwn(settingsContracts, name) && !Object.hasOwn(followUpContracts, name) && !Object.hasOwn(phoneContracts, name) && !Object.hasOwn(codingContracts, name) && !Object.hasOwn(recallContracts, name) && !Object.hasOwn(childrenContracts, name)) || supported.has(name))
     .sort().map(name => [name, supported.has(name) ? contractFor(name, supported, options) : null]));
 }
 

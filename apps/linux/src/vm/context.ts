@@ -43,7 +43,7 @@ export interface VMContext {
   readonly commands?: CommandLog;
   profile(): LinuxProfile;
   submit(id: number, text: string, attachments?: string[], origin?: Parameters<LinuxProfile["send"]>[3], requestID?: string,
-    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string): ReturnType<LinuxProfile["send"]>;
+    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string): ReturnType<LinuxProfile["send"]>;
   settings(): HostSettings;
   updateSettings(change: Partial<HostSettings>, verify?: () => void | Promise<void>): Promise<void>;
   defaultModel(): ModelChoice | undefined;
@@ -175,6 +175,7 @@ export interface VMModule {
   beforeModelRequest?(conversationId: number): Promise<void>;
   transientImages?(conversationId: number): TransientImage[];
   hiddenFunctions?(conversation?: number): readonly string[];
+  noCards?(conversationId: number): boolean;
 }
 export type VMRoute = (request: Request, url: URL, parts: string[], owner?: string) => Promise<Response>;
 export type VMFactory = (context: VMContext) => VMModule | Promise<VMModule>;

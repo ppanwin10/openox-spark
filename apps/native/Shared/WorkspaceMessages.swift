@@ -21,7 +21,9 @@ extension WorkspaceClient {
         let id, name, purpose: String
         let state: State
         let files: FilePaths?
-        private enum Keys: String, CodingKey { case id, name, purpose, outcome, args }
+        /// Decision 0296: a task the person asked for, which carries their words. What the agent follows up on by itself has none, so no card.
+        let created: CreatedTask?
+        fileprivate enum Keys: String, CodingKey { case id, name, purpose, outcome, args }
 
         init(from decoder: Decoder) throws {
             let row = try decoder.container(keyedBy: Keys.self)
@@ -34,6 +36,20 @@ extension WorkspaceClient {
             if state == .succeeded && ["ox.fs.write", "ox.fs.edit", "ox.fs.copy", "ox.fs.move", "ox.fs.rm"].contains(name) {
                 files = try row.decodeIfPresent(FilePaths.self, forKey: .args)
             } else { files = nil }
+            created = state == .succeeded && ["ox.schedule.create", "ox_schedule_create"].contains(name) ? CreatedTask(in: row) : nil
+        }
+
+        struct CreatedTask: Decodable, Equatable, Identifiable, Sendable {
+            let id, name, request: String
+            private enum Outcome: String, CodingKey { case succeeded, value = "_0" }
+
+            fileprivate init?(in row: KeyedDecodingContainer<Keys>) {
+                guard let answer = try? row.nestedContainer(keyedBy: Outcome.self, forKey: .outcome).nestedContainer(keyedBy: Outcome.self, forKey: .succeeded) else { return nil }
+                if let text = try? answer.decode(String.self, forKey: .value) {
+                    guard let task = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)) else { return nil }
+                    self = task
+                } else if let task = try? answer.decode(Self.self, forKey: .value) { self = task } else { return nil }
+            }
         }
     }
 
@@ -48,6 +64,8 @@ extension WorkspaceClient {
         var steps: [Step] = []
         var decisions: [Block] = []
         var body: [Block] = []
+
+        var tasks: [Step.CreatedTask] { steps.compactMap(\.created) }
 
         var replyText: String {
             body.compactMap { block -> String? in

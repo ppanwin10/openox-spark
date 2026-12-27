@@ -5,7 +5,7 @@ import { keepFocus, openScheduleDetails, recurrenceText, type PageHost } from ".
 import { h, icon, loader } from "./dom";
 import { hostText, locale, t, type StringKey } from "./i18n";
 import { closeReadNotifications, openNotifications } from "./notifications";
-import { dateAt, showScheduledTask } from "./scheduled-tasks";
+import { dateAt, onEditReminder, showScheduledTask } from "./scheduled-tasks";
 import { answerDelete, deleteAsks, deleteAsksLine, editsLater, editsOn, waitingToSync } from "./offline-edits";
 
 export type PersonalSummary = { available: false } | { available: true; unreadCount: number; limit: number; warning: string | null;
@@ -300,6 +300,7 @@ export function openNoticeDetails(id: string, host: NoticeHost) {
   noticeSheet = { id, close: view.close, refresh: load }; void load();
 }
 
+onEditReminder((todo, changed) => editTodo(todo as Todo, changed));
 /** `waits`: from the To-dos page, where a change made without the Host waits for it (decision 0105, step 3, 3a). */
 function editTodo(todo: Todo | undefined, refresh: () => void, chooseTime = false, waits = false) {
   const planning = document.documentElement.hasAttribute("data-proactive"), deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;

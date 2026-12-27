@@ -1,7 +1,7 @@
-import { recurrenceText, taskScope } from "./capabilities";
+import { dateTime, recurrenceText, taskScope } from "./capabilities";
 import { api, failed, formDialog, privateConnection } from "./client";
 import { h, icon, type IconName } from "./dom";
-import { hostText, spacedLatin, t } from "./i18n";
+import { hostText, locale, spacedLatin, t } from "./i18n";
 
 export type Field = { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean };
 export type PromptKind = { type: string; promptKind?: string; prompt: string; options: string[]; answer?: string; resolution?: string; promptId?: string; publicWebApproval?: boolean;
@@ -176,7 +176,11 @@ function spaceRead(kind: PromptKind) {
  * back from that last line (so that nothing before it, a purpose or a name, can pass for the command), it is drawn as code between the words around it; not found, the words stay as they are. */
 function promptView(kind: PromptKind) {
   const words = (lines: string[]) => lines.length ? [h("p", { className: "request-prompt" }, hostText(lines.join("\n")))] : [];
-  const lines = (kind.prompt ?? "").split("\n"), sentence = lines.length - 1;
+  // An end the Host gives in UTC is said on this device's clock.
+  const lines = (kind.prompt ?? "").split("\n").flatMap((line, index, all) => all[index - 1] === "Ends (UTC):" ? []
+    : line === "Ends (UTC):" && dateTime(all[index + 1]) ? [`${t("taskScopeUntil")}${locale === "zh-Hans" ? "：" : ": "}${dateTime(all[index + 1])}`] : [line]), sentence = lines.length - 1;
+  // Decision 0297: what "Always approve" would cover is a note under what is asked.
+  if (kind.options.includes("Always approve") && /^Always approve (?:covers|lets) /.test(lines[sentence]!)) return [...words(lines.slice(0, sentence)), h("p", { className: "request-note" }, hostText(lines[sentence]!))];
   if (!commandCards.has(kind.title ?? "") || sentence < 1) return words(lines);
   const moreAt = commandMore.test(lines[sentence - 1]!) ? sentence - 1 : sentence;
   let first = moreAt - 1;

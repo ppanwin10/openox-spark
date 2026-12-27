@@ -1,6 +1,866 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Someone used the computer in the middle of the last step, so I stopped. Part of it may be done. Please check.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最后一步做到一半有人用了电脑，我就停下了，可能只做了一部分。请看一眼。"
+          }
+        }
+      }
+    },
+    "Someone used the computer in the middle of the last step, so it stopped. Part of it may be done.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最后一步做到一半时有人用了电脑，所以停下了，可能只做了一部分。"
+          }
+        }
+      }
+    },
+    "It needs your approval first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要你先批准。"
+          }
+        }
+      }
+    },
+    "The computer stayed in use, so the last step wasn't done.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑一直有人在用，最后一步没有做。"
+          }
+        }
+      }
+    },
+    "Someone used the computer after the text was typed, so it wasn't sent. Check it before sending.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文字输入后有人用了电脑，所以没有发送。发送前请先看一眼。"
+          }
+        }
+      }
+    },
+    "This task repeats. Create a new one for a single time.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个任务会重复运行。只想运行一次，请另建一个。"
+          }
+        }
+      }
+    },
+    "This task can't see that. Ask for it in a chat instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个任务看不到这个条件，请在聊天里让助手来盯。"
+          }
+        }
+      }
+    },
+    "This task has ended.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个任务已经结束。"
+          }
+        }
+      }
+    },
+    "This task couldn't see what it waits for. Ask again in its chat to have it watched properly.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个任务看不到它要等的内容。在原来的对话里再说一次，我会换一种看得到的方式盯着。"
+          }
+        }
+      }
+    },
+    "The background task could not finish.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台任务没能完成。"
+          }
+        }
+      }
+    },
+    "The original chat is missing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原来的对话已不存在。"
+          }
+        }
+      }
+    },
+    "The task's approved model is unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务使用的模型目前不可用。"
+          }
+        }
+      }
+    },
+    "Someone used the computer as I pressed Return, so I’m not sure it was sent. Please check.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我按下回车时有人用了电脑，不确定有没有发出去。请看一眼。"
+          }
+        }
+      }
+    },
+    "Someone used the computer as Return was pressed, so it may or may not have been sent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按下回车时有人用了电脑，不确定有没有发出去。"
+          }
+        }
+      }
+    },
+    "When": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "触发条件"
+          }
+        }
+      }
+    },
+    "Checks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查频率"
+          }
+        }
+      }
+    },
+    "Runs": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行时间"
+          }
+        }
+      }
+    },
+    "Until": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结束时间"
+          }
+        }
+      }
+    },
+    "You stop it": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你停止为止"
+          }
+        }
+      }
+    },
+    "App and window": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用和窗口"
+          }
+        }
+      }
+    },
+    "None": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不访问"
+          }
+        }
+      }
+    },
+    "It can": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许的操作"
+          }
+        }
+      }
+    },
+    "When this is true:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等到以下情况发生："
+          }
+        }
+      }
+    },
+    "It waits until nobody is using the computer, and doesn't ask again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到时会等电脑没人用再操作，不会再问你。"
+          }
+        }
+      }
+    },
+    "Ends (UTC):": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结束时间（UTC）："
+          }
+        }
+      }
+    },
+    "Confirm in %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 中确认"
+          }
+        }
+      }
+    },
+    "Always approve covers only messages sent in %@. You can change it in Permissions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“始终批准”只用于在 %@ 里发消息，可以在“权限”里更改。"
+          }
+        }
+      }
+    },
+    "Always approve covers commands in a terminal. Deleting, acting as administrator and sending things out still ask. You can change it in Permissions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选“始终批准”后，在终端里运行命令不再询问；删除、用管理员身份运行和向外发送仍会问你。可以在“权限”里更改。"
+          }
+        }
+      }
+    },
+    "Run a command": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行命令"
+          }
+        }
+      }
+    },
+    "Run what's on the command line": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行命令行里现有的内容"
+          }
+        }
+      }
+    },
+    "Stop what's running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止正在运行的程序"
+          }
+        }
+      }
+    },
+    "Paste into the command line": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴到命令行"
+          }
+        }
+      }
+    },
+    "Close a window or tab": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭窗口或标签页"
+          }
+        }
+      }
+    },
+    "It answers what's running here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这会回应这里正在运行的程序。"
+          }
+        }
+      }
+    },
+    "It goes to what's running here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个按键会发给这里正在运行的程序。"
+          }
+        }
+      }
+    },
+    "This app asks before each step": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个 App 设为每一步都先问你"
+          }
+        }
+      }
+    },
+    "History": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "历史"
+          }
+        }
+      }
+    },
+    "Resume": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复"
+          }
+        }
+      }
+    },
+    "Ended": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已结束"
+          }
+        }
+      }
+    },
+    "What it does": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它会做什么"
+          }
+        }
+      }
+    },
+    "%@ · until you stop it": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 直到你停止"
+          }
+        }
+      }
+    },
+    "%@ · until %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · 到%2$@为止"
+          }
+        }
+      }
+    },
+    "%@ · ends when it happens or by %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · 等到就结束，最晚%2$@"
+          }
+        }
+      }
+    },
+    "Ends:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结束时间："
+          }
+        }
+      }
+    },
+    "Until you stop it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直到你停止。"
+          }
+        }
+      }
+    },
+    "It can only do what is listed. You can pause or delete it at any time.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它只能做上面列出的事，你可以随时暂停或删除。"
+          }
+        }
+      }
+    },
+    "Search and read public web pages": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索和阅读公开网页"
+          }
+        }
+      }
+    },
+    "Delete this scheduled task?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除这个定时任务？"
+          }
+        }
+      }
+    },
+    "It won’t run or remind you again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除后它不会再运行，也不会再提醒你。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm the change. Reopen the task to check.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能确认这次更改。请重新打开任务查看。"
+          }
+        }
+      }
+    },
+    "This task was deleted.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个任务已删除。"
+          }
+        }
+      }
+    },
+    "Quiet follow-ups": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动跟进"
+          }
+        }
+      }
+    },
+    "What your assistant decided to keep an eye on by itself. It only speaks up when you need to know.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手自己决定留意的事。需要你知道时，它才会说。"
+          }
+        }
+      }
+    },
+    "Following": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在跟进"
+          }
+        }
+      }
+    },
+    "Following · last looked %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在跟进 · %@ 看过"
+          }
+        }
+      }
+    },
+    "Ended %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 结束"
+          }
+        }
+      }
+    },
+    "Until %@ at the latest": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最晚跟进到 %@"
+          }
+        }
+      }
+    },
+    "What it looks for": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留意什么"
+          }
+        }
+      }
+    },
+    "What it saw": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看到了什么"
+          }
+        }
+      }
+    },
+    "It hasn’t looked yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有看过。"
+          }
+        }
+      }
+    },
+    "Nothing new.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有新情况。"
+          }
+        }
+      }
+    },
+    "Stop following": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止跟进"
+          }
+        }
+      }
+    },
+    "The computer was locked.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑当时已锁屏。"
+          }
+        }
+      }
+    },
+    "OpenOx wasn't open on the computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑上的 OpenOx 当时没有打开。"
+          }
+        }
+      }
+    },
+    "Screen Recording is off for OpenOx.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenOx 没有“屏幕录制”权限。"
+          }
+        }
+      }
+    },
+    "Accessibility is off for OpenOx.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenOx 没有“辅助功能”权限。"
+          }
+        }
+      }
+    },
+    "Computer use is off.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑使用已关闭。"
+          }
+        }
+      }
+    },
+    "The look was stopped.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次查看被停止了。"
+          }
+        }
+      }
+    },
+    "The look failed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次查看没有完成。"
+          }
+        }
+      }
+    },
+    "OpenOx isn’t running on %@, so I can’t carry on yet. I’ll continue by myself once it’s open again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的 OpenOx 没有运行，我暂时没法继续。等它重新打开，我会自己接着做。"
+          }
+        }
+      }
+    },
+    "To carry on, OpenOx needs Screen Recording on %@. Turn it on in System Settings › Privacy & Security, and I’ll continue by myself.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要继续，%@ 上的 OpenOx 需要“屏幕录制”权限。在“系统设置 › 隐私与安全性”中打开后，我会自己接着做。"
+          }
+        }
+      }
+    },
+    "To carry on, OpenOx needs Accessibility on %@. Turn it on in System Settings › Privacy & Security, and I’ll continue by myself.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要继续，%@ 上的 OpenOx 需要“辅助功能”权限。在“系统设置 › 隐私与安全性”中打开后，我会自己接着做。"
+          }
+        }
+      }
+    },
+    "“Let OpenOx use this Mac” is off on %@. Turn it on in Settings › Host and connections, and I’ll continue by myself.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的“让 OpenOx 使用这台 Mac”已关闭。在“设置 › 主机与连接”中打开后，我会自己接着做。"
+          }
+        }
+      }
+    },
+    "It happened. I’ll do the last step once nobody is using %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已经等到了。等 %@ 没人用的时候，我再做最后一步。"
+          }
+        }
+      }
+    },
+    "%@ is locked, so I can’t carry on yet. I’ll continue by myself once it’s unlocked, so there’s no need to tell me.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已锁屏，我暂时没法继续。解锁后我会自己接着做，不用再告诉我。"
+          }
+        }
+      }
+    },
+    "It didn’t happen before the deadline, so I’ve stopped waiting.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到截止时间还没等到，我已经停止等待。"
+          }
+        }
+      }
+    },
+    "The next step needs your approval, which I can’t ask for in the background. Tell me to go on and I’ll ask you here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一步需要你批准，而我不能在后台问你。告诉我继续，我就在这里问你。"
+          }
+        }
+      }
+    },
+    "The computer stayed in use, so I didn’t do the last step. Tell me if you still want it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑一直有人在用，最后一步我没有做。还需要的话告诉我。"
+          }
+        }
+      }
+    },
+    "Someone used the computer after I typed the text, so I didn’t send it. Check it before you send it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我输入文字后有人用了电脑，所以没有发送。发送前请先看一眼。"
+          }
+        }
+      }
+    },
+    "I couldn’t keep following this: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这件事我没能继续跟进：%@"
+          }
+        }
+      }
+    },
+    "It failed three times in a row, so I’ve paused it: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连续三次没跑成，我先把它暂停了：%@"
+          }
+        }
+      }
+    },
+    "This task can’t go on, so it has ended: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个任务没法继续，已经结束：%@"
+          }
+        }
+      }
+    },
+    "A check couldn’t finish, so I’ve stopped waiting: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一次检查没能完成，我先停止等待：%@"
+          }
+        }
+      }
+    },
+    "Stopped at %@. I won’t use it for this again until you resume it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 %@ 上停止。在你恢复它之前，我不会再为这件事使用它。"
+          }
+        }
+      }
+    },
+    "OpenOx restarted while I was doing this, so I’m not sure it finished. Check it, and tell me if you still want it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做到一半时 OpenOx 重启了，我不确定有没有完成。请看一眼，还需要的话告诉我。"
+          }
+        }
+      }
+    },
+    "OpenOx restarted while I was doing this, so I’ve paused it. Check whether it happened before you resume it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做这一步时 OpenOx 重启了，所以我先暂停了。恢复之前，请先确认这一步有没有完成。"
+          }
+        }
+      }
+    },
     "%@ and %@": {
       "localizations": {
         "zh-Hans": {

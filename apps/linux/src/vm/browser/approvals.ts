@@ -42,6 +42,9 @@ export class SiteApprovals {
   async publicResponse(call: FunctionCall, site: string | null, url: string) {
     if (call.page || this.approvals.scheduled(call) || !this.approvals.submission(call) || call.name === "ox.fs.attach") {
       await this.blocked(call, "publicPages", site ?? undefined, url);
+      // The person's Ask for this site's public pages counts in work that runs by itself too, not only their Block.
+      const rule = this.approvals.browserResolution(site, "publicPages");
+      if (this.approvals.scheduled(call) && rule.scope === "action" && rule.policy === "ask") await this.capability(call, site, "publicPages", "Read this site's public pages.", url);
       return this.capability(call, site, "read", "Share this public website response with the model.", url);
     }
     return this.capability(call, site, "publicPages", "Visit this site and read public pages without signing in. Signed-in page content and file transfers require separate permission.", url);

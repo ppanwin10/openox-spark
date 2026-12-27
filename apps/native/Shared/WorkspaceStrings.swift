@@ -27,6 +27,11 @@ nonisolated struct WorkspaceStrings: Equatable, Sendable {
         return String(localized: value)
     }
 
+    /// A day and time, given in milliseconds, as this reader writes them.
+    func moment(_ milliseconds: Double) -> String {
+        Date(timeIntervalSince1970: milliseconds / 1_000).formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: formatLocale))
+    }
+
     func catalog(_ key: String) -> String {
         guard let locale else { return Bundle.main.localizedString(forKey: key, value: key, table: nil) }
         return String(localized: LocalizedStringResource(String.LocalizationValue(stringLiteral: key), locale: locale))
@@ -35,13 +40,13 @@ nonisolated struct WorkspaceStrings: Equatable, Sendable {
     func taskPermissionText(_ text: String) -> String {
         let lines = text.components(separatedBy: "\n")
         func end(_ index: Int) -> Date? {
-            guard lines.indices.contains(index), index > 0, lines[index - 1] == "Access ends (UTC):" else { return nil }
+            guard lines.indices.contains(index), index > 0, ["Ends (UTC):", "Access ends (UTC):"].contains(lines[index - 1]) else { return nil }
             return try? Date(lines[index], strategy: .iso8601)
         }
         return lines.enumerated().map { index, line in
             if line.isEmpty || line.hasPrefix("\"") { return line }
-            if end(index + 1) != nil { return self("Access ends:") }
-            if let date = end(index) { return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: formatLocale)) }
+            if end(index + 1) != nil { return self("Ends:") }
+            if let date = end(index) { return moment(date.timeIntervalSince1970 * 1_000) }
             let parts = line.split(separator: " ")
             if parts.count == 3, parts[0] == "every", parts[2] == "seconds", let seconds = Int(parts[1]) {
                 return WorkspaceClient.ScheduledTask.Recurrence.interval(seconds).description(self)

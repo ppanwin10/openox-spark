@@ -1,7 +1,8 @@
 import type { WatchView } from "@openox/agent/linux";
 import { api, APIError, ask, failed, formDialog, menu, toast } from "./client";
-import { editSchedule, keepFocus, scheduleListRow, type PageHost, type ScheduleRow } from "./capabilities";
+import { editSchedule, keepFocus, scheduleListRow, taskHistory, taskPhase, type PageHost, type ScheduleRow } from "./capabilities";
 import { h, icon, loader } from "./dom";
+import { followUpRecord, type FollowUp } from "./follow-ups";
 import { hostText, locale, t, type StringKey } from "./i18n";
 
 export type WatchSummary = { available: false } | { available: true; total: number; enabled: number; failed: number; running: number; limit: number; warning: string | null };
@@ -12,6 +13,8 @@ const outcomes: Record<WatchView["lastOutcome"], StringKey> = {
 };
 let generation = 0;
 let filter: "all" | "schedule" | "watch" = "all";
+/** Decision 0295: whether History is open below the list, kept while the page is drawn again. */
+const past = { open: false, shown: 20 };
 const note = (text: string) => h("p", { className: "personal-note" }, text);
 const when = (value: string | null) => value === null ? t("watchNotYet") : new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
 export const closeAutomationsView = () => { generation++; };
@@ -135,10 +138,11 @@ export async function renderAutomations(context: PageHost, id: string | null) {
         note(t("watchConsent")), note(t("watchNoArchive")));
       return;
     }
-    const scheduled = await api<{ schedules: ScheduleRow[] }>("/api/schedules", { signal: AbortSignal.timeout(15_000) });
+    const scheduled = await api<{ schedules: ScheduleRow[]; followUps?: FollowUp[] }>("/api/schedules", { signal: AbortSignal.timeout(15_000) });
     if (!active()) return;
     if (!Array.isArray(scheduled.schedules)) throw new Error(t("personalDataInvalid"));
-    const jobs = [...scheduled.schedules.map(value => ({ type: "schedule" as const, value })), ...state.watches.map(value => ({ type: "watch" as const, value }))]
+    const current = scheduled.schedules.filter(schedule => taskPhase(schedule) === "live"), line = (schedule: ScheduleRow) => scheduleListRow(schedule, refresh, { triggerLabel: t("automationScheduled"), protectDraft: true });
+    const jobs = [...current.map(value => ({ type: "schedule" as const, value })), ...state.watches.map(value => ({ type: "watch" as const, value }))]
       .filter(job => filter === "all" || job.type === filter).sort((a, b) => a.value.name.localeCompare(b.value.name) || a.value.id.localeCompare(b.value.id));
     const watchRow = (watch: WatchView) => h("a", { href: `#/activity/watches/${watch.id}`, className: "row notification-row",
       "data-testid": `watch-open-${watch.id}`, "data-watch": watch.id, "data-automation-type": "watch" }, h("span", { className: "row-icon" }, icon("globe", 18)),
@@ -156,10 +160,11 @@ export async function renderAutomations(context: PageHost, id: string | null) {
           "data-testid": `automation-filter-${value}`, onclick: () => { filter = value; refresh(); } },
         t(value === "all" ? "todoAllFilter" : value === "schedule" ? "automationScheduled" : "automationWatch")))),
       jobs.length ? h("div", { className: "group", "data-testid": "automation-list" }, ...jobs.map(job => job.type === "schedule"
-        ? scheduleListRow(job.value, refresh, { triggerLabel: t("automationScheduled"), protectDraft: true }) : watchRow(job.value)))
-        : h("div", { className: "personal-empty", "data-testid": "automations-empty" }, h("h2", {}, t(scheduled.schedules.length + state.watches.length ? "automationEmptyFilter" : "automationEmpty")),
-          note(t(scheduled.schedules.length + state.watches.length ? "automationNoMatches" : "automationEmptyBody"))),
-      note(t("automationKindsBody")), note(t("automationCounts", { schedules: scheduled.schedules.length, watches: state.watches.length })));
+        ? line(job.value) : watchRow(job.value)))
+        : h("div", { className: "personal-empty", "data-testid": "automations-empty" }, h("h2", {}, t(current.length + state.watches.length ? "automationEmptyFilter" : "automationEmpty")),
+          note(t(current.length + state.watches.length ? "automationNoMatches" : "automationEmptyBody"))),
+      filter === "watch" ? null : taskHistory(scheduled.schedules, past, "automation-history", line, followUpRecord(scheduled.followUps, refresh)),
+      note(t("automationKindsBody")), note(t("automationCounts", { schedules: current.length, watches: state.watches.length })));
   } catch (error) {
     if (!active()) return;
     frame(h("div", { className: "personal-failure", role: "alert", "data-testid": "automations-error" }, h("h2", {}, t("personalLoadFailed")),

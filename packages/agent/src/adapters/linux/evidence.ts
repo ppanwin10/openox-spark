@@ -394,6 +394,10 @@ const voicePrompt = "You are the user's assistant answering a request that needs
   + "When a fact comes only from a third party (a blog, review, coupon or deal site, or a reseller describing another company's prices or rules), say so in the sentence, for example \"according to TennisNerd\", and list that source in reported. "
   + "Match your certainty to the evidence: state what the sources show and their limits, and don't call something easy, guaranteed, complete or free unless a cited page says so. "
   + "Do not use JavaScript, local files, credentials, login, purchase, booking or consequential website actions. Never repeat a denied operation or bypass a website challenge.";
+const watchRule = "When the user explicitly asks you to watch or keep checking something (\"盯着\", \"check every day\", \"keep an eye on\"), it's already agreed: don't offer to watch. For a bare \"let me know if/when\" request (a price drops below a number, something comes back in stock), report the current state, and if the condition isn't met yet, offer to keep watching as your only nextStep, phrased as the user would say it (\"Yes, watch for under $500\"); don't ask for a time. ";
+/** Decision 0295: where the assistant can set up tasks, this kind of answer can't, so it doesn't let such a request pass without a word. */
+const laterRule = "If the user also wants something later or again, or to be told when it happens or changes, this answer can't set it up: never say you will, report the current state and offer it as your only nextStep, phrased as the user would say it (\"Tell me when it drops below $500\"). ";
+const laterNote = "wants later or again";
 const richPrompt = "These rules take precedence over the Agent guidance where they differ. "
   + "Browsing requests are not unclear: for what's on sale, deals at a store, what to buy, things to do or places to go, don't ask first. Read the store's or organizer's own page plus one or two good roundups, then answer broadly and offer to narrow it down (as nextSteps). Ask one short question only when no useful answer is possible without it. "
   + "For gift ideas for someone else, first ask two or three quick questions about them in one short message (the occasion and when it's needed, how they enjoy the hobby, whether it ships to them), with no sources, then suggest after they answer. "
@@ -404,7 +408,7 @@ const richPrompt = "These rules take precedence over the Agent guidance where th
   + "Use today's date and time (stamped on the user's message) to judge what applies now: sale windows, holidays, opening hours, and whether something has ended; for tonight, now or open-late questions, say what is still open or still on right now. "
   + "When a recent chat or memory line is about the same item or topic, connect it in one short clause with its date as the line gives it, as what you did for them (for example \"down from the $101.60 I found for you on Nov 25\", or \"earlier today\" and \"yesterday\" when the line says today or yesterday), never just \"earlier\" or \"last time\"; numbers you take from them don't need a cited page. "
   + "Use what you know about the user (below) to put their own relevant things first, for example items they buy or follow; don't put private details into searches beyond what the request needs. "
-  + "When the user explicitly asks you to watch or keep checking something (\"盯着\", \"check every day\", \"keep an eye on\"), it's already agreed: don't offer to watch. For a bare \"let me know if/when\" request (a price drops below a number, something comes back in stock), report the current state, and if the condition isn't met yet, offer to keep watching as your only nextStep, phrased as the user would say it (\"Yes, watch for under $500\"); don't ask for a time. "
+  + watchRule
   + "When the user attached a photo of a product, name the product you see first (\"That's the Kobo Clara BW\"), then research it by name; never send the photo or other file contents to a site. "
   + "For what's new, latest or recent questions, find what happened in the last few weeks: put the current month and year in searches, read recent news or the organization's own news page, and lead with the newest dated findings; never present older results as new, and if the latest you found is months old, say so with its date. "
   + "For cheapest-way or which-provider questions (sending money, phone plans, shipping, subscriptions), compare the three or four main options in a table with the fee and rate or price each page shows, then name the cheapest for the user's amount. "
@@ -431,6 +435,16 @@ const userMemory = (system: string | undefined, messages: readonly Message[]) =>
 const richRoutingPrompt = " Everyday know-how is direct: cooking and recipes, workouts, sleep, home fixes, plant and pet care, language phrases, how a common app or service works, simple maths and general advice that stable knowledge answers well. "
   + "Choose public only when the answer depends on current or specific facts: prices, deals, opening hours, news, events, weather, schedules, availability or a particular product's details. "
   + "A photo attached with a question about what it is, where to buy it, its price or deals is public, not unclear: identify the item from the photo and research it by its name only.";
+/** Decision 0295: the user plainly asks for something later or again. Only the assistant's own tools can set that up, so it isn't a question about public facts, whatever it is about.
+ * What is less plain is for the model that sorts requests, whose tool says the same. */
+const every = String.raw`every (?:day|morning|afternoon|evening|night|week|weekday|weekend|month|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d+ (?:minutes|hours|days|weeks))`;
+const laterRequests = [
+  /提醒我|盯(?:着|一下|住)|(?:时候?|以后|之后|了)[，,]?(?:就|再|请|马上|立刻)?(?:告诉|通知|提醒|叫)我|(?:告诉|通知)我一声/,
+  /(?:每天|每日|每早|每晚|每周|每星期|每个?月|每个?小时|每隔|每逢|天天)[^\n]*(?:帮我|给我|替我|告诉我|通知我|提醒我|发我|请你|麻烦)|(?:帮我|给我|替我|告诉我|通知我|请你|麻烦)[^\n]*(?:每天|每日|每早|每晚|每周|每星期|每个?月|每个?小时|每隔|每逢|天天)/,
+  /\bremind me\b|\bkeep (?:an eye on|watching|checking|tracking|me posted)\b|\b(?:notify|alert|ping) me\b|\b(?:let me know|tell me|message me|text me) (?:once|as soon as|the moment)\b/i,
+  new RegExp(String.raw`\b(?:${every}|daily|weekly|hourly)\b[^\n]*\b(?:tell|send|give|show|text|message|email|update) me\b|\b(?:tell|send|give|show|text|message|email|update) me\b[^\n]*\b${every}\b|\b(?:send|give|text|message|email) me\b[^\n]*\b(?:daily|weekly|hourly)\b`, "i"),
+];
+export const asksForLater = (text: string) => laterRequests.some(pattern => pattern.test(text));
 const voiceRoutingPrompt = " Shopping questions are public even when phrased as advice: what to buy, where to buy, how to get the best price or a deal, coupons and offers. "
   + "A short reply that names the item or option after such a question continues it and is public too.";
 const agentGuidance = (system: string | undefined, messages: readonly Message[]) => {
@@ -606,7 +620,7 @@ export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = f
           ? (rich => [rich ? voicePrompt.replace(/If the product itself is unclear[^.]*\. /, "").replace(/When a fact comes only from a third party[^.]*\. /, "").replace("keep it to a few short sentences or a short list", "size it to the request").replace(", mention the one or two things that change the decision", "") : voicePrompt,
             ...tools.some(tool => tool.name === evidenceTools.skill) ? [learnedPrompt] : [],
             ...tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"remaining\"")) ? [remainingPrompt] : [],
-            ...agentGuidance(input.systemPrompt, input.messages), ...rich ? [richPrompt, ...onePass ? [onePassRules("rich")] : [], ...userMemory(input.systemPrompt, input.messages)]
+            ...agentGuidance(input.systemPrompt, input.messages), ...rich ? [router.description?.includes(laterNote) ? richPrompt.replace(watchRule, laterRule) : richPrompt, ...onePass ? [onePassRules("rich")] : [], ...userMemory(input.systemPrompt, input.messages)]
               : onePass ? [onePassRules("answer")] : []].join("\n\n"))(
             tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"cards\"")))
           : [publicPrompt, ...tools.some(tool => tool.name === evidenceTools.skill) ? [learnedPrompt] : [],
@@ -698,6 +712,8 @@ export class PublicEvidence {
   onePass = false;
   agentInterpretation = false;
   learnedSkills = false;
+  /** Decision 0295: this chat can set up tasks, so what is asked for later or again goes to the tools that do. */
+  laterWork = false;
   topicScope?: (id: number) => Promise<string | undefined>;
   private readonly runtime: ProfileRuntime;
   private readonly discovery: DiscoveryStore;
@@ -804,7 +820,10 @@ export class PublicEvidence {
     const attached = typeof message.content === "string" ? privateContext(message.content)
       : message.content.some(part => part.type === "image" ? !this.photoQuestions : part.type !== "text" || privateContext(part.text));
     const goal = await this.ownedGeneration(id);
-    const route: EvidenceRoute = { version: 1, userAt: message.timestamp, kind: goal ? "public" : attached && value.kind === "public" ? "clarify" : value.kind,
+    // What they quote isn't their own request.
+    const said = typeof message.content === "string" ? message.content : message.content.flatMap(part => part.type === "text" && !part.text.startsWith("Quoted message (") ? [part.text] : []).join("\n");
+    const later = this.laterWork && ["public", "clarify"].includes(value.kind) && asksForLater(said);
+    const route: EvidenceRoute = { version: 1, userAt: message.timestamp, kind: goal ? "public" : later ? "direct" : attached && value.kind === "public" ? "clarify" : value.kind,
       language: value.language, ...(goal ? { goal: { kind: goal.kind, id: goal.id } } : {}) };
     if ((value as { search?: boolean }).search === true && route.kind === "act") route.search = true;
     if ((value as { recent?: boolean }).recent === true && route.kind === "public" && !goal) route.recent = true;

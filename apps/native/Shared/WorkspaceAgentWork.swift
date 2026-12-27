@@ -27,6 +27,119 @@ private struct TaskDisclosure: View {
     }
 }
 
+/// What a task does and may do: its words, a labelled row for each limit, then what it is allowed. A line of the Host's that this app doesn't know is shown as it came.
+struct WorkspaceTaskScope: View {
+    private enum Label { case when, checks, runs, until, window, model }
+    private enum Value { case text(String), date(Date), times(WorkspaceClient.ScheduledTask.Recurrence), untilStopped, nothing }
+
+    @Environment(\.workspaceStrings) private var ui
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .callout) private var labelWidth: CGFloat = 104
+    private var name: String?
+    private var prompt = ""
+    private var rows: [(label: Label, value: Value)] = []
+    private var can: [String] = []
+    private var notes: [String] = []
+
+    /// One wait, or work from before a task listed what it may do.
+    init(prompt: String, condition: String?) {
+        self.prompt = prompt
+        if let condition { rows = [(.when, .text(condition))] }
+    }
+
+    /// The Host's own description of a repeating task. `saved`: its name, times and end stand above it already.
+    init(description: String, saved: Bool = false) {
+        func plain(_ line: String) -> String { (try? JSONDecoder().decode(String.self, from: Data(line.utf8))) ?? line }
+        let lines = description.components(separatedBy: "\n")
+        name = saved ? nil : lines.first.map(plain)
+        prompt = lines.count > 1 ? plain(lines[1]) : ""
+        var rest = lines.dropFirst(2), times = Label.checks
+        while let line = rest.popFirst() {
+            switch line {
+            case "Each new match:": rows.append((.when, .text(plain(rest.popFirst() ?? ""))))
+            case "At every scheduled run:": times = .runs
+            // The app's own identifier is for the Host.
+            case "App and window:": rows.append((.window, .text(plain(rest.popFirst() ?? "").replacing(#/ \([\w-]+(?:\.[\w-]+)+\)(?= · )/#, with: ""))))
+            case "No app or window access.": rows.append((.window, .nothing))
+            case "Run the selected model and save results in this task:": rows.append((.model, .text(plain(rest.popFirst() ?? ""))))
+            case "Until you stop it.": if !saved { rows.append((.until, .untilStopped)) }
+            case "Ends (UTC):":
+                let end = rest.popFirst() ?? ""
+                if !saved { rows.append((.until, (try? Date(end, strategy: .iso8601)).map(Value.date) ?? .text(end))) }
+            case "It can only do what is listed. You can pause or delete it at any time.",
+                 "Other actions are skipped and recorded. No passwords, payments, sending or deletion.": notes.append(line)
+            default:
+                if let recurrence = Self.recurrence(line) { if !saved { rows.append((times, .times(recurrence))) } } else if !line.isEmpty { can.append(line) }
+            }
+        }
+    }
+
+    private static func recurrence(_ line: String) -> WorkspaceClient.ScheduledTask.Recurrence? {
+        if let match = line.wholeMatch(of: #/every (\d+) seconds/#), let seconds = Int(match.1), seconds > 0 { return .interval(seconds) }
+        guard let match = line.wholeMatch(of: #/(?:daily|weekly on weekday ([1-7])) at (\d\d):(\d\d) (\S+)/#),
+              let hour = Int(match.2), let minute = Int(match.3), hour < 24, minute < 60, let zone = TimeZone(identifier: String(match.4)) else { return nil }
+        return .wallTime(Date(timeIntervalSince1970: TimeInterval((hour * 60 + minute) * 60)), zone, weekday: match.1.flatMap { Int($0) })
+    }
+
+    private func title(_ label: Label) -> String {
+        switch label {
+        case .when: ui("When")
+        case .checks: ui("Checks")
+        case .runs: ui("Runs")
+        case .until: ui("Until")
+        case .window: ui("App and window")
+        case .model: ui("Model")
+        }
+    }
+
+    private func text(_ value: Value) -> String {
+        switch value {
+        case .text(let text): text
+        case .date(let date): ui.moment(date.timeIntervalSince1970 * 1_000)
+        case .times(let recurrence): recurrence.description(ui)
+        case .untilStopped: ui("You stop it")
+        case .nothing: ui("None")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                if let name { Text(verbatim: name).font(.headline) }
+                Text(verbatim: prompt)
+            }
+            if !rows.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        let stacked = typeSize.isAccessibilitySize
+                        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+                        layout {
+                            Text(verbatim: title(row.label)).foregroundStyle(Theme.secondaryText).frame(width: stacked ? nil : labelWidth, alignment: .leading)
+                            Text(verbatim: text(row.value))
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            if !can.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(ui("It can")).foregroundStyle(Theme.secondaryText)
+                    ForEach(can, id: \.self) { line in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: "checkmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
+                            Text(verbatim: ui.catalog(line))
+                        }
+                    }
+                }
+            }
+            if !notes.isEmpty {
+                Text(verbatim: notes.map(ui.catalog).joined(separator: ui.formatLocale.language.languageCode == .chinese ? "" : " ")).font(.footnote).foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .font(.callout).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct WorkspaceAgentWork: View {
     @Environment(\.workspaceStrings) private var ui
     let client: WorkspaceClient
@@ -34,6 +147,10 @@ struct WorkspaceAgentWork: View {
     let index: WorkspaceClient.Index
     let open: (String) -> Void
     @State private var tasks: [WorkspaceClient.ScheduledTask]?
+    @State private var past: [WorkspaceClient.ScheduledTask] = []
+    @State private var followUps: [WorkspaceClient.FollowUp] = []
+    @State private var showingPast = false
+    @State private var shownPast = 20
     @State private var checks: [WorkspaceClient.PageCheck] = []
     @State private var taskFailure = false
     @State private var checkFailure = false
@@ -41,7 +158,7 @@ struct WorkspaceAgentWork: View {
     @State private var retryChecks = 0
     @State private var expanded = true
     @State private var showingAll = false
-    @State private var pending: WorkspaceClient.ScheduledTask?
+    @State private var pending: (item: WorkspaceClient.ScheduledTask, path: String)?
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .footnote) private var noteSize: CGFloat = 13
 
@@ -70,7 +187,7 @@ struct WorkspaceAgentWork: View {
                             Text(ui("No scheduled tasks")).font(.callout).foregroundStyle(Theme.secondaryText)
                         }
                     } else {
-                        AgentTaskRows(tasks: index.richPages ? Array(tasks.prefix(3)) : tasks, grouped: false, session: session, client: client, permissions: permissions)
+                        AgentTaskRows(tasks: index.richPages ? Array(tasks.prefix(3)) : tasks, grouped: false, session: session, client: client, follow: follow)
                         if index.richPages && tasks.count > 3 {
                             Button { showingAll = true } label: {
                                 Text(ui("See all scheduled tasks")).font(.callout.weight(.medium))
@@ -79,6 +196,7 @@ struct WorkspaceAgentWork: View {
                             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.tasks-all")
                         }
                     }
+                    if !past.isEmpty || !followUps.isEmpty { history }
                 } else { ProgressView().frame(maxWidth: .infinity) }
             }
             if checkFailure || !checks.isEmpty {
@@ -109,13 +227,20 @@ struct WorkspaceAgentWork: View {
         .task(id: "\(refresh)-\(retryTasks)") {
             taskFailure = false
             do {
-                let current = try await client.scheduledTasks(includeReminders: index.proactiveAgent)
+                let current = try await client.agentWork(includeReminders: index.proactiveAgent)
                 guard !Task.isCancelled, session.uses(client) else { return }
-                tasks = current
+                // Decision 0295: the list and its count are what is running or waiting; the rest is History, what can go on first.
+                tasks = current.tasks.filter { $0.phase == .live }
+                past = current.tasks.filter { $0.phase != .live }.sorted {
+                    ($0.phase == .paused ? .distantFuture : $0.endedAt ?? .distantPast) > ($1.phase == .paused ? .distantFuture : $1.endedAt ?? .distantPast)
+                }
+                followUps = current.followUps
             } catch {
                 guard !Task.isCancelled else { return }
                 session.accessFailed(error, from: client)
                 tasks = nil
+                past = []
+                followUps = []
                 taskFailure = true
             }
         }
@@ -133,7 +258,7 @@ struct WorkspaceAgentWork: View {
             }
         }
         .sheet(isPresented: $showingAll, onDismiss: {
-            if let pending { self.pending = nil; permissions(pending) }
+            if let pending { self.pending = nil; follow(pending.item, pending.path) }
         }) {
             VStack(spacing: 8) {
                 HStack {
@@ -145,8 +270,8 @@ struct WorkspaceAgentWork: View {
                 }
                 ScrollView {
                     if let tasks {
-                        AgentTaskRows(tasks: tasks, grouped: true, session: session, client: client) { item in
-                            pending = item
+                        AgentTaskRows(tasks: tasks, grouped: true, session: session, client: client) { item, path in
+                            pending = (item, path)
                             showingAll = false
                         }
                     } else { retry(id: "all-tasks") { retryTasks += 1 } }
@@ -163,12 +288,25 @@ struct WorkspaceAgentWork: View {
         }
     }
 
-    private func permissions(_ item: WorkspaceClient.ScheduledTask) {
-        guard tasks?.contains(item) == true else {
+    @ViewBuilder private var history: some View {
+        TaskDisclosure(title: ui("History"), id: "task-past", expanded: $showingPast, polished: index.polishedIdentity)
+        if showingPast {
+            AgentTaskRows(tasks: Array(past.prefix(shownPast)), grouped: false, session: session, client: client, follow: follow)
+            if past.count > shownPast {
+                Button { shownPast += 20 } label: {
+                    Text(ui("See more")).font(.callout.weight(.medium)).frame(maxWidth: .infinity, minHeight: Theme.buttonHeight).contentShape(Rectangle())
+                }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.task-past-more")
+            }
+            if !followUps.isEmpty { WorkspaceFollowUps(rows: followUps, session: session, client: client) { retryTasks += 1 } }
+        }
+    }
+
+    private func follow(_ item: WorkspaceClient.ScheduledTask, _ path: String) {
+        guard tasks?.contains(item) == true || past.contains(item) else {
             session.notice = "The original item isn’t available. Nothing was recreated."
             return
         }
-        open(item.reminder ? "settings/permissions" : "settings/permissions/scheduledTasks/" + item.id)
+        open(path)
     }
 
     private func retry(id: String, action: @escaping () -> Void) -> some View {
@@ -187,9 +325,9 @@ private struct AgentTaskRows: View {
     let grouped: Bool
     let session: WorkspaceSession
     let client: WorkspaceClient
-    let permissions: (WorkspaceClient.ScheduledTask) -> Void
+    let follow: (WorkspaceClient.ScheduledTask, String) -> Void
     @State private var selected: WorkspaceClient.ScheduledTask?
-    @State private var pending: WorkspaceClient.ScheduledTask?
+    @State private var pending: (item: WorkspaceClient.ScheduledTask, path: String)?
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
@@ -209,9 +347,9 @@ private struct AgentTaskRows: View {
             }
         }
         .sheet(item: $selected, onDismiss: {
-            if let pending { self.pending = nil; permissions(pending) }
+            if let pending { self.pending = nil; follow(pending.item, pending.path) }
         }) { item in
-            WorkspaceTaskDetail(item: item, session: session, client: client) { pending = item }
+            WorkspaceTaskDetail(item: item, session: session, client: client) { pending = (item, $0) }
         }
     }
 
@@ -224,8 +362,8 @@ private struct AgentTaskRows: View {
                     .background(Theme.surface, in: Circle())
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: item.name).font(.callout.weight(.medium))
-                    Text(verbatim: item.listTime(ui))
+                    Text(verbatim: item.name).font(.callout.weight(.medium)).foregroundStyle(item.phase == .live ? Theme.text : Theme.secondaryText)
+                    Text(verbatim: item.phase == .live ? item.listTime(ui) : item.life(ui))
                         .font(.footnote).foregroundStyle(Theme.secondaryText)
                 }
                 Spacer(minLength: 0)
@@ -259,26 +397,33 @@ struct WorkspaceTaskDetail: View {
     let item: WorkspaceClient.ScheduledTask
     let session: WorkspaceSession
     let client: WorkspaceClient
-    var permissions: (() -> Void)?
+    /// Opens a page of the full workspace once this sheet is gone; where nothing else has to close first, the session does.
+    var open: ((String) -> Void)?
+    @State private var leaving: String?
     @State private var expanded = false
     @State private var visible = 5
-    @State private var revoking = false
-    @State private var revoked = false
-    @State private var revokeError = false
+    @State private var working = false
+    @State private var failed = false
+    @State private var deleting = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(verbatim: revoked ? ui("Access revoked") : item.stateTitle(ui)).font(.callout.weight(.semibold))
+                Text(verbatim: item.stateTitle(ui)).font(.callout.weight(.semibold))
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .foregroundStyle(Color.workspaceBackground)
                     .background(Theme.text, in: RoundedRectangle(cornerRadius: 6))
                     .accessibilityIdentifier("workspace.task-state")
                 Spacer()
+                // Decision 0295: its words, times and end are changed in the full workspace's form, or by asking in a chat.
+                if item.changeable {
+                    WorkspaceAction(title: ui("Edit"), icon: "pencil", id: "task-edit", size: 44) { leave((item.reminder ? "todos/" : "schedules/") + item.id) }
+                        .accessibilityHint(ui("Open full workspace"))
+                }
                 WorkspaceAction(title: ui("Close"), icon: "xmark",
-                                id: permissions == nil ? "goal-task-close" : "task-close", size: 44) {
+                                id: open == nil ? "goal-task-close" : "task-close", size: 44) {
                     dismiss()
                 }.keyboardShortcut(.cancelAction)
             }
@@ -286,38 +431,24 @@ struct WorkspaceTaskDetail: View {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: item.name).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                        if item.when != nil && (item.summary == nil || item.state == "active") {
+                        if item.when != nil && item.phase == .live && item.summary != nil {
                             Text(verbatim: item.time(ui)).foregroundStyle(Theme.secondaryText)
                                 .accessibilityIdentifier("workspace.goal-task-time")
                         }
-                        if let summary = item.summary {
-                            Text(verbatim: summary.description(ui)).foregroundStyle(Theme.secondaryText)
-                                .accessibilityIdentifier("workspace.task-rule")
-                        }
+                        Text(verbatim: item.life(ui)).foregroundStyle(Theme.secondaryText)
+                            .accessibilityIdentifier("workspace.task-rule")
                     }
-                    if let grant = item.authorization {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(ui("Task permissions")).font(.headline).accessibilityAddTraits(.isHeader)
-                            Text(verbatim: ui.taskPermissionText(grant.description)).font(.callout)
-                                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.task-authorization")
-                            if revoked || grant.revokedAt != nil {
-                                Text(ui("Access revoked")).accessibilityIdentifier("workspace.task-revoked")
-                            } else if item.state != "expired" && item.state != "completed" {
-                                Button(role: .destructive) { Task { await revoke() } } label: {
-                                    Text(ui("Revoke access and stop")).font(.body.weight(.medium))
-                                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                                        .frame(maxWidth: .infinity, minHeight: 44).background(Theme.surface, in: Capsule())
-                                        .contentShape(Capsule())
-                                }
-                                .buttonStyle(WorkspacePress()).disabled(revoking).accessibilityIdentifier("workspace.task-revoke")
-                                if revokeError { Text(ui("Couldn’t confirm revocation. Reopen the task to check.")).font(.callout) }
-                            }
-                        }
+                    if let scope = item.authorization.map({ WorkspaceTaskScope(description: $0.description, saved: true) })
+                        ?? item.prompt.map({ WorkspaceTaskScope(prompt: $0, condition: item.condition) }) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(ui("What it does")).font(.headline).accessibilityAddTraits(.isHeader)
+                            scope.accessibilityIdentifier("workspace.task-authorization")
+                        }.padding(.top, 4)
                     }
-                    if let permissions {
+                    if open != nil {
                         TaskDisclosure(title: ui("Run history"), id: "task-history", expanded: $expanded)
                         if expanded { runs }
-                        Button { permissions(); dismiss() } label: {
+                        Button { leave(item.reminder ? "settings/permissions" : "settings/permissions/scheduledTasks/" + item.id) } label: {
                             Label(ui("View permissions"), systemImage: "arrow.up.forward")
                                 .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
                                 .background(Theme.surface, in: Capsule()).contentShape(Capsule())
@@ -328,34 +459,58 @@ struct WorkspaceTaskDetail: View {
                         Text(ui("Run history")).font(.headline).padding(.top, 12)
                         runs
                     }
-                    if item.authorization == nil {
-                        Text(ui("Manage this task in the full workspace.")).font(.callout).foregroundStyle(Theme.secondaryText)
-                            .accessibilityIdentifier("workspace.task-guidance")
-                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            if failed { Text(ui("Couldn’t confirm the change. Reopen the task to check.")).font(.callout).accessibilityIdentifier("workspace.task-failed") }
+            HStack(spacing: 8) {
+                // Decision 0295: a task is paused, resumed and deleted where it is looked at. A Goal's check follows its Goal.
+                if !item.reminder && item.phase != .ended {
+                    action(item.phase == .live ? ui("Pause") : ui("Resume"), id: "task-toggle") { await change { try await client.setTask(item, enabled: item.phase != .live) } }
+                }
+                action(ui("Delete"), id: "task-delete", destructive: true) { deleting = true }
+            }
+            .disabled(working)
         }
+        .confirmationDialog(ui("Delete this scheduled task?"), isPresented: $deleting, titleVisibility: .visible) {
+            Button(ui("Delete"), role: .destructive) { Task { await change { try await client.deleteTask(item) } } }
+            Button(ui("Cancel"), role: .cancel) {}
+        } message: { Text(ui("It won’t run or remind you again.")) }
+        .onDisappear { if let leaving { session.openFull(leaving) } }
         .padding(20).background(Color.workspaceBackground)
         #if os(macOS)
-        .frame(width: 420, height: item.authorization == nil ? 320 : 560)
+        .frame(width: 420, height: item.authorization != nil ? 600 : item.prompt != nil ? 500 : 380)
         #else
-        .presentationDetents(typeSize >= .xxLarge || item.authorization != nil ? [.large] : [.height(360), .large])
+        .presentationDetents(typeSize >= .xxLarge || item.authorization != nil || item.prompt != nil ? [.large] : [.height(420), .large])
         .presentationDragIndicator(.visible)
         #endif
     }
 
-    private func revoke() async {
-        guard !revoking, !revoked else { return }
-        guard session.uses(client) else { revokeError = true; return }
-        revoking = true
-        revokeError = false
-        defer { revoking = false }
+    private func leave(_ path: String) {
+        if let open { open(path) } else { leaving = path }
+        dismiss()
+    }
+
+    private func action(_ title: String, id: String, destructive: Bool = false, run: @escaping () async -> Void) -> some View {
+        Button { Task { await run() } } label: {
+            Text(verbatim: title).font(.body.weight(.medium)).foregroundStyle(destructive ? Theme.danger : Theme.text)
+                .frame(maxWidth: .infinity, minHeight: 44).background(Theme.surface, in: Capsule()).contentShape(Capsule())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.\(id)")
+    }
+
+    private func change(_ work: () async throws -> Void) async {
+        guard !working else { return }
+        guard session.uses(client) else { failed = true; return }
+        working = true
+        failed = false
+        defer { working = false }
         do {
-            try await client.revokeTask(item)
-            if session.uses(client) { revoked = true }
+            try await work()
+            session.tasksChanged()
+            dismiss()
         } catch {
             session.accessFailed(error, from: client)
-            revokeError = true
+            failed = true
         }
     }
 
@@ -364,15 +519,15 @@ struct WorkspaceTaskDetail: View {
             Text(ui("No runs yet.")).foregroundStyle(Theme.secondaryText)
                 .accessibilityIdentifier("workspace.task-no-runs")
         }
-        let count = permissions == nil ? item.history.count : visible
+        let count = open == nil ? item.history.count : visible
         ForEach(Array(item.history.prefix(count).enumerated()), id: \.offset) { _, run in
-            Text(verbatim: "\(Date(timeIntervalSince1970: run.at / 1000).formatted()) · \(run.label(ui))")
+            Text(verbatim: "\(ui.moment(run.at)) · \(run.label(ui))")
             if let note = run.note {
                 Text(verbatim: ui.catalog(note)).font(.callout).foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let due = run.asleepAt {
-                Text(ui("The Mac was asleep at \(Date(timeIntervalSince1970: due / 1000).formatted())."))
+                Text(ui("The Mac was asleep at \(ui.moment(due))."))
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
             }
         }

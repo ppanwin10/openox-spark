@@ -1,10 +1,14 @@
 import { contentRevision, type DesktopCheck, type TerminalCheck } from "@openox/agent/linux";
 import { terminalProgressEnabled } from "../config";
 import type { TaskRun, TaskView } from "./task-authorization";
+import { asksForChoice, asksHere } from "./terminal-screen";
 
 /** Decision 0057, follow-through: what a quiet check or the final step of a follow-through found, shared by the schedules and computer-use modules. */
 export type Blocker = "locked" | "bridge" | "screen" | "accessibility" | "off";
-export type FollowNotice = { kind: "blocked"; reason: Blocker } | { kind: "expired" } | { kind: "failed"; message: string } | { kind: "interrupted" } | { kind: "stopped" }
+/** Decisions 0295 and 0296: why something stopped, said in the reader's language: it needs an approval, the computer stayed in use, someone came to it after the text was typed,
+ * a follow-up the person counts on couldn't go on, a repeating task failed three times in a row, or it can never do its job. */
+export type FailedReason = "approval" | "stayedInUse" | "typed" | "unsure" | "partway" | "own" | "repeated" | "ended";
+export type FollowNotice = { kind: "blocked"; reason: Blocker | "inUse" } | { kind: "expired" } | { kind: "failed"; message: string; reason?: FailedReason } | { kind: "interrupted"; reason?: "own" } | { kind: "stopped" }
   | { kind: "terminal"; reason: "decision" | "uncertain" | "unchanged" | "changed" }
   | { kind: "desktop"; reason: "decision" | "uncertain" | "missed" | "changed" }
   /** Decision 0058: OpenOx unlocked the Mac with the saved password, or the saved password didn't work and was forgotten. */
@@ -16,15 +20,21 @@ export const terminalCondition = (condition: string | null) => terminalProgressE
 export const askedInTerminal = (step?: AskedStep) => !!step && /^(?:Terminal|com\.apple\.Terminal|终端)$/iu.test(step.app);
 export const terminalLine = (text: string) => text.length > 0 && text.length <= 4_000 && text === text.trim() &&
   !/[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(text);
-export type TerminalView = { range: "visible" | "visible-tail"; target: string; binding?: string; sample: string; decision: boolean; at: number; current(): boolean };
+export type TerminalView = { range: "visible" | "visible-tail"; target: string; binding?: string; sample: string;
+  /** What it ended with, for comparing two reads of it. */ ending: string; decision: boolean; at: number; current(): boolean };
 export type TerminalWatch = { bound?: boolean; unlockedByHost?: boolean; view?: TerminalView; confirmed?: TerminalView;
-  expected?: Pick<TerminalView, "target" | "sample">; sent?: boolean; uncertainInput?: boolean;
+  expected?: Pick<TerminalView, "target" | "ending">; sent?: boolean; uncertainInput?: boolean;
   scope?: { target: string; unlock: boolean; active(): boolean } };
-const choice = /(?:\[|\()(?:y\/n|n\/y|yes\/no)(?:\]|\))|\b(?:enter|return)\s+(?:to\s+)?(?:select|confirm|accept)\b|\benter to submit\b.*\besc\b|(?:回车|按下回车键)(?:以)?(?:选择|确认|提交)/iu;
+/** A window behind others is read with more of its text than the one in front, so two reads of the same screen only end alike; its borders and spacing left out. */
+const endingOf = (text: string) => text.replace(/[\s─━═┄┈╭╮╰╯┌┐└┘│┃|-]+/gu, "").slice(-4_000);
+export function sameEnding(one: string, two: string) {
+  const [short, long] = one.length < two.length ? [one, two] : [two, one];
+  return short === long || short.length >= 24 && long.endsWith(short);
+}
 export function terminalView(pid: number, title: string, value: string, range: TerminalView["range"], current: () => boolean, binding?: string): TerminalView | undefined {
   if (!/[\p{L}\p{N}]/u.test(value)) return;
   const target = contentRevision(JSON.stringify(binding ? [pid, title, binding] : [pid, title]));
-  return { range, target, binding, sample: contentRevision(target + value), decision: choice.test(value), at: Date.now(), current };
+  return { range, target, binding, sample: contentRevision(target + value), ending: endingOf(value), decision: asksHere(value.trimEnd().split("\n").slice(-24)), at: Date.now(), current };
 }
 
 export function terminalStatus(watch: TerminalWatch, reply: string): TerminalCheck["status"] {
@@ -50,7 +60,7 @@ export function desktopView(app: { name: string; bundleID: string; pid: number }
   if (!read) return;
   const target = { bundleID: app.bundleID, pid: app.pid, window: contentRevision(title) };
   const content = elements.map(item => [item.role, item.label, item.value, item.enabled]);
-  const decision = elements.some(item => choice.test(item.label) || choice.test(item.value ?? "") ||
+  const decision = elements.some(item => asksForChoice(item.label) || asksForChoice(item.value ?? "") ||
     item.role === "AXButton" && item.enabled !== false && /^(?:(?:approve|allow|deny|reject)\b|批准|允许|拒绝|同意)/iu.test(item.label.trim()));
   return { target, decision, sample: contentRevision(JSON.stringify(content)), at: Date.now(), current };
 }
@@ -66,7 +76,12 @@ export function desktopStatus(watch: DesktopWatch, reply: string): DesktopCheck[
  * claim on its follow-through. `typed`: what the final step has typed in the asked-for app (unset until it types there), `into` the input it named for that;
  * `askedDone`: the asked-for step
  * was used, or something else was done in that app, which may have changed what's on its line, so the rest of this step asks as usual. */
-type Run = { schedule: string; chat: number; phase: "check" | "final"; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
+/** Decision 0296: `own`: the agent's own follow-up. `looked`: this look read something, so what it reports isn't a guess. `ending`: how it said the follow-up ends.
+ * `inUse`: it needed the computer while someone was using it, or gave it back as they came: how long until it may be tried again. `sent`: the step asked for was done.
+ * `onItsWay`: a step the Mac hasn't answered yet, so it may or may not have happened. `consented`: the person answered its card, so they are there and it needn't wait for them to leave.
+ * `unlockAsked`: it showed the card to unlock the Mac. `stepRefused`: what was refused while they used the computer was a step, not a look. `acted`: how far a last step nobody named word for word has come.
+ * `sources`: where a look has read something that isn't public: "here" (this computer, its files, chats and connectors) or the site a browser page was on. */
+type Run = { schedule: string; chat: number; phase: "check" | "final"; own?: true; looked?: boolean; ending?: { tell: boolean; found: string }; inUse?: number; sent?: true; onItsWay?: "typing" | "sending" | "acting"; consented?: true; unlockAsked?: true; stepRefused?: true; acted?: "typed" | "partway"; sources?: Set<string>; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
   token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean; terminal?: TerminalWatch; desktop?: DesktopWatch; task?: TaskRun };
 type Named = { name: string; bundleID?: string | null };
 // Spaces at either end of a terminal line don't change the command.
@@ -104,6 +119,13 @@ export class FollowThroughRuns {
   blocked(conversation: number, reason: Blocker) {
     const run = this.runs.get(conversation);
     if (run) run.blocked = reason;
+  }
+  /** Decision 0296: background work had to leave the computer to the person; how long until it may be tried again. */
+  inUse(conversation: number, wait: number, look = false) {
+    const run = this.runs.get(conversation);
+    if (!run) return;
+    run.inUse = wait;
+    if (!look) run.stepRefused = true;
   }
   usedComputer(conversation: number) {
     const run = this.runs.get(conversation);
@@ -197,13 +219,26 @@ export function noticeBody(notice: FollowNotice, host: string, language: Languag
           : `To carry on, OpenOx needs Screen Recording on ${host}. Turn it on in System Settings › Privacy & Security, and I'll continue by myself.`;
         case "accessibility": return zh ? `要继续，${host} 上的 OpenOx 需要“辅助功能”权限。在“系统设置 › 隐私与安全性”中打开后，我会自己接着做。`
           : `To carry on, OpenOx needs Accessibility on ${host}. Turn it on in System Settings › Privacy & Security, and I'll continue by myself.`;
+        case "inUse": return zh ? `已经等到了。等 ${host} 没人用的时候，我再做最后一步。` : `It happened. I'll do the last step once nobody is using ${host}.`;
         case "off": return zh ? `${host} 上的“让 OpenOx 使用这台 Mac”已关闭。在“设置 › 主机与连接”中打开后，我会自己接着做。`
           : `"Let OpenOx use this Mac" is off on ${host}. Turn it on in Settings › Host and connections, and I'll continue by myself.`;
       }
       break;
     case "expired": return zh ? "到截止时间还没等到，我已经停止等待。" : "It didn't happen before the deadline, so I've stopped waiting.";
-    case "failed": return zh ? `有一次检查没能完成，我先停止等待：${notice.message}` : `A check couldn't finish, so I've stopped waiting: ${notice.message}`;
-    case "interrupted": return zh ? "做这一步时 OpenOx 重启了，所以我先暂停了。请确认这一步有没有完成，再从卡片里恢复。"
+    case "failed": switch (notice.reason) {
+      case "approval": return zh ? "下一步需要你批准，而我不能在后台问你。告诉我继续，我就在这里问你。" : "The next step needs your approval, which I can't ask for in the background. Tell me to go on and I'll ask you here.";
+      case "stayedInUse": return zh ? "电脑一直有人在用，最后一步我没有做。还需要的话告诉我。" : "The computer stayed in use, so I didn't do the last step. Tell me if you still want it.";
+      case "typed": return zh ? "我输入文字后有人用了电脑，所以没有发送。发送前请先看一眼。" : "Someone used the computer after I typed the text, so I didn't send it. Check it before you send it.";
+      case "partway": return zh ? "最后一步做到一半有人用了电脑，我就停下了，可能只做了一部分。请看一眼。" : "Someone used the computer in the middle of the last step, so I stopped. Part of it may be done. Please check.";
+      case "unsure": return zh ? "我按下回车时有人用了电脑，不确定有没有发出去。请看一眼。" : "Someone used the computer as I pressed Return, so I'm not sure it was sent. Please check.";
+      case "own": return zh ? `这件事我没能继续跟进：${notice.message}` : `I couldn't keep following this: ${notice.message}`;
+      case "repeated": return zh ? `连续三次没跑成，我先把它暂停了：${notice.message}` : `It failed three times in a row, so I've paused it: ${notice.message}`;
+      case "ended": return zh ? `这个任务没法继续，已经结束：${notice.message}` : `This task can't go on, so it has ended: ${notice.message}`;
+      default: return zh ? `有一次检查没能完成，我先停止等待：${notice.message}` : `A check couldn't finish, so I've stopped waiting: ${notice.message}`;
+    }
+    case "interrupted": if (notice.reason === "own") return zh ? "做到一半时 OpenOx 重启了，我不确定有没有完成。请看一眼，还需要的话告诉我。"
+      : "OpenOx restarted while I was doing this, so I'm not sure it finished. Check it, and tell me if you still want it.";
+      return zh ? "做这一步时 OpenOx 重启了，所以我先暂停了。请确认这一步有没有完成，再从卡片里恢复。"
       : "OpenOx restarted while I was doing this, so I've paused it. Check whether it happened, then resume it from its card.";
     case "stopped": return zh ? `已在 ${host} 上停止。在你从卡片里恢复之前，我不会再为这件事使用它。`
       : `Stopped at ${host}. I won't use it for this again until you resume it from its card.`;

@@ -140,7 +140,7 @@ extension WorkspaceClient {
                     let interval = Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .wide).locale(ui.formatLocale))
                     return ui("Every \(interval)")
                 case .wallTime(let time, let zone, let weekday):
-                    let clock = time.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: .gmt))
+                    let clock = time.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: ui.formatLocale, timeZone: .gmt))
                     let zoneName = ScheduledTask.zoneName(zone)
                     guard let weekday else { return ui("Daily at \(clock) · \(zoneName)") }
                     var calendar = Calendar.current
@@ -151,6 +151,9 @@ extension WorkspaceClient {
             }
         }
 
+        /// Decision 0295: the lists show what is live; a paused or ended task is history.
+        enum Phase: String, Decodable, Sendable { case live, paused, ended }
+
         let id, name, state: String
         let reminder: Bool
         let group: Group
@@ -159,6 +162,17 @@ extension WorkspaceClient {
         let summary: Recurrence?
         let history: [Run]
         var authorization: Authorization?
+        var phase = Phase.live
+        var endedAt, until: Date?
+        /// It ends when what it waits for happens.
+        var waits = false
+        var outcome: String?
+        /// A reminder's own, for changing it.
+        var revision: Int?
+        /// The person changes its words and times. A Goal's check and a Space's update are changed where they belong.
+        var changeable = true
+        /// What it does, and what it waits for; not of a Goal's check or a Space's update, which say so where they belong.
+        var prompt, condition: String?
 
         struct Authorization: Decodable, Equatable, Sendable {
             let description: String
@@ -177,12 +191,42 @@ extension WorkspaceClient {
         }
     }
 
-    nonisolated func revokeTask(_ task: ScheduledTask) async throws {
-        guard !task.reminder, UUID(uuidString: task.id) != nil, let grant = task.authorization, grant.revokedAt == nil else { throw Issue.replaced }
-        struct Receipt: Decodable { let id: String; let revoked: Bool }
-        let receipt: Receipt = try await write("DELETE", "schedules/\(task.id)/authorization", [String: String]())
-        guard receipt.id == task.id, receipt.revoked else { throw Issue.unconfirmed }
+    /// Pauses or resumes a task the person looks at. It takes effect at once, a check under way included.
+    nonisolated func setTask(_ task: ScheduledTask, enabled: Bool) async throws {
+        struct Row: Decodable { let id, state: String }
+        guard !task.reminder, task.phase != .ended else { throw Issue.replaced }
+        let row: Row = try await write("PUT", "schedules/\(task.id)", ["enabled": enabled])
+        guard row.id == task.id, ["active", "running"].contains(row.state) == enabled else { throw Issue.unconfirmed }
     }
+
+    nonisolated func deleteTask(_ task: ScheduledTask) async throws {
+        struct Receipt: Decodable { let deleted: Bool }
+        let receipt: Receipt
+        if task.reminder {
+            guard let revision = task.revision else { throw Issue.replaced }
+            receipt = try await write("DELETE", "todos/\(task.id)", ["expectedRevision": revision])
+        } else { receipt = try await write("DELETE", "schedules/\(task.id)", [String: String]()) }
+        guard receipt.deleted else { throw Issue.unconfirmed }
+    }
+
+    /// Decision 0296: what the agent keeps an eye on by itself. It isn't a task; its record is in History.
+    nonisolated struct FollowUp: Decodable, Identifiable, Equatable, Sendable {
+        struct Look: Decodable, Equatable, Sendable { let at: Double; let outcome: String; let note: String? }
+        let id, name, lookFor: String
+        let watching: Bool
+        let startedAt: Double
+        let until, endedAt, lastLookAt: Double?
+        let looks: [Look]
+        let conversationId: Int?
+    }
+
+    nonisolated func stopFollowUp(_ row: FollowUp) async throws {
+        struct Row: Decodable { let id: String; let state: String }
+        let answer: Row = try await write("PUT", "schedules/\(row.id)", ["enabled": false])
+        guard answer.id == row.id, answer.state != "active", answer.state != "running" else { throw Issue.unconfirmed }
+    }
+
+    nonisolated struct AgentWork: Sendable { let tasks: [ScheduledTask]; let followUps: [FollowUp] }
 
     nonisolated func goalTasks(_ original: TrackedGoal) async throws -> [ScheduledTask] {
         guard chatScope == original.scope else { throw Issue.replaced }
@@ -192,13 +236,19 @@ extension WorkspaceClient {
     }
 
     nonisolated func scheduledTasks(includeReminders: Bool, linked: Goal? = nil) async throws -> [ScheduledTask] {
+        try await agentWork(includeReminders: includeReminders, linked: linked).tasks
+    }
+
+    nonisolated func agentWork(includeReminders: Bool, linked: Goal? = nil) async throws -> AgentWork {
         struct Reminder: Decodable {
             let id, title: String
             let completed: Bool
             let reminder, dueAt, timeZone: String?
+            let revision: Int?
         }
         struct Schedule: Decodable {
             struct Link: Decodable { let id: String }
+            struct Wait: Decodable {}
             struct Recurrence: Decodable {
                 let type: String
                 let timeZone: String?
@@ -225,13 +275,22 @@ extension WorkspaceClient {
                 }
             }
             let id, name, state: String
-            let goal: Link?
+            let prompt, condition: String?
+            let goal, space: Link?
             let nextFireAt: Double?
             let recurrence: Recurrence
             let runs: [ScheduledTask.Run]?
             let lastRunAt: Double?
             let lastOutcome: String?
             let authorization: ScheduledTask.Authorization?
+            let phase: ScheduledTask.Phase?
+            let endedAt, deadline: Double?
+            let followThrough: Wait?
+
+            /// A Host from before the phase says only the state.
+            var standing: ScheduledTask.Phase {
+                phase ?? (["active", "running"].contains(state) ? .live : state == "paused" && authorization?.revokedAt == nil ? .paused : .ended)
+            }
 
             var group: ScheduledTask.Group {
                 if recurrence.type == "once" { return .reminders }
@@ -240,7 +299,7 @@ extension WorkspaceClient {
             }
         }
         struct Reminders: Decodable { let todos: [Reminder]; let warning: String? }
-        struct Schedules: Decodable { let schedules: [Schedule] }
+        struct Schedules: Decodable { let schedules: [Schedule]; let followUps: [FollowUp]? }
         async let schedules: Schedules = get("schedules")
         var tasks: [ScheduledTask] = []
         if includeReminders {
@@ -252,7 +311,7 @@ extension WorkspaceClient {
             for row in rows where !row.completed && row.reminder == "pending" {
                 guard let due = row.dueAt, let zone = row.timeZone, TimeZone(identifier: zone) != nil else { throw Issue.incompatible }
                 tasks.append(try ScheduledTask(id: row.id, name: row.title, state: "pending", reminder: true, group: .reminders,
-                                               when: TrackedGoal.date(due), timeZone: zone, summary: nil, history: []))
+                                               when: TrackedGoal.date(due), timeZone: zone, summary: nil, history: [], revision: row.revision))
             }
             if linked == nil { tasks.sort { ($0.when ?? .distantFuture) < ($1.when ?? .distantFuture) } }
         }
@@ -272,9 +331,15 @@ extension WorkspaceClient {
             }
             let next = (row.nextFireAt ?? row.recurrence.fireAt).map { Date(timeIntervalSince1970: $0 / 1000) }
             tasks.append(try ScheduledTask(id: row.id, name: row.name, state: row.state, reminder: false, group: row.group, when: next,
-                                           timeZone: row.recurrence.timeZone, summary: row.recurrence.checked(), history: runs, authorization: row.authorization))
+                                           timeZone: row.recurrence.timeZone, summary: row.recurrence.checked(), history: runs, authorization: row.authorization,
+                                           phase: row.standing, endedAt: row.endedAt.map { Date(timeIntervalSince1970: $0 / 1000) },
+                                           until: row.deadline.map { Date(timeIntervalSince1970: $0 / 1000) }, waits: row.followThrough != nil, outcome: row.lastOutcome,
+                                           changeable: row.goal == nil && row.space == nil && row.standing != .ended && row.state != "running",
+                                           prompt: row.goal == nil && row.space == nil ? row.prompt : nil, condition: row.condition))
         }
         guard Set(tasks.map(\.id)).count == tasks.count, tasks.allSatisfy({ UUID(uuidString: $0.id) != nil }) else { throw Issue.incompatible }
-        return tasks
+        let followUps = work.followUps ?? []
+        guard followUps.count <= 100, followUps.allSatisfy({ UUID(uuidString: $0.id) != nil }) else { throw Issue.incompatible }
+        return AgentWork(tasks: tasks, followUps: followUps)
     }
 }

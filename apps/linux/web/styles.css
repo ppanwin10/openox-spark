@@ -628,8 +628,8 @@ button.service-open, .schedule-open, .skill-open { cursor: pointer; }
 .activity-summary { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; height: 28px; padding: 0; border: 0; background: transparent; color: var(--text-secondary); font-size: 15px; line-height: 20px; }
 @media (hover: hover) { .activity-summary:hover { color: var(--text); } }
 .activity-summary > span:not(.spinner):not(.step-status) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.activity-summary svg:last-child { flex: none; color: var(--text-tertiary); transition: transform 0.2s; }
-.activity-summary[aria-expanded="true"] svg:last-child { transform: rotate(90deg); }
+.activity-summary > svg:last-child { flex: none; color: var(--text-tertiary); transition: transform 0.2s; }
+.activity-summary[aria-expanded="true"] > svg:last-child { transform: rotate(90deg); }
 .activity-steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 10px 0 0 6px; padding-left: 18px; border-left: 1px solid var(--border); }
 .step { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; line-height: 20px; }
 .step-body { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; gap: 4px; min-width: 0; }
@@ -721,7 +721,7 @@ details.code pre.result { color: var(--text-secondary); }
 .page-text { display: grid; flex: 1; min-width: 0; }
 .page-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; line-height: 20px; font-weight: 600; }
 .page-host { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-tertiary); font-size: 13px; }
-.page-host.schedule-asked { white-space: normal; color: var(--text-secondary); }
+.page-host.schedule-asked, .schedule-card [data-testid="schedule-card-summary"] { white-space: normal; color: var(--text-secondary); }
 .page-host.schedule-asked[hidden] { display: none; }
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 260px; height: 32px; padding: 0 12px; border-radius: 999px; background: var(--surface-secondary); font-size: 13px; font-weight: 600; text-decoration: none; }
 .chip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -2802,7 +2802,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .dialog.sheet.task-dialog .task-none { margin: 4px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
 .task-more { justify-self: center; height: 28px; padding: 0 10px; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
 .task-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 40px; }
+.task-actions.single { grid-template-columns: 1fr; }
 .task-actions .button { height: 36px; font-size: 14px; font-weight: 500; }
+.task-permissions-link { display: block; margin: 8px auto -8px; min-height: 36px; padding: 0 12px; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
 .task-actions .button.destructive { border: 0; background: #b3261e; color: #fff; }
 .dialog.sheet.tasks-all .task-title { margin: 0 36px 4px 0; font-size: 18px; line-height: 26px; }
 .dialog.sheet.tasks-all .tasks-group h3 { margin: 16px 0 4px; font-size: 14px; font-weight: 600; line-height: 20px; }
@@ -2814,8 +2816,34 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .task-icon { display: grid; place-items: center; border-radius: 50%; background: var(--surface-secondary); color: var(--text-secondary); }
 .task-icon svg { width: 16px; height: 16px; }
 @media (hover: hover) { .scheduled-task-row:hover { background: var(--surface-secondary); } }
+/* Decision 0295: paused and ended tasks, closed below the current ones. */
+.task-edit { position: absolute; top: 16px; right: 52px; width: 28px; height: 28px; border-radius: 50%; }
+.task-edit ~ .task-title { margin-right: 72px; }
+.follow-ups { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--outline); }
+.follow-ups h3 { margin: 0; font-size: 13px; line-height: 20px; font-weight: 600; }
+.follow-ups > p { margin: 0 0 4px; color: var(--text-secondary); font-size: 12px; line-height: 17px; }
+.follow-up-dialog .task-authorization p { margin: 0; font-size: 14px; line-height: 20px; white-space: pre-wrap; }
+.follow-up-dialog .task-actions { margin-top: 20px; }
+.follow-up-heading { margin: 16px 0 8px; font-size: 15px; font-weight: 600; }
+.follow-up-looks { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.follow-up-looks li { display: grid; gap: 2px; padding-left: 14px; border-left: 2px solid var(--outline); overflow-wrap: anywhere; }
+.follow-up-looks li.failed { border-left-color: #d93025; }
+.follow-up-looks p { margin: 0; font-size: 14px; line-height: 20px; }
+.follow-up-looks time { color: var(--text-secondary); font-size: 12px; line-height: 16px; }
+.follow-note-text.markdown > :first-child { margin-top: 0; }
+.follow-note-text.markdown > :last-child { margin-bottom: 0; }
+.task-past { margin: 2px 0 4px; }
+.task-past-toggle { display: flex; align-items: center; gap: 4px; min-height: 32px; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13px; line-height: 20px; font-weight: 500; cursor: pointer; }
+.task-past-toggle > svg { flex: none; width: 12px; height: 12px; transition: transform 0.15s; }
+.task-past-toggle[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.past strong { color: var(--text-secondary); }
+.automations-page .task-past, .schedules-page .task-past { margin: 12px 0; }
+.automations-page .task-past-toggle, .schedules-page .task-past-toggle { font-size: 14px; padding: 0 4px; }
+.automations-page .task-past-list:not([hidden]), .schedules-page .task-past-list:not([hidden]) { overflow: hidden; margin-top: 4px; border-radius: var(--radius-card, 20px); background: var(--surface); }
+@media (pointer: coarse) { .task-past-toggle, .task-permissions-link { min-height: 44px; } }
+@media (prefers-reduced-motion: reduce) { .task-past-toggle > svg { transition: none; } }
 .muse-tasks-all { display: block; height: 32px; margin: 4px auto; padding: 0 12px; border: 0; background: none; color: var(--text); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
-@media (pointer: coarse) { .task-close { width: 36px; height: 36px; top: 12px; right: 12px; } .task-actions .button { height: 44px; } }
+@media (pointer: coarse) { .task-close, .task-edit { width: 36px; height: 36px; top: 12px; right: 12px; } .task-edit { right: 56px; } .task-actions .button { height: 44px; } }
 
 /* Rich pages: one size scale across the app, measured from Muse (2026-11-29). Buttons 36 px with 14 px/500 text; menus 36 px rows with 16 px text;
    confirm/form dialogs 16 px titles, 14 px text; small icon buttons 28 px. Touch screens keep 44 px hit areas. */
@@ -2896,7 +2924,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
     padding-top: 28px; padding-bottom: calc(24px + env(safe-area-inset-bottom)); border-radius: 24px 24px 0 0; }
   :root[data-rich-pages] .dialog.sheet:is(.goal-dialog, .task-dialog)[open] { animation: more-sheet-up 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
   :root[data-rich-pages] .dialog.sheet:is(.goal-dialog, .task-dialog)::before { content: ""; position: absolute; top: 10px; left: 50%; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--text-tertiary); }
-  :root[data-rich-pages] .dialog.sheet.task-dialog .task-close { top: 22px; }
+  :root[data-rich-pages] .dialog.sheet.task-dialog :is(.task-close, .task-edit) { top: 22px; }
 }
 
 /* Rich pages, phones: like Muse, the agent opens as a bottom sheet over the full-width chat (85% tall, 24 px top corners, handle, tabs first); the chat layout never switches to desktop columns */

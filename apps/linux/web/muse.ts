@@ -4,7 +4,7 @@ import { appShellOn, polished } from "./overlay-kit";
 import type { AgentIdentity, ApprovalReceipt, SoulSnapshot } from "@openox/agent/linux";
 import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, getContentEpoch, hostConsole, menu, openHostConsole, placeToasts, relativeTime, sheet, toast } from "./client";
 import { h, icon, pagePreview, type IconName } from "./dom";
-import { keepFocus, openScheduleDetails, openSkillsSheet, scheduleSummary, type ScheduleRow, type SkillRow } from "./capabilities";
+import { keepFocus, openScheduleDetails, openSkillsSheet, scheduleSummary, taskHistory, taskPhase, type ScheduleRow, type SkillRow } from "./capabilities";
 import { fileURL, needsHost } from "./file-viewer";
 import { HostAwayError, isNetworkError } from "./connection";
 import { editMemory, readMemory } from "./review";
@@ -16,7 +16,8 @@ import { noticeConversationID } from "../../../packages/agent/src/adapters/linux
 import { openMuseSearch as openSearch, type SearchHost } from "./search";
 import { withRailTooltip } from "./rail-tooltip";
 import { spaceIcon, type SpaceIcon } from "./space-icon";
-import { runsOnLine, onShowScheduledTasks, openAllTasks, openTaskDialog, taskRow, type ScheduledTask } from "./scheduled-tasks";
+import { followUpRecord, type FollowUp } from "./follow-ups";
+import { runsOnLine, onShowScheduledTasks, openAllTasks, openTaskDialog, pastTasks, taskRow, type ScheduledTask } from "./scheduled-tasks";
 
 export type AgentTab = "activity" | "approvals" | "browsers" | "identity";
 type Chat = { id: number; title: string; unread: boolean };
@@ -56,7 +57,7 @@ export interface MuseHost extends SearchHost {
   draftIn?(conversationId: number, text: string, browser?: boolean): void;
   newChat?(): Promise<number>;
 }
-let panel: { element: HTMLElement; host: MuseHost; tab: AgentTab; attentionLimit: number; tasksExpanded: boolean; lifetime: AbortController } | undefined;
+let panel: { element: HTMLElement; host: MuseHost; tab: AgentTab; attentionLimit: number; tasksExpanded: boolean; past: { open: boolean; shown: number }; lifetime: AbortController } | undefined;
 let generation = 0, portraitRequest = 0, refreshTimer: ReturnType<typeof setTimeout> | undefined;
 let agent: (AgentIdentity & { portraitVersion?: string }) | undefined, railHost: MuseHost | undefined;
 let disposeComputer: (() => void) | undefined;
@@ -364,7 +365,7 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
   if (panel) closeMuseAgent();
   const element = h("aside", { className: "muse-agent", "aria-label": t("museAgent"), "data-testid": "muse-agent", "data-tab": tab,
     ...(appShellOn() ? { "data-kit": "sheet" } : {}) });
-  panel = { element, host, tab, attentionLimit: 30, tasksExpanded: true, lifetime: new AbortController() };
+  panel = { element, host, tab, attentionLimit: 30, tasksExpanded: true, past: { open: false, shown: 5 }, lifetime: new AbortController() };
   if (document.documentElement.hasAttribute("data-rich-pages")) {
     // Phones: Muse opens the agent as a bottom sheet over the chat; drag the handle down or tap outside to close it
     const phone = () => matchMedia("(max-width: 599px)").matches, close = () => host.openAgent(null, true);
@@ -483,7 +484,7 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
   type Watches = { watches: { id: string; name: string; enabled: boolean; lastError: string | null }[]; warning: string | null };
   const watchList = (answer: Watches | { available: false }): Watches => "available" in answer && answer.available === false && !("watches" in answer)
     ? { watches: [], warning: null } : answer as Watches;
-  const [scheduled, watched, notices, reminders, computer] = await Promise.all([kept(api<{ schedules: ScheduleRow[] }>("/api/schedules")),
+  const [scheduled, watched, notices, reminders, computer] = await Promise.all([kept(api<{ schedules: ScheduleRow[]; followUps?: FollowUp[] }>("/api/schedules")),
     kept(api<Watches | { available: false }>("/api/watches").then(watchList)), kept(loadNotices()),
     document.documentElement.hasAttribute("data-proactive") ? loadTodoList().then(result => {
       if (!result.available) throw new Error(t("personalUnavailable"));
@@ -495,25 +496,27 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
   if (scheduled && !Array.isArray(scheduled.schedules) || watched && !Array.isArray(watched.watches)) throw new Error(t("personalDataInvalid"));
   const view = panel;
   if (!active() || !view) return;
-  const items = scheduled?.schedules ?? [];
+  // Decision 0295: the list and its count are what is running or waiting; paused and ended tasks are in History below it.
+  const schedules = scheduled?.schedules ?? [], items = schedules.filter(schedule => taskPhase(schedule) === "live");
   // Scheduled work the copy doesn't keep (or didn't yet): said under what it does keep, in place of "No scheduled tasks".
   const missing = !scheduled || reminders?.missing === true;
   const later = () => h("p", { className: "muse-panel-note", "data-testid": "muse-tasks-away" }, needsHost());
   if (document.documentElement.hasAttribute("data-rich-pages")) {
     // Muse: reminders and repeating jobs are one list of scheduled tasks; the first three show, the rest are behind "See all"; rows open a dialog
     const tasks: ScheduledTask[] = [...(reminders?.rows ?? []).map(todo => ({ kind: "reminder" as const, todo })), ...items.map(schedule => ({ kind: "schedule" as const, schedule }))];
-    const open = (task: ScheduledTask) => openTaskDialog(task, refreshMuseAgent);
+    const open = (task: ScheduledTask) => openTaskDialog(task, refreshMuseAgent), past = pastTasks(schedules, view.past, "muse-task-history", open, scheduled?.followUps, refreshMuseAgent);
+    if (past) past.hidden = !view.tasksExpanded;
     const list = h("div", { className: "muse-task-list", id: "muse-task-list", hidden: !view.tasksExpanded },
       ...tasks.slice(0, 3).map(task => taskRow(task, task.kind === "reminder" ? `muse-reminder-${task.todo.id}` : `muse-task-${task.schedule.id}`, () => open(task))),
-      tasks.length > 3 ? h("button", { type: "button", className: "muse-tasks-all", "data-testid": "muse-tasks-all", onclick: () => openAllTasks(tasks, refreshMuseAgent) }, t("taskSeeAll")) : null,
+      tasks.length > 3 ? h("button", { type: "button", className: "muse-tasks-all", "data-testid": "muse-tasks-all", onclick: () => openAllTasks(tasks, refreshMuseAgent, schedules, scheduled?.followUps) }, t("taskSeeAll")) : null,
       !tasks.length && !reminders?.warning && !missing ? h("p", { className: "muse-panel-note", "data-testid": "muse-tasks-empty" }, t("museNoScheduled")) : null, missing ? later() : null,
       // Decision 0080: where the scheduled work runs.
       items.length ? runsOnLine() : null);
     const heading = reminders?.warning || missing ? t("automationScheduled") : t(tasks.length === 1 ? "museScheduledOne" : "museScheduledCount", { count: tasks.length });
     const disclosure = h("button", { type: "button", className: "muse-section-heading", "aria-expanded": String(view.tasksExpanded), "aria-controls": list.id, "data-testid": "muse-task-count",
-      onclick: () => { view.tasksExpanded = !view.tasksExpanded; list.hidden = !view.tasksExpanded; disclosure.setAttribute("aria-expanded", String(view.tasksExpanded)); } },
+      onclick: () => { view.tasksExpanded = !view.tasksExpanded; list.hidden = !view.tasksExpanded; if (past) past.hidden = list.hidden; disclosure.setAttribute("aria-expanded", String(view.tasksExpanded)); } },
     h("span", {}, heading), icon("expand", 16));
-    body.replaceChildren(disclosure, list);
+    body.replaceChildren(disclosure, list, ...past ? [past] : []);
     if (reminders?.warning) body.append(h("p", { className: "form-error", role: "alert" }, hostText(reminders.warning)),
       h("button", { type: "button", className: "button secondary", "data-testid": "muse-task-retry", onclick: refreshMuseAgent }, t("museRetry")));
   }
@@ -535,7 +538,8 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
   if (!count && !reminders?.warning && !missing) list.append(h("p", { className: "muse-panel-note", "data-testid": "muse-tasks-empty" }, t("museNoScheduled")));
   if (missing) list.append(later());
   if (!document.documentElement.hasAttribute("data-rich-pages")) {
-    body.replaceChildren(disclosure, list);
+    body.replaceChildren(disclosure, list, taskHistory(schedules, view.past, "muse-task-history", item => h("button", { type: "button", className: "muse-task-row past", "data-testid": `muse-task-${item.id}`,
+      onclick: () => openScheduleDetails(item.id, item.name, refreshMuseAgent, true) }, icon("clock", 16), h("span", {}, h("strong", {}, item.name), h("small", {}, scheduleSummary(item))), icon("chevron", 14)), followUpRecord(scheduled?.followUps, refreshMuseAgent)) ?? "");
     if (reminders?.warning) body.append(h("p", { className: "form-error", role: "alert" }, hostText(reminders.warning)),
       h("button", { type: "button", className: "button secondary", "data-testid": "muse-task-retry", onclick: refreshMuseAgent }, t("museRetry")));
   }
@@ -586,7 +590,7 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
 type ComputerChat = { conversation: number; chat: string; mainChat?: true };
 type ComputerAgent = { name: string; task: ComputerChat & { state: "working" | "paused" | "stopped" } | null;
   actions: (ComputerChat & { at: string; app: { name: string } | null; action: string })[] };
-const computerActions: Record<string, StringKey> = { open_app: "computerDidOpen", observe: "computerDidObserve", click: "computerDidClick", double_click: "computerDidDoubleClick",
+const computerActions: Record<string, StringKey> = { open_app: "computerDidOpen", observe: "computerDidObserve", look: "computerDidObserve", click: "computerDidClick", double_click: "computerDidDoubleClick",
   right_click: "computerDidRightClick", type: "computerDidType", press: "computerDidPress", scroll: "computerDidScroll", drag: "computerDidDrag", handoff: "computerDidHandoff",
   paused: "computerDidPause", stopped: "computerDidStop" };
 function computerActivity(agent: ComputerAgent, host: MuseHost) {

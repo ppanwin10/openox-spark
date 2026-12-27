@@ -87,6 +87,11 @@ final class DesktopAgent {
     }
 
     func run(_ message: [String: Any], locked: Bool, stopped: () -> Bool) async -> [String: Any] {
+        switch message["op"] as? String {
+        case "idle": return ["ok": true, "data": ["seconds": PersonInput.idleSeconds().rounded(), "watching": PersonInput.frontKeepsDisplayOn()] as [String: Any]]
+        case "look": return locked ? Self.failure("locked") : stopped() ? Self.failure("stopped") : await look(message)
+        default: break
+        }
         let pending = reviewed
         reviewed = nil
         if locked { return Self.failure("locked") }
@@ -107,6 +112,36 @@ final class DesktopAgent {
         case "open_app": return await openApp(message["app"] as? String ?? "", resolve: message["resolve"] as? Bool == true)
         case "act": return await act(message, stopped: stopped)
         default: return Self.failure("failed", "Unknown command.")
+        }
+    }
+
+    /// Decision 0296: an app's window read where it is, in the background. Nothing opens, comes forward, is clicked or typed, and what the person has in front keeps the keyboard.
+    /// Read away from the main actor, so an app that is slow to answer never holds up OpenOx.
+    private func look(_ message: [String: Any]) async -> [String: Any] {
+        guard AXIsProcessTrusted() else { return Self.failure("no_accessibility") }
+        let name = (message["app"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let app = NSWorkspace.shared.runningApplications.first(where: {
+            $0.activationPolicy == .regular && ($0.bundleIdentifier == name || $0.localizedName?.localizedCaseInsensitiveCompare(name) == .orderedSame)
+        }) else { return Self.failure("not_running") }
+        guard app.bundleIdentifier != Bundle.main.bundleIdentifier, app.bundleIdentifier != "com.openox.agent" else { return Self.failure("own_app") }
+        let pid = app.processIdentifier, title = message["window"] as? String, visibleTerminal = message["visibleTerminal"] as? Bool == true
+        let limit = min(max((message["maxElements"] as? NSNumber)?.intValue ?? 200, 1), 500)
+        let reading = await Task.detached(priority: .userInitiated) { BackgroundReading(pid: pid, title: title, limit: limit, visibleTerminal: visibleTerminal) }.value
+        guard var data = reading.data else { return Self.failure("no_window", reading.titles.joined(separator: "; ")) }
+        data["windows"] = reading.titles
+        return ["ok": true, "data": data]
+    }
+
+    private nonisolated struct BackgroundReading: @unchecked Sendable {
+        var data: [String: Any]?
+        var titles: [String] = []
+
+        init(pid: pid_t, title: String?, limit: Int, visibleTerminal: Bool) {
+            guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+            let windows = DesktopOutline.windows(of: app), names = windows.map(\.title)
+            titles = Array(names.filter { !$0.isEmpty }.prefix(20))
+            guard let index = DesktopOutline.pick(title, from: names) else { return }
+            data = DesktopOutline.read(app, limit: limit, visibleTerminal: visibleTerminal, behind: windows[index].window).json
         }
     }
 
@@ -708,6 +743,7 @@ enum MacUnlock {
             guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
             event.flags = flags
             event.setIntegerValueField(.eventSourceUserData, value: DesktopInput.marker)
+            PersonInput.willPost()
             event.post(tap: .cghidEventTap)
         }
     }
@@ -719,6 +755,7 @@ enum MacUnlock {
             units.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
             event.flags = []
             event.setIntegerValueField(.eventSourceUserData, value: DesktopInput.marker)
+            PersonInput.willPost()
             event.post(tap: .cghidEventTap)
         }
     }

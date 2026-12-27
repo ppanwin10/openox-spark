@@ -104,9 +104,13 @@ nonisolated struct WorkspaceClient: Sendable {
         struct Kind: Decodable, Equatable, Sendable {
             struct Note: Decodable, Equatable, Sendable {
                 let kind: String
-                let name, summary, url, section, domain, provider, connectionId, reason: String?
+                let name, summary, text, url, section, domain, provider, connectionId, reason, message, host: String?
                 let chat: Int?
-                var isUpdate: Bool { kind == "initiative" || kind == "finished" || kind == "terminal" || kind == "desktop" }
+                private static let waits = ["blocked", "expired", "failed", "stopped", "interrupted"]
+                var isUpdate: Bool { kind == "initiative" || kind == "finished" || kind == "terminal" || kind == "desktop" || Self.waits.contains(kind) }
+                var isWait: Bool { Self.waits.contains(kind) }
+                /// What it offers (unlocking the Mac, waiting again) is in the full workspace.
+                var offersMore: Bool { kind == "blocked" && reason == "locked" || kind == "expired" }
                 func updateText(_ ui: WorkspaceStrings) -> String? {
                     if kind == "desktop" {
                         switch reason {
@@ -116,7 +120,36 @@ nonisolated struct WorkspaceClient: Sendable {
                         default: return ui("I couldn’t verify a fresh view of the app. I didn’t take the next step.")
                         }
                     }
-                    guard kind == "terminal" else { return summary }
+                    let host = host ?? "", message = message.map(ui.catalog) ?? ""
+                    switch kind {
+                    case "blocked":
+                        switch reason {
+                        case "bridge": return ui("OpenOx isn’t running on \(host), so I can’t carry on yet. I’ll continue by myself once it’s open again.")
+                        case "screen": return ui("To carry on, OpenOx needs Screen Recording on \(host). Turn it on in System Settings › Privacy & Security, and I’ll continue by myself.")
+                        case "accessibility": return ui("To carry on, OpenOx needs Accessibility on \(host). Turn it on in System Settings › Privacy & Security, and I’ll continue by myself.")
+                        case "off": return ui("“Let OpenOx use this Mac” is off on \(host). Turn it on in Settings › Host and connections, and I’ll continue by myself.")
+                        case "inUse": return ui("It happened. I’ll do the last step once nobody is using \(host).")
+                        default: return ui("\(host) is locked, so I can’t carry on yet. I’ll continue by myself once it’s unlocked, so there’s no need to tell me.")
+                        }
+                    case "expired": return ui("It didn’t happen before the deadline, so I’ve stopped waiting.")
+                    case "failed":
+                        switch reason {
+                        case "approval": return ui("The next step needs your approval, which I can’t ask for in the background. Tell me to go on and I’ll ask you here.")
+                        case "stayedInUse": return ui("The computer stayed in use, so I didn’t do the last step. Tell me if you still want it.")
+                        case "typed": return ui("Someone used the computer after I typed the text, so I didn’t send it. Check it before you send it.")
+                        case "unsure": return ui("Someone used the computer as I pressed Return, so I’m not sure it was sent. Please check.")
+                        case "partway": return ui("Someone used the computer in the middle of the last step, so I stopped. Part of it may be done. Please check.")
+                        case "own": return ui("I couldn’t keep following this: \(message)")
+                        case "repeated": return ui("It failed three times in a row, so I’ve paused it: \(message)")
+                        case "ended": return ui("This task can’t go on, so it has ended: \(message)")
+                        default: return ui("A check couldn’t finish, so I’ve stopped waiting: \(message)")
+                        }
+                    case "stopped": return ui("Stopped at \(host). I won’t use it for this again until you resume it.")
+                    case "interrupted": return reason == "own" ? ui("OpenOx restarted while I was doing this, so I’m not sure it finished. Check it, and tell me if you still want it.")
+                        : ui("OpenOx restarted while I was doing this, so I’ve paused it. Check whether it happened before you resume it.")
+                    case "terminal": break
+                    default: return summary
+                    }
                     switch reason {
                     case "decision": return ui("Terminal may be waiting for your choice. I haven’t answered. I’ll keep checking.")
                     case "unchanged": return ui("Terminal showed the same text three times. I can’t tell if the task has stalled. I’ll keep checking.")
@@ -208,7 +241,8 @@ nonisolated struct WorkspaceClient: Sendable {
         }
         var needsFullView: Bool {
             if fromPerson || learned != nil { return false }
-            if let note, note.isUpdate || ["scheduled", "generation", "settings"].contains(note.kind) { return false }
+            if let note, note.isUpdate { return note.offersMore }
+            if let note, ["scheduled", "generation", "settings"].contains(note.kind) { return false }
             if kind.type == "agentContent" { return kind.items?.contains { $0.text == nil && $0.progress == nil } == true }
             return kind.schedule == nil && kind.generationRequest == nil && !["thinking", "run"].contains(kind.type)
         }

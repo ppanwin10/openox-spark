@@ -227,19 +227,29 @@ extension WorkspaceClient.ScheduledTask.Run {
 
 extension WorkspaceClient.ScheduledTask {
     func stateTitle(_ ui: WorkspaceStrings) -> String {
-        if authorization?.revokedAt != nil { return ui("Access revoked") }
+        if authorization?.revokedAt != nil || phase == .ended && outcome == "cancelled" { return ui("Stopped") }
         return switch state {
         case "paused": ui("Paused")
         case "running": ui("Running")
-        case "completed": ui("Completed")
+        case "completed": outcome == "failed" ? ui("Failed") : ui("Completed")
         case "expired": ui("Expired")
         case "pending", "active": ui("Scheduled")
         default: state
         }
     }
+    /// How often it runs and when it ends, or where one that isn't live stands.
+    func life(_ ui: WorkspaceStrings) -> String {
+        let short = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: ui.formatLocale)
+        guard phase == .live else {
+            return [stateTitle(ui), phase == .paused ? summary?.description(ui) : endedAt?.formatted(short)].compactMap { $0 }.joined(separator: " · ")
+        }
+        guard let rule = summary?.description(ui) else { return time(ui) }
+        guard let end = until?.formatted(short) else { return ui("\(rule) · until you stop it") }
+        return waits ? ui("\(rule) · ends when it happens or by \(end)") : ui("\(rule) · until \(end)")
+    }
     func time(_ ui: WorkspaceStrings) -> String {
         guard let when else { return stateTitle(ui) }
-        var style = Date.FormatStyle(date: .abbreviated, time: .shortened)
+        var style = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: ui.formatLocale)
         if let timeZone, let zone = TimeZone(identifier: timeZone) {
             style.timeZone = zone
             return "\(when.formatted(style)) · \(Self.zoneName(zone))"

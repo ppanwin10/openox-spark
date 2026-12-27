@@ -10,7 +10,7 @@ import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
 import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, personalLearningEnabled, providerSignInEnabled, talkGuideEnabled, windowViewEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
-import { chatLinkReportPath, computerFieldReceiptsEnabled, desktopProgressEnabled, taskGrantsEnabled, watchPreflightRequested } from "./config";
+import { chatLinkReportPath, computerFieldReceiptsEnabled, desktopProgressEnabled, taskGrantsEnabled, implicitPlanningEnabled, watchPreflightRequested } from "./config";
 import { dataSettingsEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
@@ -396,7 +396,7 @@ export class Host {
       ...(publicLookupEnabled() ? { publicLookup: (id: number) => Approvals.for(context.paths.state).publicLookup(id) } : {}),
       retainMovedReferences: museParityEnabled(),
       directTools: museParityEnabled(),
-      directSpaceList: !!chatLinkReportPath(), desktopProgress: desktopProgressEnabled(), watchPreflight: watchPreflightRequested(), taskGrants: taskGrantsEnabled(),
+      directSpaceList: !!chatLinkReportPath(), desktopProgress: desktopProgressEnabled(), watchPreflight: watchPreflightRequested(), taskGrants: taskGrantsEnabled(), ownSteps: implicitPlanningEnabled(),
       evidenceOnly: evidenceOnlyEnabled(), researchPages: researchPagesEnabled(), priceSummary: priceSummaryEnabled(), sourceLabels: sourceLabelsEnabled(), readableQuotes: readableQuotesEnabled(), onePassChecks: onePassChecksEnabled(), lightLongChats: lightLongChatsLimit(), fewerTurns: fewerTurnsEnabled(), clearTools: clearToolsEnabled(), evidenceGoalChecks: evidenceGoalChecksEnabled(), renderedReads: renderedReadsEnabled(),
       agentInterpretation: agentInterpretationEnabled(), continuation: continuationEnabled(), browserJobs: browserJobsEnabled(), assistantVoice: assistantVoiceEnabled(), richAnswers: richAnswersEnabled(), quickAnswers: quickAnswersEnabled(), checkedSpaces: checkedSpacesEnabled(),
       phone: phoneHostEnabled(), ...(phoneHostEnabled() ? { away: () => host.away } : {}), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), terminalProgress: terminalProgressEnabled(), computerTrust: computerTrustEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
@@ -1384,7 +1384,7 @@ export class Host {
   /** Decision 0094: a routine's note is announced by the routine's name, not by the prompt it was written from. */
   private readonly routineTitles = new Map<string, (language: "en" | "zh-Hans") => string>();
   private submitTask(foreground: boolean, id: number, text: string, attachments: string[] = [], origin?: Parameters<LinuxProfile["send"]>[3], requestID: string = crypto.randomUUID(),
-    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string,
+    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string,
     follow?: { trusted: true; title: string }, directOwner?: string, windowReview = false) {
     const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));
     // Decision 0099: a follow-through's own final step is a scheduled run that tells of its own failure; the turn an answer to a waiting card starts is the person's.

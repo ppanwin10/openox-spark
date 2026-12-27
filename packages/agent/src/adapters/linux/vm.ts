@@ -80,4 +80,6 @@ export interface HostFunctions {
   beforeModelRequest?(conversationId: number): Promise<void>;
   transientImages?(conversationId: number): TransientImage[];
   hiddenFunctions?(conversation?: number): readonly string[];
+  /** Decision 0296: the chat's current turn is the agent's own follow-up, which shows no card but a question of its own. */
+  noCards?(conversationId: number): boolean;
 }

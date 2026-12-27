@@ -236,6 +236,12 @@ export const nativePushEnabled = () => {
 };
 const milliseconds = (name: string, fallback: number) => { const value = process.env[name] ? Number(process.env[name]) : NaN; return Number.isFinite(value) && value >= 0 ? value : fallback; };
 export const routineRetryMs = () => milliseconds("OPENOX_ROUTINE_RETRY_MS", 5 * 60_000);
+/** Decision 0296: how long nobody may have used the computer before background work does (three minutes), how soon it asks again, and when a waiting last step says so. */
+export const awayMs = () => milliseconds("OPENOX_AWAY_MS", 3 * 60_000);
+export const awayRetryMs = () => milliseconds("OPENOX_AWAY_RETRY_MS", 60_000);
+export const awayTellMs = () => milliseconds("OPENOX_AWAY_TELL_MS", 2 * 60_000);
+/** Decision 0295: how soon a task whose chat is in use looks again; `OPENOX_BUSY_RETRY_MS` shortens it in tests. */
+export const busyRetryMs = () => milliseconds("OPENOX_BUSY_RETRY_MS", 60_000);
 export const routinePatienceMs = () => milliseconds("OPENOX_ROUTINE_PATIENCE_MS", 60 * 60_000);
 /** Decision 0102: how late, past its time, a routine that says where the day stands may still be written; `OPENOX_ROUTINE_LATE_MS` shortens it in tests. */
 export const routineLateMs = () => milliseconds("OPENOX_ROUTINE_LATE_MS", 3 * 60 * 60_000);

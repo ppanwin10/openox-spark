@@ -136,7 +136,7 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
         const begin = async () => {
           const profile = call.profile;
           // Decision 0106: where children are offered, the chat is a child of this one, and the link is in its own record.
-          const id = await profile.create(choice, children ? { parent: call.conversationId } : {});
+          const id = await profile.create(choice, { byAgent: true, ...children ? { parent: call.conversationId } : {} });
           // Decision 0084: what a relay chat's agent starts is relay work too, and cannot use the computer.
           context.relayInherit?.(call.conversationId, id);
           // Decision 0104: and the request a run nobody is in starts in it is not the person's either.

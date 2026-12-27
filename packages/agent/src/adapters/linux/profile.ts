@@ -33,6 +33,7 @@ import { sqliteDatabase } from "./database";
 import { digest, diskPath, diskProfileFiles, readPageAsset } from "./files";
 import { artworkThumbnail, type ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
+import { followUpFunctions } from "./follow-up-contracts";
 import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, learningDirectFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
 import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, splitUserInput, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
@@ -185,6 +186,8 @@ export interface LinuxProfileOptions {
   desktopProgress?: boolean;
   watchPreflight?: boolean;
   taskGrants?: boolean;
+  /** Decision 0297: the agent's own steps (plans, watches, Spaces, Feed, what it remembers) run without a card. */
+  ownSteps?: boolean;
   /** Decision 0074: the chat's view marks where a follow-through's own step begins. */
   clearStatus?: boolean;
   /** Decision 0076: a card the person hands back doesn't hold the person's own turn; its answer starts a new turn (onHandoff). */
@@ -435,11 +438,11 @@ export class LinuxProfile {
     this.state = join(options.directory, "state");
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
-    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, desktopProgress: options.desktopProgress === true, watchPreflight: options.watchPreflight === true, taskGrants: options.taskGrants === true, computerTrust: options.computerTrust === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
+    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, desktopProgress: options.desktopProgress === true, watchPreflight: options.watchPreflight === true, taskGrants: options.taskGrants === true, ownSteps: options.ownSteps === true, computerTrust: options.computerTrust === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
     this.workerOnly = options.taskGrants && !options.planning ? ["ox.schedule.event", "ox.todo.create", "ox.todo.list", "ox.goal.list"] : [];
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions,
       ...options.personalLearning ? learningDirectFunctions : [],
-      ...this.workerOnly.length ? ["ox.schedule.create", ...this.workerOnly] : [],
+      ...this.workerOnly.length ? ["ox.schedule.create", ...this.workerOnly] : [], ...options.followThrough && options.taskGrants ? followUpFunctions : [],
       // Decision 0082 (12b): This iPhone sets reminders (local notifications) without the proactive agent's planning.
       ...(options.phone ? [...phoneFunctions, ...options.planning ? [] : phoneTodoFunctions] : [])]
       .filter(name => this.supported.has(name) && (name !== "ox.space.list" || options.directSpaceList)
@@ -476,6 +479,7 @@ export class LinuxProfile {
   private get evidence() {
     if (!this.evidenceStore) { this.evidenceStore = new PublicEvidence(this.runtime, this.discovery); this.evidenceStore.readableQuotes = this.options.readableQuotes === true; this.evidenceStore.onePass = this.options.onePassChecks === true; this.evidenceStore.photoQuestions = this.options.assistantVoice === true && this.options.richAnswers === true; this.evidenceStore.partyTotals = this.evidenceStore.photoQuestions; this.evidenceStore.richPages = this.evidenceStore.photoQuestions; this.evidenceStore.agentInterpretation = this.options.agentInterpretation === true;
       this.evidenceStore.learnedSkills = this.options.learnedSkills === true && !!this.options.renderPage;
+      this.evidenceStore.laterWork = this.options.taskGrants === true;
       if (this.options.contextRequest) this.evidenceStore.topicScope = async id =>
         this.contextScope(this.contextByAccount ? (await this.choiceOf(id))?.connectionId : undefined);
     }
@@ -1244,7 +1248,8 @@ export class LinuxProfile {
     const evidence = this.options.evidenceOnly ? [
       ...[...evidenceReadNames].filter(([name]) => this.directNames.includes(name)).map(([name, alias]) => native(name, alias)),
       defineTool({ name: evidenceTools.route, description: "Choose this original request's public, direct or uncertain scope once. No research or effects."
-          + (this.options.evidenceGoalChecks ? " Requests to set up or change reminders, Todos, Goals, schedules or an ongoing watch (even one about public news) are direct." : "")
+          + (this.options.evidenceGoalChecks || this.options.taskGrants ? " Requests to set up or change reminders, Todos, Goals, schedules or an ongoing watch (even one about public news) are direct." : "")
+          + (this.options.taskGrants ? " So is anything the user wants later or again, or to be told when it happens or changes (\"every morning\", \"let me know if it drops below $500\", \"降价了告诉我\"): the assistant sets it up and looks up the current state itself." : "")
           + (this.options.assistantVoice && this.options.richAnswers && this.options.planning ? " So are updates the user gives about their own matter with nothing to look up (a ticket, order, appointment or application status): direct, to record it on its goal." : "")
           + (this.options.browserJobs ? " Requests to do something on a website for the user (sign in, fill a form, add to a cart, buy, book, cancel or manage an account) are act." : "")
           + (this.options.browserJobs && this.options.assistantVoice && this.options.richAnswers ? " A follow-up that checks live prices or availability on stores' own sites is act with search." : ""),
@@ -1459,7 +1464,7 @@ export class LinuxProfile {
       `The active execution limit is ${limits.activeMs / 1000} seconds, excluding service actions and handoffs; JavaScript loops are interruptible. Each execution allows ${web ? executionLimits.fetches : 0} public fetches and ${this.supported.has("ox.fs.attach") ? executionLimits.attachments : 0} transient attachments.`,
       `Output retains only the last ${limits.maxLines} lines or ${Math.floor(limits.maxBytes / 1024)} KiB. Filter large results before printing. Clipped full output is saved in a read-only conversation-local /tmp file until unload; inspect it with ox.fs.read/grep. File pagination is a separate limit.`,
     ].join("\n\n");
-    return `${entry}\n\n${executeGuidance({ catalog: functionCatalog(this.names),
+    return `${entry}\n\n${executeGuidance({ catalog: functionCatalog(this.names, this.options.ownSteps),
       timeoutSeconds: limits.activeMs / 1000, maxLines: limits.maxLines, maxBytes: limits.maxBytes, maxFetches: web ? executionLimits.fetches : 0,
       maxTransientAttachments: this.supported.has("ox.fs.attach") ? executionLimits.attachments : 0, canCancelLoops: true })}`;
   }
@@ -1534,7 +1539,7 @@ export class LinuxProfile {
   private async invoke(id: number, name: string, args: unknown, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>, execution: ExecutionBudget, dispatch: ScriptCall, requestID: string) {
     if (this.options.clearTools) args = withAliases(name, args);
     const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true, computerTrust: this.options.computerTrust === true, nonblockingHandoffs: this.options.nonblockingHandoffs === true,
-      desktopProgress: this.options.desktopProgress === true, watchPreflight: this.options.watchPreflight === true, taskGrants: this.options.taskGrants === true, clearTools: this.options.clearTools === true });
+      desktopProgress: this.options.desktopProgress === true, watchPreflight: this.options.watchPreflight === true, taskGrants: this.options.taskGrants === true, ownSteps: this.options.ownSteps === true, clearTools: this.options.clearTools === true });
     if (this.options.browserJobs && this.live(id).evidenceMode === "act") {
       if (fn === "ox.web.browser.executeScript") throw new OxError("permission_denied", "Browser jobs do not run raw page scripts. Use ox.web.browser.interact to click, type, select or press, and ox.web.browser.readText or getPageState to read the page.");
       if (fn === "ox.web.browser.showPage") throw new OxError("permission_denied", "In a browser job, hand the page to the user with ox.web.browser.waitForUserInteraction (or signIn/humanCheck) so they can take over and hand back; do not just show the page.");
@@ -1613,6 +1618,8 @@ export class LinuxProfile {
 
   private async ask(id: number, request: PromptRequest, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>, release?: (title: string) => void): Promise<PromptAnswer> {
     if (this.options.functions?.taskTools?.(id)) throw new OxError("permission_denied", "Skipped: this operation is outside the task authorization.");
+    if (!step.name.startsWith("ox.user.") && this.options.functions?.noCards?.(id)) throw new OxError("permission_denied", "This needs the user's approval or their hand, and a follow-up of yours shows no card, so it wasn't done.",
+      "Leave it. Say in one sentence what is ready and what is left, so that they can ask for it.");
     const live = this.live(id);
     if (live.prompt?.handedOff) {
       throw new OxError("conflict", `A card is already waiting for the person: "${live.prompt.title ?? "Browser"}". Nothing was asked.`,
@@ -2206,7 +2213,8 @@ export class LinuxProfile {
     });
   }
 
-  async create(choice?: ModelChoice, options: { temporary?: boolean; taskWorker?: true; lineage?: number[]; mainChat?: true; backgroundGoal?: string; discoveryRun?: true; parent?: number } = {}) {
+  /** `byAgent`: the agent opened it, so its first message isn't the person's. */
+  async create(choice?: ModelChoice, options: { temporary?: boolean; taskWorker?: true; lineage?: number[]; mainChat?: true; backgroundGoal?: string; discoveryRun?: true; parent?: number; byAgent?: true } = {}) {
     if (options.mainChat && options.temporary) throw new OxError("invalid_argument", "Main chat cannot be temporary.");
     if (options.backgroundGoal && (options.mainChat || options.temporary)) throw new OxError("invalid_argument", "A background Goal check is not a Main or temporary conversation.");
     const model = choice && this.modelReference(choice);
@@ -2220,12 +2228,13 @@ export class LinuxProfile {
         const presentation = await tx.doc(ConversationPresentation, id);
         presentation.visible = true;
         presentation.title = "";
-        (await tx.doc(ConversationApplicationMetadata, id)).fields = { createdAt: Date.now() / 1000 - referenceSeconds, ...(options.temporary ? { temporary: true } : {}),
+        (await tx.doc(ConversationApplicationMetadata, id)).fields = { createdAt: Date.now() / 1000 - referenceSeconds, outside: false, ...(options.temporary ? { temporary: true } : {}),
           ...(options.taskWorker && options.temporary ? { taskWorker: true } : {}),
           ...(options.mainChat ? { mainChat: true } : {}),
           ...(options.backgroundGoal ? { backgroundGoal: options.backgroundGoal } : {}),
           ...(options.discoveryRun ? { discoveryRun: true } : {}),
           ...(options.parent !== undefined ? { parent: options.parent } : {}),
+          ...(options.byAgent ? { byAgent: true } : {}),
           ...(options.lineage?.length ? { lineage: options.lineage } : {}) };
       } }, context);
     await this.runtime.files.createConversation(conversation.id);
@@ -2724,6 +2733,8 @@ export class LinuxProfile {
    * so a reply that lands meanwhile is never marked read without being seen. */
   async postNotice(id: number, notice: Record<string, string | number>, options: { keepRead?: boolean } = {}) {
     const conversation = await this.handle(id);
+    // What a task found came from a page or a window.
+    if (notice.kind === "finished") await this.markOutside(id);
     const entry = { kind: followNoticeKind, data: { followThrough: notice } };
     if (options.keepRead !== true) await conversation.submit({ type: "write", requestId: crypto.randomUUID(), entry }, context);
     else {
@@ -2966,6 +2977,31 @@ export class LinuxProfile {
     return parts.slice(-limit);
   }
 
+  /** Decision 0297: whether this chat holds anything from outside (a page, an app, a file, a connector, a command, another chat). One made before this was noted may. */
+  async readOutside(id: number) {
+    const fields = (await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context))?.fields;
+    return fields?.outside !== false || fields.importedFrom !== undefined;
+  }
+  async markOutside(id: number) {
+    if (!await this.readOutside(id)) await this.runtime.harness.commit(async tx => { (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields.outside = true; }, context);
+  }
+
+  /** Decision 0296: what the person wrote in this chat, newest first and past a long reply's steps. What the agent put there isn't theirs: a task's run, the last step of its own
+   * follow-up, what it goes on with. A chat it opened begins with its words too, so there only the message being answered counts, when that is theirs (`answering`). */
+  async personTexts(id: number, limit: number, answering: boolean) {
+    const fields = (await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context))?.fields ?? {};
+    const theirs = !["byAgent", "parent", "discoveryRun", "backgroundGoal"].some(key => fields[key] !== undefined), most = theirs ? limit : answering ? 1 : 0;
+    const marks = await this.messageMarks(id), texts: string[] = [];
+    let cursor, read = 0;
+    while (texts.length < most && read < 5_000) {
+      const page = await this.runtime.conversations.history(this.reference(id), 100, cursor);
+      for (const record of page.items) texts.push(...visibleMessageParts(record, marks.get(record.id as number)).filter(part => part.role === "user").map(part => part.text));
+      read += page.items.length;
+      if (!(cursor = page.next)) break;
+    }
+    return texts.slice(0, most);
+  }
+
   async reviewLearnedSkills(since = Date.now() - (this.options.personalLearning ? historyLimits.lookback : 24 * 3_600_000)) {
     const history = this.history();
     if (!history) return;
@@ -3143,6 +3179,7 @@ export class LinuxProfile {
     if (current && !current()) return false;
     if (this.options.personalLearning && !this.options.personalLearning(id, text)) this.live(id).learning = undefined;
     const files = attachments.map(path => canonical(path));
+    if (files.length) await this.markOutside(id);
     const content = files.length ? `${text}\n\n${files.map(path => `[Attachment: ${path}]`).join("\n")}` : text;
     try {
       const input = { type: "input", requestId, whenBusy: "steer", whenIdle: "reject", content: steerContent(content), entry: { kind: steerKind, data: { version: 1 } } } as const;
@@ -3251,6 +3288,7 @@ export class LinuxProfile {
     let admitted = false;
     try {
       const conversation = await this.handle(id);
+      if (attachments.length) await this.markOutside(id);
       const agent = await this.runtime.harness.snapshot(AgentDoc, id as ConversationId, context);
       submission?.verifyModel?.(agent?.model, agent?.thinkingLevel);
       if (!agent?.model || !this.options.models.getModel(agent.model.provider, agent.model.modelId)) throw new Error("Choose an available model for this conversation");
@@ -3540,13 +3578,19 @@ export class LinuxProfile {
     const local = zone ? new Intl.DateTimeFormat("en-CA", { timeZone: zone, dateStyle: "full", timeStyle: "long" }).format(state?.planning?.sentAt ?? Date.now()) : null;
     return [
       "Conversational planning is enabled. Capture the user's clear future commitments, not speculative mentions or ordinary discussion. Use native Todo tools for concrete tasks/reminders and Goal tools for durable outcomes. Only an original returned save receipt proves success.",
-      ...(this.options.assistantVoice ? ["When the user asks you to do something later (check a price again, look something up, compare, report back), that is your work, not their Todo: call ox_schedule_create with frequency once, a future fireAt in the user's time zone, conversation current, and a prompt that does the check and reports the result here. Then confirm the day and time in one short sentence. Use Todos only for things the user will do themselves.",
+      ...(this.options.assistantVoice ? ["When the user asks you to do something later (check a price again, look something up, compare, report back), that is your work, not their Todo: call ox_schedule_create with " + (this.options.taskGrants ? "their words in request, " : "") + "frequency once, a future fireAt in the user's time zone, conversation current, and a prompt that does the check and reports the result here. Then confirm the day and time in one short sentence. Use Todos only for things the user will do themselves.",
         "If the user asks for a follow-up check or a daily watch but gives no time of day (\"tomorrow morning\", \"once a day\"), don't create it yet: ask one short question and offer two likely times as tappable links on their own line, for example [9 AM](#/say?t=9%20AM) [10 AM](#/say?t=10%20AM). Create it when they answer."] : []),
-      ...(this.options.assistantVoice && this.options.richAnswers ? ["Follow through without being asked, like a good assistant: when something the user is waiting on will be known later and your tools can check it (a price or stock change, a public order, visa or application status page, an announced result or opening), set a one-time check yourself with ox_schedule_create (frequency once, conversation current, within the next 7 days, a prompt that checks and reports back here) and tell them when in one short sentence, for example \"今晚 8:30 我再查一下\". "
+      ...(this.options.assistantVoice && this.options.richAnswers ? ["Follow through without being asked, like a good assistant: when something the user is waiting on will be known later and your tools can check it (a price or stock change, a public order, visa or application status page, an announced result or opening), set a one-time check yourself with "
+        + (this.followUps ? "ox_followUp_start (firstAt when there may be news, what to look for, and what to tell them then); it stays quiet unless there is something they need to know. "
+          : "ox_schedule_create (frequency once, conversation current, within the next 7 days, a prompt that checks and reports back here) and tell them when in one short sentence, for example \"今晚 8:30 我再查一下\". ")
         + "Don't set checks for things only the user can see (their email, texts or accounts you can't reach); ask them to tell you instead. Keep at most three pending checks in a chat. "
-        + "When the matter resolves (the user says it's done or arrived, or a check finds the answer), remove the pending check with ox_schedule_delete and mention in a few words that it's no longer needed."] : []),
+        + (this.followUps ? "When the matter resolves, stop it with ox_followUp_stop."
+          : "When the matter resolves (the user says it's done or arrived, or a check finds the answer), remove the pending check with ox_schedule_delete and mention in a few words that it's no longer needed.")] : []),
       ...(this.options.assistantVoice && this.options.richAnswers ? ["For a reminder the user asks for on a known day without a time, don't ask: use 9:00 AM that day for this reminder only (localDueAt with that time and the user's time zone), confirm it in one sentence and add \"Want a different time, just let me know.\" This never sets a permanent default.",
-        "When the user explicitly asks you to watch or keep checking something (\"盯着\", \"check every day\", \"keep an eye on\", \"track\"), set it up now: check the current state, then create the Goal and a schedule at the time they gave (or 9:00 AM daily in their time zone), and say when the next check runs. For a bare \"let me know if/when\" request (a price drops below a number, something comes back in stock or opens), check the current state now and report it in a sentence or two. If the condition isn't met yet, end with one tappable link that agrees to keep watching, phrased as the user would say it, for example [Yes, watch for under $500](#/say?t=Yes%2C%20watch%20for%20under%20%24500), instead of asking for a time. When the user agrees, create the Goal and a daily schedule at 9:00 AM in their time zone without asking a time, and say when the next check runs."] : []),
+        this.options.taskGrants ? "When the user asks you to watch or keep checking something, or to tell them if or when something happens (\"盯着\", \"check every day\", \"keep an eye on\", \"track\", \"let me know when\"), set it up now as a task; don't ask whether to. Check the current state first, then call ox_schedule_create. "
+          + "For one thing to happen (a price below a number, back in stock, an answer), give a condition, no operations and a deadline that fits, up to 30 days: it looks by itself and ends when that happens. For news or a report every day or week, use the time they gave, or 9:00 AM daily in their time zone, with operations readWeb and notify. "
+          + "Say what the state is now and when it looks next. Don't create a Goal for this; a Goal with its own daily check (goalId) is for an outcome the user is working toward."
+          : "When the user explicitly asks you to watch or keep checking something (\"盯着\", \"check every day\", \"keep an eye on\", \"track\"), set it up now: check the current state, then create the Goal and a schedule at the time they gave (or 9:00 AM daily in their time zone), and say when the next check runs. For a bare \"let me know if/when\" request (a price drops below a number, something comes back in stock or opens), check the current state now and report it in a sentence or two. If the condition isn't met yet, end with one tappable link that agrees to keep watching, phrased as the user would say it, for example [Yes, watch for under $500](#/say?t=Yes%2C%20watch%20for%20under%20%24500), instead of asking for a time. When the user agrees, create the Goal and a daily schedule at 9:00 AM in their time zone without asking a time, and say when the next check runs."] : []),
       ...(this.options.planning?.quietDiscovery?.() ? ["Quiet discovery is enabled. Before finishing an ordinary chat with a concrete, useful next step, use ox_discovery_propose to keep it as a private Idea in the user's language; don't make the user ask to Generate. When a requested public bulletin also reports a meaningful change, include its inspected URL and one complete verbatim sentence in the tool's source field, then cite it in your answer. Never invent evidence, nominate filler, use sensitive or chat-only material, or nominate after a refusal. When creating a genuinely requested Goal, include a useful suggestedStep if there is one. Neither an Idea nor a saved Goal starts work; do not activate a watch for a passing mention."] : []),
       ...(this.options.publicLookup ? ["An information request is not a request to inspect personal plans. Do not list Tasks or Goals to interpret an unfamiliar name or acronym; ask what the user means if the scope is unclear."] : []),
       zone ? `User time zone: ${zone}. This input's user-local date and time: ${local}. Resolve tomorrow in this zone, not the remote Host's timestamp zone.`
@@ -3556,7 +3600,8 @@ export class LinuxProfile {
         ? "Say the actual day, time and zone; the saved reminder shows in Tasks by itself, so don't look up a link, files or logs for it and finish right after confirming; edits"
         : "Show the real task link and actual time/zone; edits") + " and cancellation keep the original object and revision. Refer to saved tasks, Goals and schedules by their title, time and frequency; don't show internal IDs, revisions or receipt fields unless the user asks for them. After setting up a Goal watch, say when its next check runs.",
       "Saving a Goal starts no work and never completes the outcome. Only explicit continuing or periodic research delegation can request authorized daily follow-through; do not activate old Goals or create work from opening a page. Model, scope, cost/step bounds and permission checks still apply. A queued notification is not a displayed or read reminder.",
-      "For an explicit continuing public-research delegation, create the Goal then call ox_schedule_create with its goalId and explicit user timeZone. " + (this.options.assistantVoice ? "Use frequency:daily with the user's stated hour/minute; if they gave no time, ask first as described above. To change an existing watch's time, pause the old schedule with ox_schedule_enable (enabled false) before creating the replacement, so it never runs twice." : "Use frequency:daily with a stated hour/minute, or frequency:interval and intervalSeconds:86400 for one check per day without an invented clock time.") + " If the user gives an end date or duration (for example \"through November 26\"), pass deadline as the end of that day in the user's time zone (ISO 8601 with offset); never describe an end date the saved schedule does not have. When the delegation watches for new items or changes, also check the public source once now in this conversation with public search and page reads (not the interactive browser) before finishing, and tell the user the current baseline (the latest relevant item and its date, or that you could not read it), so later checks are understood as reporting only what is new. The tool itself presents the required exact standing-confirmation UI before enabling any work; invoke it to obtain that consent rather than asking a preliminary conversational confirmation or ending with a prose proposal. Honor the tool's approval/denial and actual receipt. The current conversation's selected model is pinned. Do not silently use the global default or create an unbound schedule instead.",
+      "For an explicit continuing public-research delegation, create the Goal then call ox_schedule_create with its goalId and explicit user timeZone. " + (this.options.assistantVoice ? "Use frequency:daily with the user's stated hour/minute; if they gave no time, ask first as described above. To change an existing watch's time, delete the old schedule with ox_schedule_delete before creating the replacement, so it never runs twice." : "Use frequency:daily with a stated hour/minute, or frequency:interval and intervalSeconds:86400 for one check per day without an invented clock time.") + " If the user gives an end date or duration (for example \"through November 26\"), pass deadline as the end of that day in the user's time zone (ISO 8601 with offset); never describe an end date the saved schedule does not have. When the delegation watches for new items or changes, also check the public source once now in this conversation with public search and page reads (not the interactive browser) before finishing, and tell the user the current baseline (the latest relevant item and its date, or that you could not read it), so later checks are understood as reporting only what is new. " + (this.options.ownSteps ? "It starts without a card, since the user asked for it: don't ask a preliminary confirmation or end with a proposal, and go by the actual receipt."
+        : "The tool itself presents the required exact standing-confirmation UI before enabling any work; invoke it to obtain that consent rather than asking a preliminary conversational confirmation or ending with a prose proposal. Honor the tool's approval/denial and actual receipt.") + " The current conversation's selected model is pinned. Do not silently use the global default or create an unbound schedule instead.",
     ].join("\n\n");
   }
 
@@ -3568,18 +3613,27 @@ export class LinuxProfile {
     return computerUsePlaybook.trim();
   }
 
+  /** Decision 0296: the agent has follow-ups of its own, apart from the user's tasks. */
+  private get followUps() { return this.options.followThrough === true && this.options.taskGrants === true; }
+
   private recurringTaskPrompt() {
-    return "Ongoing work repeats by default. Create a schedule with the requested frequency and trigger. Use the user's deadline if provided; otherwise it runs until revoked. Include all needed operations: readTodos, readGoals, createTodo (no reminder), notify, observeWindow or scrollWindow. For a window, observe with screenshot false first and include its ID. One task review covers recurrences. Never delegate arbitrary input, credentials, transfers, payment or deletion. Explain unsupported actions instead of promising them.";
+    return "A task is something the user asks for: a reminder, work at set times, or something to watch for them. Asking for it is the approval, so never ask whether to create it. "
+      + "Create it with ox_schedule_create, with their own words for it in request, then say in one sentence what it does, when or how often, and when it ends. The chat shows the same, and they can change, pause or delete it in their task list. "
+      + "To watch for one thing, give a condition and leave operations out: it ends at the first match. For work at set times or for every new match, list all the operations it needs: readWeb (search and public pages), readTodos, readGoals, createTodo (no reminder), notify, observeWindow or scrollWindow; "
+      + "for a window, observe it with screenshot false first and include its ID. Use the user's deadline if provided; otherwise repeating work runs until they stop it. Never delegate arbitrary input, credentials, transfers, payment, sending or deletion. Explain unsupported actions instead of promising them. "
+      + "To change one, create it again with replaces and its id. When a task is no longer needed, delete it with ox_schedule_delete; don't leave it paused."
+      + (this.followUps ? " What you decide to follow up on yourself is never a task; see follow_through." : "");
   }
 
   private followThroughPrompt() {
     const create = this.directNames.includes("ox.schedule.create") ? "ox_schedule_create" : "ox.schedule.create", list = this.directNames.includes("ox.schedule.list") ? "ox_schedule_list" : "ox.schedule.list";
     const untilDone = this.options.followThroughUntilDone === true;
+    if (this.followUps) return this.followUpPrompt();
     return [
       "Follow through on what the user asks, the way a dependable assistant would.",
-      ...this.options.taskGrants ? ["Only for an explicit one-time wait, set finishAfterFirst true. The final step, asked and Keep waiting below apply only to that single-use case, never to ongoing work."] : [],
+      ...this.options.taskGrants ? ["The final step, asked and Keep waiting below apply only to one wait, never to work that repeats."] : [],
       "When the user tells you to do something (\"tell the agent …\", \"send it\", \"reply to …\"), do it; don't ask whether they want you to. Cards for final send, pay, order, book and delete steps, Terminal commands and the user's own Ask rules appear by themselves, so don't ask in text first.",
-      `When the step can only happen after something else finishes or changes (an app or agent finishes, a download completes, a page changes) and your tools can check it, look now. If it's already true, do the step now. If not, set up a follow-through: call ${create} with frequency interval, intervalSeconds 60 (up to 600 for slow things), a condition saying what must be true, ${untilDone ? "the user's deadline if they gave one (within 24 hours; leave it out otherwise, and it waits 24 hours)" : "a deadline within 24 hours (2 hours from now if the user gave none)"}, conversation current, and a self-contained prompt with the exact final step, including the full text to type or send. Then tell the user in one plain sentence what you're waiting for and that you'll do it and tell them here, without naming follow-throughs, schedules or checks. Ox checks quietly, does the step in this chat once the condition is met, tells the user if it gets blocked (for example the Mac is locked) and carries on by itself once it's unblocked.`,
+      `When the step can only happen after something else finishes or changes (an app or agent finishes, a download completes, a page changes) and your tools can check it, look now. If it's already true, do the step now. If not, set up a follow-through: call ${create} with frequency interval, intervalSeconds 60 (up to 600 for slow things), a condition saying what must be true, ${untilDone ? `the user's deadline if they gave one (${this.options.taskGrants ? "within 30 days" : "within 24 hours"}; leave it out otherwise, and it waits 24 hours)` : "a deadline within 24 hours (2 hours from now if the user gave none)"}, conversation current, and a self-contained prompt with the exact final step, including the full text to type or send. Then tell the user in one plain sentence what you're waiting for and that you'll do it and tell them here, without naming follow-throughs, schedules or checks. Ox checks quietly, does the step in this chat once the condition is met, tells the user if it gets blocked (for example the Mac is locked) and carries on by itself once it's unblocked.`,
       ...untilDone && this.options.watchPreflight ? [
         "Only for a Terminal line the user explicitly requested, first observe the intended window with screenshot false in this request. Include asked with app Terminal, that exact single line from prompt, and key Enter. Name Terminal in the condition. A one-use approval is shown before starting. Never include credentials, approvals, choices or unrelated steps. If denied, expired or unavailable, do not substitute a weaker wait or promise delivery. A new request needs a new check.",
       ] : untilDone ? [
@@ -3598,6 +3652,23 @@ export class LinuxProfile {
         `For a Terminal watch, name Terminal in the condition. On a status question consult ${list}: terminalCheck.at is the last observation time in milliseconds, unlockedByHost is true only for a confirmed unlock during that check, and range is the verified visible text coverage. A visible-tail can omit content. Never infer an unlock, progress or completion from a title, missing file or successful timer tick.`,
         "Report a waiting decision in the user's chat. If asked for details, look again and explain the current choices. A ready check is not proof the final action happened. Only use asked for the exact user's step, never for approving prompts or decisions on screen. System permissions and credentials stay with the user.",
       ] : [],
+    ].join("\n");
+  }
+
+  /** Decision 0296: the agent follows up by itself, without a task, a card or a word unless the user needs to know. */
+  private followUpPrompt() {
+    return [
+      "Follow through on what the user asks, the way a dependable assistant would.",
+      "When the user tells you to do something (\"tell the agent …\", \"send it\", \"reply to …\"), do it; don't ask whether they want you to. Cards for final pay, order, book and delete steps, for sending somewhere new and for the user's own Ask rules appear by themselves, so don't ask in text first.",
+      "When something from this chat will finish or change later and the user would want it followed (another agent, a build, a download, an order, a page), look now. If it's already true, do the step now. If not, start a follow-up by yourself with ox_followUp_start: where to look and what must be true, and what to do then, with the full text of anything to tell or send. "
+        + "It is your own work, so don't ask about it and don't make it a task. Mention it only if they would wonder, in a few words, without naming follow-ups, schedules or checks. If you say you'll get back to them, or they asked you to tell them, set promised.",
+      "It looks without touching the user's computer, so it never disturbs them. It speaks up only for what needs them: it finished and they're waiting for it, a question only they can answer, something important they haven't seen. If they have already seen or dealt with it, it ends without a word.",
+      "Keep one follow-up per matter. Stop it with ox_followUp_stop as soon as it no longer matters.",
+      ...this.options.followThroughUntilDone ? ["When the user's own message asked for the last step (\"wait until it's finished, then send this\"), add asked with the app, the exact text copied from their message, and the key that sends it (then must hold the text exactly). That step then runs without a card, once nobody is using the computer: type the text, then press the key once, with nothing else in that app before or between (a click, scroll or other key there makes it ask). "
+        + "If they told you to send a line in Terminal that you wrote (\"wait until it's finished, then send the prompt\"), set it up with ox_schedule_create instead, with their words in request and the line in asked: they're shown it once, now, and it's then sent without asking again. What deletes or acts as administrator always asks when its time comes, so leave asked out and tell them."] : [],
+      "Never say you're watching, waiting or will do something later unless you started a follow-up or a task in this turn: once you reply, nothing else runs. You can't wait or sleep inside a step.",
+      "When the user asks whether something you follow is done, check it with ox_followUp_list and look again before answering. If one ran out of time and they still want it, look now; if it isn't done, start it again. Don't ask whether to keep going.",
+      "To read an app's window while the user may be working, use ox_computer_observe with app (and window): it reads in the background. Never infer progress or completion from a title, a missing file or a finished timer. System permissions and credentials stay with the user.",
     ].join("\n");
   }
 

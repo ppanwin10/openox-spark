@@ -2,7 +2,7 @@ import { explain, needsModelChange, reachOf, runFix } from "./explain";
 import { ConnectionMonitor, HostAwayError, isNetworkError, type Power, type ProbeKind } from "./connection";
 import { connectionCard, interruptionLine, renderPill, say, type ConnectionEnv } from "./connection-ui";
 import { h, icon, loader, type IconName } from "./dom";
-import { closeOpen, copyText, patchMarkdown, type Resolve } from "./markdown";
+import { closeOpen, copyText, markdown, patchMarkdown, type Resolve } from "./markdown";
 import { firstRun } from "./onboarding";
 import { modelLabel, openModelPicker } from "./model-picker";
 import { connectionIssue, connectionName, offered, providerFor, recentChoices, sameConnection, selectable, unavailableName } from "./model-selection";
@@ -14,7 +14,7 @@ import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOp
 import { failedMethod, keptRead, pausePageReads, pendingPagePaint, readOnly, retireWorkspaceViews, setReadOnly, sheet, watchConnection, writingToHost, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile, type NativeShell } from "./client";
 import { phoneKit } from "./overlay-kit";
-import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
+import { avatar, cachedSchedules, cachedSkills, editSchedule, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, clearSignOutCheck, closeSettings, focusModelConnection, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
   pendingSettingsVerification, reflowSettings, settingsHeading, showConnector, workspaceAppearance, type SettingsHost, type SettingsTab, type Provider } from "./settings";
 import { answeredCard, answerNote, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
@@ -127,9 +127,9 @@ type Entry = { path: string; name: string; kind: "file" | "directory"; size: num
 type Invocation = { id: string; name: string; purpose: string; args: { source?: string; path?: string; from?: string }; outcome: Record<string, { _0?: unknown }> };
 type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "space"; id: string } | { name: "goals" | "feed" | "ideas"; id: string | null };
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
-  | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
+  | { name: "files"; path: string } | { name: "schedules"; change?: string } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
-type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number; url?: string;
+type FollowNote = { kind: string; reason?: string; message?: string; text?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number; url?: string;
   section?: string; domain?: string; provider?: string; connectionId?: string;
   /** Decision 0100: a pause at the limit (`cause`, what was used and what the limit was) and a run cut short (`at` is when it was last seen working). */
   cause?: string; steps?: number; workedMs?: number; limitMs?: number; limitSteps?: number };
@@ -646,7 +646,7 @@ function parseRoute(): Route {
   if (name === "library" && museMode()) { const section = rest[0] ?? "spaces"; return { name, section: isLibrarySection(section) ? section : "spaces" }; }
   if (name === "spaces" && rest[0] && museMode()) return { name: "space", id: decodeURIComponent(rest[0]) };
   if (name === "files") return { name: "files", path: normalize(rest.map(part => decodeURIComponent(part)).join("/")) };
-  if (name === "schedules") return { name };
+  if (name === "schedules") return { name, .../^[0-9A-F-]{36}$/i.test(rest[0] ?? "") ? { change: rest[0] } : {} };
   if (name === "activity") return { name: "automations", id: rest[0] === "watches" ? rest[1] || null : null };
   if (name === "home") return { name };
   if (name === "review") return { name, id: rest[0] || null, tab: "suggestions" };
@@ -989,6 +989,19 @@ async function loadMainChat() {
   if (result.id !== null && (!Number.isSafeInteger(result.id) || result.id < 0)) throw new Error(t("personalDataInvalid"));
   state.mainChatID = result.id;
 }
+/** The Main chat began after this device's copy was kept (0105), or on another device: a page still waiting for one shows it in place, as the first message sent
+ * here does, with what's being written. */
+function enterMain() {
+  const { route, mainChatID: id } = state;
+  if (id === null || route.name !== "chat" || !route.main || route.id !== null || transferring() || !app.querySelector(".shell")) return;
+  const key = draftKey();
+  for (const kept of [state.drafts, state.draftModels] as Map<string, unknown>[]) if (kept.has(key)) { kept.set(String(id), kept.get(key)); kept.delete(key); }
+  state.route = { ...route, id };
+  if (moveComposerDown()) transcriptRoot?.replaceChildren();
+  renderConversationHeader();
+  void loadServices(id).catch(() => {});
+  void loadView().then(() => scrollToEnd(false));
+}
 let pinsRequest = 0;
 let pinsTimer: ReturnType<typeof setTimeout> | undefined;
 let visibilityTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1024,6 +1037,7 @@ async function loadConversations() {
     state.conversationsStatus = "ready";
     conversationsLoaded = true;
     if (museMode() && state.mainChatID === null && state.conversations.length) await loadMainChat();
+    enterMain();
     if (!unchanged) renderSidebarList();
   } catch (error) {
     if (request === conversationsRequest) {
@@ -3272,7 +3286,13 @@ function renderMain(parked?: HTMLTextAreaElement) {
   else if (state.route.name === "connectors") showConnectorsPage();
   else if (state.route.name === "desktop") { if (desktopAvailable()) renderDesktop(pageHost, desktopControlRequested); else go("#/main", true); desktopControlRequested = false; }
   else if (state.route.name === "files") renderFiles(state.route.path);
-  else if (state.route.name === "schedules") { if (state.watches?.available) void renderAutomations(pageHost, null); else void renderSchedules(pageHost); }
+  else if (state.route.name === "schedules") {
+    const { change } = state.route;
+    // The link is used once: a reload shows the list.
+    if (change) { state.route = { name: "schedules" }; history.replaceState(null, "", "#/schedules"); }
+    if (state.watches?.available) void renderAutomations(pageHost, null); else void renderSchedules(pageHost);
+    if (change) void changeTask(change).catch(failed);
+  }
   else if (state.route.name === "todos" || state.route.name === "inbox") void renderPersonal(pageHost, state.route.name, state.route.id);
   else if (state.route.name === "review") void renderReview(pageHost, state.route.id, state.route.tab);
   else if (state.route.name === "automations") void renderAutomations(pageHost, state.route.id);
@@ -5495,32 +5515,40 @@ function cachedBlock(block: Block, signature: string, build: (previous?: HTMLEle
 }
 
 let schedulesRequested = false;
-function createdSchedules(block: Block) {
-  return ((block.kind.trace as Trace | undefined)?.entries ?? []).flatMap(entry => {
-    const result = entry.invocation?.name === "ox.schedule.create" ? entry.invocation.outcome.succeeded?._0
-      : entry.invocation?.name === "ox_schedule_create" ? directScheduleCreated(entry.invocation.outcome.succeeded?._0) : undefined;
-    return result && typeof result === "object" && typeof (result as { id?: unknown }).id === "string" ? [result as { id: string; name?: string }] : [];
-  });
-}
-/** Decision 0057: a follow-through the agent set up with the direct tool shows its card in the chat, with its state and Stop. */
-function directScheduleCreated(output: unknown) {
-  if (typeof output !== "string") return undefined;
-  try {
-    const value = JSON.parse(output) as { id?: unknown; name?: unknown; followThrough?: unknown; taskOperations?: unknown };
-    return (value.followThrough === true || Array.isArray(value.taskOperations)) && typeof value.id === "string"
-      ? { id: value.id, ...(typeof value.name === "string" ? { name: value.name } : {}) } : undefined;
-  } catch { return undefined; }
-}
-
-function scheduleRow(key: string, created: { id: string; name?: string }) {
+/** The tasks there are, read once a chat needs them. */
+function listedSchedules() {
   const list = cachedSchedules();
   if (!list && !schedulesRequested) {
     schedulesRequested = true;
     void loadSchedules().then(() => renderConversation(), () => {});
   }
-  const schedule = list ? list.find(row => row.id === created.id) ?? null : undefined;
-  const signature = JSON.stringify([created, runsOn()?.text ?? null, schedule === undefined ? "loading" : schedule && [schedule.name, schedule.state, schedule.recurrence, schedule.summary, schedule.authorization?.revokedAt,
-    ...schedule.followThrough ? [schedule.followThrough.blocked, schedule.deadline, schedule.followThrough.asked ?? null] : []]]);
+  return list;
+}
+/** Decision 0296: the chat shows a card for each task the person asked for, which carries their words. One from an earlier version shows while it is still in their list: what the agent had set up for itself isn't. */
+function createdSchedules(block: Block) {
+  return ((block.kind.trace as Trace | undefined)?.entries ?? []).flatMap(entry => {
+    const name = entry.invocation?.name, direct = name === "ox_schedule_create";
+    if (!direct && name !== "ox.schedule.create") return [];
+    const value = scheduleCreated(entry.invocation!.outcome.succeeded?._0);
+    if (!value || typeof value.id !== "string") return [];
+    if (typeof value.request !== "string") {
+      if (direct && value.followThrough !== true && !Array.isArray(value.taskOperations)) return [];
+      const list = listedSchedules();
+      if (list ? !list.some(row => row.id === value.id) : value.followThrough === true) return [];
+    }
+    return [{ id: value.id, ...(typeof value.name === "string" ? { name: value.name } : {}) }];
+  });
+}
+function scheduleCreated(output: unknown): { id?: unknown; name?: unknown; request?: unknown; followThrough?: unknown; taskOperations?: unknown } | null {
+  let value = output;
+  if (typeof output === "string") try { value = JSON.parse(output); } catch { return null; }
+  return value && typeof value === "object" ? value : null;
+}
+
+function scheduleRow(key: string, created: { id: string; name?: string }) {
+  const list = listedSchedules(), schedule = list ? list.find(row => row.id === created.id) ?? null : undefined;
+  const signature = JSON.stringify([created, runsOn()?.text ?? null, schedule === undefined ? "loading" : schedule && [schedule.name, schedule.state, schedule.phase, schedule.endedAt, schedule.deadline, schedule.lastOutcome, schedule.recurrence, schedule.summary, schedule.authorization?.revokedAt,
+    ...schedule.followThrough ? [schedule.followThrough.blocked, schedule.followThrough.asked ?? null] : []]]);
   const cached = blockCache.get(key);
   if (cached && cached.signature === signature) return cached.element;
   const element = scheduleCard(created, schedule, cached?.element as HTMLButtonElement | undefined);
@@ -5917,7 +5945,8 @@ function itemKey(item: Item) {
   return `page:${JSON.stringify(item.page)}:${item.page ? isPageOpen(item.page.id) : false}`;
 }
 
-const followBlocked = { locked: "followBlockedLocked", bridge: "followBlockedBridge", screen: "followBlockedScreen", accessibility: "followBlockedAccessibility", off: "followBlockedOff" } as const;
+const followBlocked = { locked: "followBlockedLocked", bridge: "followBlockedBridge", screen: "followBlockedScreen", accessibility: "followBlockedAccessibility", off: "followBlockedOff", inUse: "followBlockedInUse" } as const;
+const followFailed = { approval: "followFailedApproval", stayedInUse: "followFailedInUse", typed: "followFailedTyped", unsure: "followFailedUnsure", partway: "followFailedPartway", own: "followFailedOwn", repeated: "followFailedRepeated", ended: "followFailedEnded" } as const;
 /** Decision 0060: the Host was updated while this page was open. It reloads into the new version once nothing is in progress here (typing,
  * a file on the way, a recording, a dialog, a control session…), so the person never has to close the app. Once per build. Other chats' unsent
  * drafts, files and quotes go over the reload instead of holding it: nothing on screen would end them, so they'd hold every update. */
@@ -6343,9 +6372,9 @@ function followNoteText(note: FollowNote) {
       : t("limitReachedTime", { limit: workText(note.limitMs ?? 0), steps: stepsText(note.steps ?? 0) })
     : note.kind === "cutShort" ? t("cutShortText", { at: clockText(note.at ?? 0) })
     : note.kind === "blocked" ? t(followBlocked[note.reason as keyof typeof followBlocked] ?? "followBlockedLocked", { host })
-    : note.kind === "expired" ? t("followExpired") : note.kind === "failed" ? t("followFailed", { message: note.message ?? "" })
+    : note.kind === "expired" ? t("followExpired") : note.kind === "failed" ? t(followFailed[note.reason as keyof typeof followFailed] ?? "followFailed", { message: hostText(note.message ?? "") })
     : note.kind === "stopped" ? t("followStopped", { host }) : note.kind === "unlocked" ? t("followUnlocked", { host })
-    : note.kind === "unlockFailed" ? t("followUnlockFailed", { host }) : t("followInterrupted");
+    : note.kind === "unlockFailed" ? t("followUnlockFailed", { host }) : t(note.reason === "own" ? "followInterruptedOwn" : "followInterrupted");
 }
 function triggerLabel(note: FollowNote) {
   return note.kind === "scheduled" ? t("transcriptSchedule", { name: note.name || t("schedule") })
@@ -6374,15 +6403,18 @@ function followNote(note: FollowNote) {
   }
   const host = note.host ?? "";
   const text = followNoteText(note);
-  const symbol = note.kind === "finished" ? "check" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "expired" || note.kind === "limit" ? "clock" : note.kind === "awake" ? "monitor" : note.kind === "stopped" ? "stop" : "warning";
+  // Decision 0296: waiting for a free computer is nothing for the person to put right.
+  const waits = note.kind === "blocked" && note.reason === "inUse";
+  const symbol = note.kind === "finished" ? "check" : waits || note.kind === "expired" || note.kind === "limit" ? "clock" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "awake" ? "monitor" : note.kind === "stopped" ? "stop" : "warning";
   const named = note.kind === "limit" ? t("followPausedName") : note.kind === "cutShort" ? t("followCutShortName") : note.kind === "awake" ? t("awakeLine") : note.name ?? "";
   const settle = (next: NonNullable<ComputerUseStatus["unlock"]>) => (done: boolean) => { if (done) { macUnlock = next; scheduleView(0); } };
-  return h("div", { className: `follow-note ${note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
+  return h("div", { className: `follow-note ${waits ? "waits" : note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
     h("p", { className: "follow-note-name" }, icon(symbol, 14),
       // The check mark is the only sign that a line is a finished task, and a screen reader skips it.
       note.kind === "finished" ? h("span", { className: "visually-hidden" }, t("followFinishedLabel")) : null, h("span", {}, named)),
     // Decision 0101: the line that says the Mac is kept awake is one sentence.
-    note.kind === "awake" ? null : h("p", { className: "follow-note-text" }, text),
+    // Decision 0295: a task's result reads as a reply does.
+    note.kind === "awake" ? null : note.text ? h("div", { className: "follow-note-text markdown", "data-testid": "follow-note-result" }, markdown(note.text, resolver(state.view?.summary.id ?? null), copyLabel())) : h("p", { className: "follow-note-text" }, text),
     goingOnOffered(note) ? h("div", { className: "button-row follow-note-actions" },
       h("button", { type: "button", className: "button primary small", "data-testid": note.kind === "limit" ? "follow-keep-going" : "follow-continue", onclick: keepGoing },
         t(note.kind === "limit" ? "keepGoing" : "continueTask"))) : null,
@@ -7109,6 +7141,14 @@ function openMuseInbox() {
   museHost.openAgent("activity");
   if (match[1]) museHost.openNotice(match[1]);
   return true;
+}
+
+/** Decision 0295: "#/schedules/<id>" opens that task's form over the list. Edit in the native apps comes here. */
+async function changeTask(id: string) {
+  const task = (await loadSchedules()).find(schedule => schedule.id === id);
+  if (state.route.name !== "schedules") return;
+  if (!task) { toast(t("todoUnavailable")); return; }
+  if (await editSchedule(task, true) && state.route.name === "schedules") renderMain();
 }
 
 function route() {

@@ -122,6 +122,8 @@ final class WorkspaceSession {
     private(set) var panelRevision = 0
     private(set) var approvalRevision = 0
     private(set) var taskRevision = 0
+    /// A task was paused, resumed or deleted here: the lists read it again without waiting for the Host to say so.
+    func tasksChanged() { taskRevision += 1 }
     private(set) var serviceRevision = 0
     private(set) var storeRevision = 0
     private var uncheckedServices = Set<Int>()

@@ -59,10 +59,15 @@ export const computerUseContracts = {
       + "and frame (x, y, width and height as 0–1 fractions of the main display). Images depend on Host policy as well as the model. Outline only is a Host restriction, not evidence of a missing OS permission or model capability. "
       + "When pixels are needed use a standalone observe with screenshot: true. Where supported this asks for one front-window image. Never use window pixels as display coordinates. "
       + `${scope} Element IDs last until the next observe. Secure fields are marked secure and never show their value; truncated means the outline was cut short. `
+      + "To read an app without disturbing whoever is using the computer, name it in app: its window is read in the background, without a picture, bringing it forward or unlocking anything; its elements can't be acted on. "
       + `The Mac's owner may block some apps or allow only some; the Host refuses those. ${turns}`,
-    inputSchema: Type.Object({ purpose, screenshot: Type.Optional(Type.Boolean({ description: "Request an image if permitted. A reviewed window requires explicit true; false asks only for the outline." })) }, strict),
+    inputSchema: Type.Object({ purpose, app: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Read this running app's window in the background (name or bundle ID)." })),
+      window: Type.Optional(Type.String({ minLength: 1, maxLength: 300, description: "With app: part of the title of the window to read, when it has several." })), screenshot: Type.Optional(Type.Boolean({ description: "Request an image if permitted. A reviewed window requires explicit true; false asks only for the outline." })),
+      tab: Type.Optional(Type.Integer({ minimum: 1, maximum: 9, description: "Only in a quiet look or its last step, with a terminal in front: read the tab this many places after the one shown. A look then goes back to that one by itself." })) }, strict),
     outputSchema: Type.Union([Type.Object({ observation: Type.String(), ...front, display: Type.Union([Type.Object({ width: Type.Integer(), height: Type.Integer() }, strict), Type.Null()]),
-      elements: Type.Array(element), truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }) }, strict), ...interrupted]),
+      elements: Type.Array(element), truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }) }, strict),
+      Type.Object({ background: Type.Literal(true), ...front, windows: Type.Array(Type.String(), { description: "Titles of the app's windows." }), elements: Type.Array(Type.Omit(element, ["id"])),
+        truncated: Type.Boolean(), screenshot: Type.String() }, strict), ...interrupted]),
   },
   "ox.computer.act": {
     description: "Act in the app in front on this computer: click, double_click or right_click a target, type text, press a key, scroll or drag. "

@@ -7,15 +7,22 @@ import { nextOccurrence, validRecurrence, validTimeZone, type Recurrence } from 
 import { contentState, resetSource, syncContentState } from "./content-state";
 import { desktopProgressEnabled, taskGrantsEnabled, watchPreflightEnabled } from "../config";
 import { askedInTerminal, sameAskedStep, terminalCondition, terminalLine, type AskedStep, type Blocker, type DesktopTarget } from "./follow-through";
-import { taskBinding, validTaskGrant, type TaskGrant, type TaskScope } from "./task-authorization";
+import { canCheck, lockedNote, taskBinding, validTaskGrant, type TaskGrant, type TaskScope } from "./task-authorization";
 
 export type ScheduleState = "active" | "running" | "paused" | "completed" | "expired";
 export type SpaceCommit = { fileId: string; requestId: string; revision: number; fingerprint: string; at: string; submissionId: string };
-export type ScheduleOutcome = { kind: "succeeded"; commit?: SpaceCommit; report?: GoalRunReport; note?: string } | { kind: "cancelled" } | { kind: "failed"; message: string; retryCheck?: true };
+export type ScheduleOutcome = { kind: "succeeded"; commit?: SpaceCommit; report?: GoalRunReport; note?: string } | { kind: "cancelled" }
+  /** `final`: the task can never do its job, so it ends. Neither mark is saved. */
+  | { kind: "failed"; message: string; retryCheck?: true; final?: true };
 /** Decision 0057: a condition check the user asked for in a chat; checks run quietly and the step runs in that chat. */
 /** `asked`: decision 0073, the final step the person asked for, which runs without the "Run a command" card. */
 export type FollowThrough = { computer: boolean; blocked: Blocker | null; finishing: boolean; asked?: AskedStep; terminalCheck?: TerminalCheck;
-  desktop?: DesktopTarget; desktopCheck?: DesktopCheck; terminalApproval?: { target: string; unlock: boolean; text?: string } };
+  desktop?: DesktopTarget; desktopCheck?: DesktopCheck; terminalApproval?: { target: string; unlock: boolean; text?: string };
+  /** Decision 0296: the person counts on hearing back, so they're told if it can't be finished. Unset only on one from before there were such follow-ups. */
+  promised?: boolean;
+  /** When it happened: its last step may wait for a free computer for a day from then. `told`: the chat has heard that it waits. `front`: a last step nobody named turned out to need the computer itself; `found` is what the check had seen, which may be gone by then.
+   * `barred`: the chat has heard, or been asked on a card, that the Mac is locked. */
+  happened?: number; told?: true; front?: true; found?: string; barred?: true };
 export const askedFor = (follow?: FollowThrough): AskedStep | undefined => follow?.terminalApproval?.text
   ? { app: "com.apple.Terminal", text: follow.terminalApproval.text, key: "Enter" } : follow?.asked;
 export interface Schedule {
@@ -29,29 +36,61 @@ export interface Schedule {
   runs?: ScheduleRun[];
   followThrough?: FollowThrough;
   authorization?: TaskGrant;
+  /** Decision 0295: when it was last switched on again; its failures in a row count from there. */
+  resumedAt?: number;
+  /** Decision 0296: the person's own words that asked for it. A wait without them is the agent's own follow-up, not a task. */
+  request?: string;
+  /** Decision 0295: it may also search and read public pages (`grantOf` puts it with what else it may do). */
+  web?: true;
 }
+/** Decision 0295: `live` is running or waiting, `paused` can go on, `ended` has nothing left to do. */
+export type SchedulePhase = "live" | "paused" | "ended";
 /** `asleepAt`: decision 0080, the time the run fell due while the Mac slept (it ran when the Mac woke). */
 export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number; note?: string };
-export interface ScheduleDraft { name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null; recurrence: Recurrence; space?: SpaceScheduleBinding; goal?: GoalTaskBinding; followThrough?: FollowThrough; authorization?: TaskScope }
+export interface ScheduleDraft { name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null; recurrence: Recurrence; space?: SpaceScheduleBinding; goal?: GoalTaskBinding; followThrough?: FollowThrough; authorization?: TaskScope; request?: string }
 export interface ScheduleEdit { name: string; prompt: string; condition: string | null; deadline: number | null; recurrence: Recurrence }
 type Verify = () => Promise<void>;
 
-export const scheduleLimits = { count: 100, text: 10_000, outcome: 500, requests: 1_000, runs: 20 };
+export const scheduleLimits = { count: 100, text: 10_000, outcome: 500, requests: 1_000, runs: 20,
+  /** Decision 0296: ended follow-ups of the agent's own that are kept as a record; older ones make room. */
+  ownRecords: 30 };
 export const scheduleErrors = {
   tooMany: () => new OxError("limit_exceeded", `${scheduleLimits.count} scheduled tasks are active or paused. Delete one you no longer need, then try again.`, "Finished tasks make room by themselves. List the tasks and ask the user which active or paused one to delete."),
   invalidRecurrence: () => new OxError("invalid_argument", "Choose a valid schedule time and time zone.", "Use a supported frequency, hour 0-23, minute 0-59, and an IANA time zone such as Europe/Paris."),
   invalid: () => new OxError("invalid_argument", "The schedule is invalid.", "Check the name, prompt, condition, and deadline, then retry."),
   running: () => new OxError("conflict", "Pause this schedule before editing or running it again.", "Wait for the running check to finish."),
   missing: () => new OxError("not_found", "That schedule no longer exists.", "List schedules with ox.schedule.list before retrying."),
+  over: () => new OxError("conflict", "This task has ended.", "Create a new one if the user wants it again."),
   future: () => new OxError("invalid_argument", "Choose a time in the future.", "Use a future time or deadline; ask the user before replacing an expired schedule."),
   conditional: () => new OxError("invalid_argument", "A schedule with a stop condition must repeat and have a deadline.", "Choose a repeat other than once and set a deadline."),
 };
 const interrupted = "The previous check was interrupted. Review its conversation before resuming.";
 const enabled = (schedule: Schedule) => schedule.state === "active" || schedule.state === "running";
+const closed = (schedule: Schedule) => schedule.state === "completed" || schedule.state === "expired";
+const late = (schedule: Schedule, now: number) => schedule.deadline !== null && schedule.deadline <= now;
+/** A one-time task that ran, or whose time passed while it was paused. */
+const spent = (schedule: Schedule, now: number) => schedule.recurrence.type === "once" && (schedule.lastRunAt !== null || schedule.recurrence.fireAt <= now);
 /** Nothing more happens with it (decision 0293): it ended, its access was taken back, or its time or its single run has passed. */
-const ended = (schedule: Schedule, now: number) => ["completed", "expired"].includes(schedule.state) || schedule.state === "paused"
-  && (!!schedule.authorization?.revokedAt || schedule.deadline !== null && schedule.deadline <= now
-    || schedule.recurrence.type === "once" && (schedule.lastRunAt !== null || schedule.recurrence.fireAt <= now));
+const ended = (schedule: Schedule, now: number) => closed(schedule) || schedule.state === "paused"
+  && (!!schedule.authorization?.revokedAt || late(schedule, now) || spent(schedule, now));
+/** Decision 0296: what the agent follows up on by itself, rather than a task the person asked for. A window or a step they approved on a card is theirs. */
+export const ownFollowUp = (schedule: Schedule) => taskGrantsEnabled() && !!schedule.followThrough && schedule.request === undefined && !schedule.followThrough.desktop && !schedule.followThrough.terminalApproval;
+export const phaseOf = (schedule: Schedule, now: number): SchedulePhase => enabled(schedule) ? "live" : ended(schedule, now) || ownFollowUp(schedule) ? "ended" : "paused";
+/** When a task that ended did so, from what it already keeps. */
+export const endOf = (schedule: Schedule) => schedule.authorization?.revokedAt
+  ?? (schedule.state === "completed" ? null : schedule.deadline ?? (schedule.recurrence.type === "once" && schedule.lastRunAt === null ? schedule.recurrence.fireAt : null))
+  ?? schedule.lastRunAt ?? schedule.createdAt;
+/** Work that repeats from before a task listed what it may do. A Goal's check and a Space's update stop at their first failure, so their pages can say so. */
+const plainRepeat = (schedule: Schedule) => taskGrantsEnabled() && schedule.recurrence.type !== "once" && !schedule.goal && !schedule.space && !schedule.followThrough;
+/** Decision 0295: a repeating task goes on after a failed run and stops after three in a row. Finding the Mac locked isn't a failure. */
+const failuresInARow = 3;
+function failing(schedule: Schedule) {
+  const runs = (schedule.runs ?? []).filter(run => run.note !== lockedNote && run.at > (schedule.resumedAt ?? 0));
+  const good = runs.findIndex(run => run.outcome !== "failed");
+  return (good < 0 ? runs.length : good) >= failuresInARow;
+}
+/** A wait that starts over: nothing keeps it from carrying on, and it hasn't happened yet. */
+const again = ({ happened: _at, told: _told, front: _front, found: _found, barred: _barred, ...follow }: FollowThrough): FollowThrough => ({ ...follow, blocked: null, finishing: false });
 const formatOf = (schedules: readonly Schedule[]) => schedules.some(schedule => schedule.authorization) ? 5
   : schedules.some(schedule => schedule.followThrough?.terminalApproval) ? 4
   : schedules.some(schedule => schedule.followThrough?.desktop) ? 3
@@ -114,7 +153,7 @@ function validated(schedules: Schedule[]) {
     const valid = typeof schedule.id === "string" && /^[0-9A-F-]{36}$/.test(schedule.id) && text(schedule.name, 500) && text(schedule.prompt, scheduleLimits.text)
       && Array.isArray(schedule.services) && schedule.services.length <= 100 && schedule.services.every(service => typeof service === "string" && !!service && service.length <= 500)
       && (schedule.condition === null || text(schedule.condition, scheduleLimits.text)) && instant(schedule.deadline) && instant(schedule.nextFireAt) && instant(schedule.lastRunAt)
-      && typeof schedule.createdAt === "number" && (schedule.conversationId === null || Number.isSafeInteger(schedule.conversationId))
+      && typeof schedule.createdAt === "number" && (schedule.resumedAt === undefined || Number.isFinite(schedule.resumedAt)) && (schedule.request === undefined || text(schedule.request, 400)) && (schedule.conversationId === null || Number.isSafeInteger(schedule.conversationId))
       && (schedule.lastConversationId === null || Number.isSafeInteger(schedule.lastConversationId))
       && ["active", "running", "paused", "completed", "expired"].includes(schedule.state) && (schedule.state === "running") === (typeof schedule.token === "string")
       && (!enabled(schedule) || schedule.nextFireAt !== null) && (!["completed", "expired"].includes(schedule.state) || schedule.nextFireAt === null)
@@ -207,9 +246,11 @@ export class ScheduleStore {
     return this.list().filter(schedule => schedule.state === "active" && (schedule.deadline === null || schedule.deadline > now) && schedule.nextFireAt !== null && schedule.nextFireAt <= now)
       .sort((a, b) => a.nextFireAt! - b.nextFireAt!);
   }
-  nextEnabledDate() {
-    const dates = this.schedules.filter(enabled).flatMap(schedule => schedule.state === "running" ? [schedule.deadline]
-      : [Math.min(schedule.nextFireAt ?? Infinity, schedule.deadline ?? Infinity)]).filter((value): value is number => value !== null && Number.isFinite(value));
+  /** When something is next due or over: a run, a deadline, or the time of a one-time task that is paused. */
+  nextDate() {
+    const dates = this.schedules.filter(schedule => !closed(schedule) && !schedule.authorization?.revokedAt).flatMap(schedule => schedule.state === "running" ? [schedule.deadline]
+      : [schedule.deadline, schedule.state === "active" ? schedule.nextFireAt : schedule.recurrence.type === "once" ? schedule.recurrence.fireAt : null])
+      .filter((value): value is number => value !== null && Number.isFinite(value));
     return dates.length ? Math.min(...dates) : undefined;
   }
 
@@ -245,7 +286,8 @@ export class ScheduleStore {
     return schedule;
   }
 
-  create(draft: ScheduleDraft, now: number, owner?: { key: string; enabled: boolean; id?: string }, verify?: Verify) {
+  /** `first`: when a follow-up of the agent's own looks for the first time (decision 0296). `replaces`: the task this one takes the place of, gone in the same step. */
+  create(draft: ScheduleDraft, now: number, owner?: { key: string; enabled: boolean; id?: string }, verify?: Verify, options: { first?: number; replaces?: string } = {}) {
     if (owner && !/^[A-Za-z0-9._:-]{1,160}$/.test(owner.key)) throw new OxError("invalid_argument", "Provide a stable Idempotency-Key for schedule creation.");
     if (owner?.id !== undefined && !/^[0-9A-F-]{36}$/.test(owner.id)) throw scheduleErrors.invalid();
     const normalized = { ...draft, name: draft.name.trim(), prompt: draft.prompt.trim() };
@@ -257,16 +299,18 @@ export class ScheduleStore {
         if (receipt.fingerprint !== fingerprint || !schedule || owner?.id !== undefined && receipt.id !== owner.id) throw new OxError("conflict", "This request key belongs to a different or deleted scheduled task.");
         return { schedule: structuredClone(schedule), replayed: true };
       }
-      const kept = Object.fromEntries(schedules.map(schedule => [schedule.id, schedule]));
+      const past = schedules.filter(schedule => ownFollowUp(schedule) && !enabled(schedule)).sort((a, b) => endOf(b) - endOf(a)).slice(scheduleLimits.ownRecords);
+      if (options.replaces !== undefined) ScheduleStore.find(schedules, options.replaces);
+      const kept = Object.fromEntries(schedules.filter(schedule => !past.includes(schedule) && schedule.id !== options.replaces).map(schedule => [schedule.id, schedule]));
       if (!makeRoom(kept, scheduleLimits.count, schedule => ended(schedule, now), schedule => schedule.lastRunAt ?? schedule.createdAt)) throw scheduleErrors.tooMany();
       if (!validRecurrence(draft.recurrence)) throw scheduleErrors.invalidRecurrence();
-      const next = nextOccurrence(draft.recurrence, now);
+      const next = options.first ?? nextOccurrence(draft.recurrence, now);
       if (next === undefined || (draft.deadline !== null && draft.deadline <= next)) throw scheduleErrors.future();
       const id = owner?.id ?? crypto.randomUUID().toUpperCase();
       if (schedules.some(schedule => schedule.id === id)) throw new OxError("conflict", "This scheduled task identity already exists.");
-      const { authorization, ...base } = normalized;
+      const { authorization, ...base } = normalized, scope = authorization && { ...authorization, operations: authorization.operations.filter(operation => operation !== "readWeb") };
       const schedule: Schedule = { id, ...base,
-        ...authorization ? { authorization: { ...authorization, binding: taskBinding(id, base, authorization), revokedAt: null } } : {},
+        ...scope ? { authorization: { ...scope, binding: taskBinding(id, base, scope), revokedAt: null }, ...authorization!.operations.includes("readWeb") ? { web: true as const } : {} } : {},
         nextFireAt: next, state: owner?.enabled === false ? "paused" : "active", token: null, createdAt: now, lastRunAt: null, lastOutcome: null, lastConversationId: null };
       const requests = { ...this.requests };
       if (key && fingerprint) { rollReceipts(requests, scheduleLimits.requests); requests[key] = { fingerprint, id: schedule.id }; }
@@ -283,12 +327,15 @@ export class ScheduleStore {
       if (schedule.state === "running") throw scheduleErrors.running();
       const name = edit.name.trim(), prompt = edit.prompt.trim(), condition = edit.condition?.trim() || null;
       if (schedule.followThrough?.terminalApproval) throw newApproval();
-      if (schedule.authorization) throw new OxError("conflict", "Create a new task to change the approved scope.");
+      const grant = schedule.authorization;
+      if (grant && grant.revokedAt !== null) throw scheduleErrors.over();
+      if (grant && (edit.recurrence.type === "once" || !canCheck(condition, grant)))
+        throw new OxError("invalid_argument", edit.recurrence.type === "once" ? "This task repeats. Create a new one for a single time." : "This task can't see that. Ask for it in a chat instead.");
       if (schedule.followThrough?.desktop && (prompt !== schedule.prompt || condition !== schedule.condition || edit.recurrence.type !== "interval"))
         throw new OxError("conflict", "Start a new desktop check from the original chat to change the task.");
       if (!name || name.length > 500 || !prompt || prompt.length > scheduleLimits.text || (condition !== null && condition.length > scheduleLimits.text)) throw scheduleErrors.invalid();
       if (!validRecurrence(edit.recurrence)) throw scheduleErrors.invalidRecurrence();
-      if (condition !== null && (edit.recurrence.type === "once" || edit.deadline === null)) throw scheduleErrors.conditional();
+      if (condition !== null && (edit.recurrence.type === "once" || edit.deadline === null && !grant)) throw scheduleErrors.conditional();
       const next = nextOccurrence(edit.recurrence, now);
       if (next === undefined || (edit.deadline !== null && edit.deadline <= next)) throw scheduleErrors.future();
       if (schedule.followThrough && (schedule.followThrough.terminalCheck || terminalCondition(schedule.condition) && askedInTerminal(schedule.followThrough.asked)) &&
@@ -296,8 +343,11 @@ export class ScheduleStore {
         delete schedule.followThrough.terminalCheck;
         delete schedule.followThrough.asked;
       }
+      if (schedule.followThrough) schedule.followThrough = again(schedule.followThrough);
       Object.assign(schedule, { name, prompt, condition, deadline: edit.deadline, recurrence: edit.recurrence, nextFireAt: keepNext && schedule.state === "active" && schedule.nextFireAt !== null ? schedule.nextFireAt : next,
         state: schedule.state === "paused" ? "paused" : "active", token: null });
+      // Decision 0295: the person changes the words and times of their own task; what it may do, and where, stays as it is.
+      if (grant) schedule.authorization = { operations: grant.operations, model: grant.model, ...grant.window ? { window: grant.window } : {}, binding: taskBinding(schedule.id, schedule, grant), revokedAt: null };
       await this.save(schedules);
       return structuredClone(schedule);
     });
@@ -374,14 +424,16 @@ export class ScheduleStore {
       if (value && schedule.state === "running") return structuredClone(schedule);
       if (value) {
         requireWatch(schedule);
-        if (schedule.deadline !== null && schedule.deadline <= now) throw scheduleErrors.future();
+        if (late(schedule, now)) throw scheduleErrors.future();
+        if (closed(schedule)) throw scheduleErrors.over();
         const next = nextOccurrence(schedule.recurrence, now);
         if (next === undefined) throw scheduleErrors.future();
         schedule.nextFireAt = next;
+        schedule.resumedAt = now;
       }
       schedule.state = value ? "active" : "paused";
       schedule.token = null;
-      if (schedule.followThrough) schedule.followThrough = { ...schedule.followThrough, ...(value ? { blocked: null } : {}), finishing: false };
+      if (schedule.followThrough) schedule.followThrough = value ? again(schedule.followThrough) : { ...schedule.followThrough, finishing: false };
       await this.save(schedules);
       return structuredClone(schedule);
     });
@@ -397,15 +449,24 @@ export class ScheduleStore {
     });
   }
 
+  /** Decision 0296: it happened, and its last step waits for a free computer, so its time doesn't run out meanwhile. */
+  extend(id: string, token: string, until: number) {
+    return this.mutate(async schedules => {
+      const schedule = schedules.find(entry => entry.id === id);
+      if (!schedule || schedule.state !== "running" || schedule.token !== token || schedule.deadline === null || schedule.deadline >= until || schedule.followThrough?.terminalApproval) return;
+      schedule.deadline = until;
+      await this.save(schedules);
+    });
+  }
+
   /** Follow-through: what keeps it from carrying on (null once it can), and whether it has used the Mac. */
-  followUpdate(id: string, change: { blocked?: Blocker | null; computer?: true; terminalCheck?: TerminalCheck; desktopCheck?: DesktopCheck }, token?: string) {
+  followUpdate(id: string, change: Partial<Pick<FollowThrough, "blocked" | "computer" | "terminalCheck" | "desktopCheck" | "happened" | "told" | "front" | "found" | "barred">>, token?: string) {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
       if (!schedule?.followThrough || token !== undefined && (schedule.state !== "running" || schedule.token !== token)) return undefined;
-      const next = { ...schedule.followThrough, ...change };
-      if (next.blocked === schedule.followThrough.blocked && next.computer === schedule.followThrough.computer &&
-        next.terminalCheck === schedule.followThrough.terminalCheck && next.desktopCheck === schedule.followThrough.desktopCheck) return structuredClone(schedule);
-      schedule.followThrough = next;
+      const follow = schedule.followThrough;
+      if (Object.entries(change).every(([key, value]) => follow[key as keyof FollowThrough] === value)) return structuredClone(schedule);
+      schedule.followThrough = { ...follow, ...change };
       await this.save(schedules);
       return structuredClone(schedule);
     });
@@ -448,7 +509,9 @@ export class ScheduleStore {
       const schedule = ScheduleStore.find(schedules, id);
       requireWatch(schedule);
       if (schedule.state === "running") throw scheduleErrors.running();
-      if (schedule.deadline !== null && schedule.deadline <= now) throw scheduleErrors.future();
+      if (late(schedule, now)) throw scheduleErrors.future();
+      // Running a wait that is done would do its last step twice.
+      if (closed(schedule)) throw scheduleErrors.over();
       schedule.nextFireAt = now;
       schedule.state = "active";
       await this.save(schedules);
@@ -488,13 +551,14 @@ export class ScheduleStore {
     });
   }
 
-  /** `gap`: decision 0073, the least time until the next check (a follow-through past its first half hour). */
+  /** `gap`: decision 0073, the least time until the next check (a follow-through past its first half hour).
+   * Decision 0295: a one-time task ends with its run, however it went; a repeating one goes on until its runs keep failing. */
   record(id: string, token: string, outcome: ScheduleOutcome, conversationId: number | null, at: number, gap = 0, asleepAt?: number) {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
       if (!schedule) return;
       if (schedule.authorization && (schedule.token !== token || schedule.state !== "running")) return;
-      const note = schedule.authorization && (outcome.kind === "failed" ? outcome.message : outcome.kind === "succeeded" ? outcome.note : undefined);
+      const note = (schedule.authorization || ownFollowUp(schedule)) && (outcome.kind === "failed" ? outcome.message : outcome.kind === "succeeded" ? outcome.note : undefined);
       Object.assign(schedule, { lastRunAt: at, lastOutcome: bounded(outcome), lastConversationId: conversationId,
         runs: [{ at, outcome: outcome.kind, ...note ? { note: note.slice(0, scheduleLimits.outcome) } : {}, ...asleepAt === undefined ? {} : { asleepAt } }, ...schedule.runs ?? []].slice(0, scheduleLimits.runs) });
       if (outcome.kind === "succeeded" && outcome.commit) schedule.lastCommit = outcome.commit;
@@ -503,11 +567,16 @@ export class ScheduleStore {
       if (schedule.state === "running" && schedule.token === token) {
         const next = schedule.recurrence.type === "once" ? null : nextOccurrence(schedule.recurrence, at) ?? null;
         schedule.nextFireAt = next === null ? null : Math.max(next, at + gap);
-        const retry = outcome.kind === "failed" && outcome.retryCheck && (schedule.followThrough?.desktop || schedule.authorization);
-        schedule.state = outcome.kind !== "succeeded" && !retry ? "paused" : schedule.nextFireAt === null ? "completed" : "active";
+        const final = outcome.kind === "failed" && outcome.final, retry = outcome.kind === "failed" && !final
+          && (outcome.retryCheck && schedule.followThrough?.desktop || (schedule.authorization || ownFollowUp(schedule) || plainRepeat(schedule)) && !failing(schedule));
+        if (final) schedule.nextFireAt = null;
+        // A follow-up of the agent's own that can't go on is over: nobody is there to resume it.
+        const over = outcome.kind !== "succeeded" && !retry && ownFollowUp(schedule);
+        if (over) schedule.nextFireAt = null;
+        schedule.state = schedule.nextFireAt === null ? "completed" : outcome.kind !== "succeeded" && !retry ? "paused" : "active";
         schedule.token = null;
       }
-      if (schedule.deadline !== null && schedule.deadline <= at && schedule.state !== "completed") Object.assign(schedule, { state: "expired", token: null, nextFireAt: null });
+      if (late(schedule, at) && schedule.state !== "completed") Object.assign(schedule, { state: "expired", token: null, nextFireAt: null });
       await this.save(schedules);
     });
   }
@@ -548,37 +617,62 @@ export class ScheduleStore {
       requireWatch(schedule);
       if (!schedule.followThrough || schedule.state !== "expired" || deadline <= now) throw scheduleErrors.invalid();
       Object.assign(schedule, { state: "active", token: null, deadline, nextFireAt: now });
-      schedule.followThrough = { ...schedule.followThrough, blocked: null, finishing: false };
+      schedule.followThrough = again(schedule.followThrough);
       await this.save(schedules);
       return structuredClone(schedule);
     });
   }
 
-  expire(now: number) {
+  /** Decision 0296: work set up in a chat to wait for something it has no way to see was the agent's own idea of following up. It becomes that, so it can look, for a day at most.
+   * A wait from before the agent had follow-ups of its own was spoken of in its chat, so the person counts on it. */
+  adopt(now: number, until: number): Promise<string[]> {
     return this.mutate(async schedules => {
-      let changed = false;
-      for (const schedule of schedules) {
-        // A follow-through's step is under way in its chat; it completes or records its own outcome.
-        if (!enabled(schedule) || schedule.deadline === null || schedule.deadline > now || schedule.followThrough?.finishing) continue;
-        Object.assign(schedule, { state: "expired", token: null, nextFireAt: null });
-        changed = true;
+      const blind = schedules.filter(schedule => !closed(schedule) && schedule.authorization && schedule.authorization.revokedAt === null && schedule.conversationId !== null
+        && schedule.request === undefined && !canCheck(schedule.condition, schedule.authorization));
+      const older = schedules.filter(schedule => !closed(schedule) && ownFollowUp(schedule) && schedule.followThrough!.promised === undefined);
+      for (const schedule of older) schedule.followThrough = { ...schedule.followThrough!, promised: true };
+      for (const schedule of blind) {
+        delete schedule.authorization;
+        delete schedule.web;
+        Object.assign(schedule, { followThrough: { computer: false, blocked: null, finishing: false, promised: true }, deadline: Math.max(Math.min(schedule.deadline ?? until, until), schedule.createdAt + 1),
+          ...schedule.state === "active" ? { nextFireAt: Math.min(schedule.nextFireAt ?? now, now + 60_000) } : {} });
       }
-      if (changed) await this.save(schedules);
+      if (blind.length + older.length) await this.save(schedules);
+      return blind.map(schedule => schedule.id);
     });
   }
 
-  /** `followThrough`: the gate is on, so a follow-through's quiet check (it only looks) goes back to waiting; its final step may or may not have happened, so that pauses. */
-  recover(followThrough = false) {
+  /** Closes what is over: work whose time is up, paused or not (decision 0295), and a paused one-time task that ran or missed its time. Returns how many. `ending`: last steps under way or waiting for their turn. */
+  expire(now: number, ending: ReadonlySet<string> = new Set()) {
     return this.mutate(async schedules => {
-      const running = schedules.filter(schedule => schedule.state === "running");
+      // A follow-through's last step completes or records its own outcome. A task whose access was taken back has ended already.
+      const over = schedules.filter(schedule => !closed(schedule) && !schedule.followThrough?.finishing && !ending.has(schedule.id) && !schedule.authorization?.revokedAt
+        && (late(schedule, now) || schedule.state === "paused" && spent(schedule, now)));
+      for (const schedule of over) {
+        const ran = !late(schedule, now) && schedule.lastRunAt !== null;
+        Object.assign(schedule, { state: ran ? "completed" : "expired", token: null, nextFireAt: null });
+      }
+      if (over.length) await this.save(schedules);
+      return over.length;
+    });
+  }
+
+  /** `followThrough`: the gate is on, so a follow-through's quiet check (it only looks) goes back to waiting; its final step may or may not have happened, so that pauses.
+   * Decision 0295: a repeating task goes back to waiting too; it does each event once, so the next check repeats nothing. A one-time task may have done its work, so it is over; those are returned, to be told of. */
+  recover(followThrough = false, now = Date.now()) {
+    return this.mutate(async schedules => {
+      const running = schedules.filter(schedule => schedule.state === "running"), cut: Schedule[] = [];
       for (const schedule of running) {
         const follow = schedule.followThrough;
         const unspent = !follow?.terminalApproval || !!follow.terminalApproval.text;
-        Object.assign(schedule, followThrough && follow && !follow.finishing && unspent ? { state: "active", token: null }
-          : { state: "paused", token: null, lastOutcome: { kind: "failed", message: interrupted } });
+        if (schedule.authorization || followThrough && follow && !follow.finishing && unspent) { Object.assign(schedule, { state: "active", token: null }); continue; }
+        Object.assign(schedule, { state: "paused", token: null, lastOutcome: { kind: "failed", message: interrupted } });
+        if (follow || schedule.recurrence.type !== "once") continue;
+        Object.assign(schedule, { state: "completed", nextFireAt: null, lastRunAt: now });
+        cut.push(structuredClone(schedule));
       }
       if (running.length) await this.save(schedules);
-      return running.length;
+      return { count: running.length, cut };
     });
   }
 }

@@ -5,6 +5,7 @@ import type { VMFactory, VMRoute } from "./context";
 import { allowsURL } from "./net";
 import { FunctionApprovals } from "./skills-approval";
 import { Approvals } from "./approvals";
+import { keepsTheirs, ownFollowUps, personAsked } from "./task-authorization";
 
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
 const statuses: Record<string, number> = { not_found: 404, conflict: 409, unavailable: 503, limit_exceeded: 409 };
@@ -109,7 +110,7 @@ export const watchesModule: VMFactory = context => {
   };
   const currentTarget = (watch: WatchView) => ({ id: watch.id, name: watch.name, url: watch.url, selector: watch.selector,
     intervalMinutes: watch.intervalMinutes, enabled: watch.enabled, revision: watch.revision });
-  const input = (call: FunctionCall) => { const { purpose: _purpose, id: _id, ...value } = call.args; return value; };
+  const input = (call: FunctionCall) => { const { purpose: _purpose, id: _id, request: _request, ...value } = call.args; return value; };
   const route: VMRoute = async (request, url, parts) => {
     if (!enabled) {
       if (!parts.length && request.method === "GET") return json({ available: false });
@@ -156,6 +157,7 @@ export const watchesModule: VMFactory = context => {
       },
       "ox.watch.create": async call => {
         if (!call.requestID) throw new OxError("invalid_state", "This watch creation has no Host request identity.");
+        if (ownFollowUps()) await personAsked(context, call, call.args.request);
         const requestID = call.requestID, draft = watchInput(watchDraftSchema, input(call));
         const normalized = { ...draft, url: publicURL(draft.url) };
         return write(call, "Create a page watch", { purpose: call.args.purpose, ...normalized, enabled: normalized.enabled ?? false },
@@ -169,6 +171,7 @@ export const watchesModule: VMFactory = context => {
       },
       "ox.watch.delete": async call => {
         const id = String(call.args.id), current = await store().get(id), revision = Number(call.args.expectedRevision);
+        keepsTheirs(context, call);
         return write(call, "Delete a page watch", { purpose: call.args.purpose, current: currentTarget(current), expectedRevision: revision },
           () => store().delete(id, revision));
       },

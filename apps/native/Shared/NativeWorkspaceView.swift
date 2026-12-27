@@ -895,6 +895,7 @@ private struct WorkspaceChat: View {
     #endif
     @State private var upload: Task<Void, Never>?
     @State private var file: WorkspaceFile?
+    @State private var chatTasks: [WorkspaceClient.ScheduledTask]?
     @State private var invokedSkill: WorkspaceClient.Collection.Row?
     @State private var choosingChatFile = false
     @State private var update: WorkspaceClient.AgentUpdate?
@@ -1137,6 +1138,11 @@ private struct WorkspaceChat: View {
                         if !request.steps.isEmpty || !request.decisions.isEmpty {
                             WorkspaceActivity(request: request)
                         }
+                        if let client = session.client {
+                            ForEach(request.tasks) { created in
+                                WorkspaceTaskCard(created: created, task: chatTasks?.first { $0.id == created.id }, read: chatTasks != nil, session: session, client: client)
+                            }
+                        }
                         ForEach(request.body) { block in
                             row(block, in: chat, replyText: replyText, latest: request.id == requests.last?.id)
                         }
@@ -1204,6 +1210,10 @@ private struct WorkspaceChat: View {
             }
             .onChange(of: chat.blocks.last) { _, _ in if following && session.sourceWindow == nil { reader.scrollTo("end", anchor: .bottom) } }
             .onChange(of: chat.queued) { _, _ in if following && session.sourceWindow == nil { reader.scrollTo("end", anchor: .bottom) } }
+            .task(id: "\(requests.flatMap(\.tasks).map(\.id).joined(separator: ","))-\(session.taskRevision)-\(session.reload)") {
+                guard requests.contains(where: { !$0.tasks.isEmpty }), let client = session.client else { chatTasks = nil; return }
+                if let current = try? await client.scheduledTasks(includeReminders: false), !Task.isCancelled, session.uses(client) { chatTasks = current }
+            }
         }
     }
 

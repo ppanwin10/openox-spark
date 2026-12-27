@@ -2193,10 +2193,10 @@ async function museBrowser(target: HTMLElement, settings: Settings, live: () => 
 
 async function permissions(target: HTMLElement, _settings: Settings, live: () => boolean) {
   if (museSettings() && _settings.features?.permissions && !permissionAdvanced) {
-    // A scheduled task's "View permissions" links straight to its rules: #/settings/permissions/scheduledTasks/<id>
+    // A scheduled task's "View permissions" links straight to its rules: #/settings/permissions/scheduledTasks/<id>, and an app's to its own: …/computer/<app>
     const [, , group, object] = location.hash.replace(/^#\/?/, "").split("/");
     const start = requestedGroup ? { group: requestedGroup } :
-      group === "scheduledTasks" && object ? { group: "scheduledTasks" as const, object: decodeURIComponent(object) } : undefined;
+      (group === "scheduledTasks" || group === "computer") && object ? { group, object: decodeURIComponent(object) } as const : undefined;
     requestedGroup = undefined;
     permissionPage = mountPermissions(target, _settings, { live, heading,
       advanced: () => { permissionAdvanced = true; permissionView = { level: "root" }; renderBody(); } }, start);
