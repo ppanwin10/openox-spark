@@ -5595,8 +5595,14 @@ test("App shell WR-07 (decision 0080) the line follows the connection: an asleep
     bridgeSend(ready());
     const page = await open(1280, { hash: "#/computer" });
     await until(async () => await whereText(page) === "On App shell fixture · Always on", "Always on");
+    // The Host passes this on at once, but on a busy computer the page may need more than a moment to have it. A second reader in the same page tells when it is there.
+    await page.evaluate(() => new Promise<void>(resolve => {
+      const reader = new EventSource("/api/events");
+      (window as any).asleep = new Promise<void>(heard => { reader.addEventListener("host", event => { if (JSON.parse((event as MessageEvent).data).power?.sleeping) { reader.close(); setTimeout(heard, 100); } }); });
+      reader.onopen = () => resolve();
+    }));
     bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: true });
-    await page.waitForTimeout(300);
+    await page.evaluate(() => (window as any).asleep);
     stopHost();
     await until(async () => /^On App shell fixture · Asleep since \d{1,2}:\d{2}\s?(AM|PM)$/.test(await whereText(page).catch(() => "")), "Asleep since");
     expect(await page.getByTestId("app-sidebar-where").getAttribute("data-state")).toBe("asleep");
