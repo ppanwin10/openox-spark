@@ -986,7 +986,7 @@ export class Host {
     // Decision 0113: a request the person made that changed a git repository in a shared folder comes back as one review card, and its notice says what is ready.
     const review = mine && requestID && reviewCardEnabled() ? this.trackReview(this.reviewCard(id, outcome, requestID)) : undefined;
     if (outcome.outcome !== "completed") return;
-    const body = preview(outcome.text ?? ""), named = requestID ? this.followTitles.get(requestID) : undefined, routineTitled = requestID ? this.routineTitles.get(requestID) : undefined;
+    const body = preview(outcome.headline ?? outcome.text ?? ""), named = requestID ? this.followTitles.get(requestID) : undefined, routineTitled = requestID ? this.routineTitles.get(requestID) : undefined;
     void Promise.all([this.profile.summary(id), review]).then(([summary, card]) => {
       const ready = card && !card.quiet ? { name: reviewName(card), files: card.files, uncommitted: card.uncommitted } : undefined;
       if (!summary.temporary) this.notify({ ...(this.inbox && requestID ? { id: stableID(`notification:${this.profile.id}:${id}:${requestID}`) } : {}), tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "normal",

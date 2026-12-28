@@ -371,6 +371,7 @@ class Blocks {
   private requests(toolCallID: string, steps: Step[], pending = false, aborted = false) {
     steps.forEach((step, index) => {
       if (step.message) this.item(`${toolCallID}:p${index}`, { progress: step.message });
+      if (step.message && step.name === "ox.user.progress") this.request.spoken = true;
       if (step.page) this.item(`${toolCallID}:g${index}`, { page: { ...step.page } });
       const publicWeb = this.live.publicApprovalReceipts && isPublicReadOrDownload(step);
       const prior = publicWeb && Array.isArray(step.priorPublicApprovals) ? step.priorPublicApprovals : [];

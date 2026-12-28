@@ -22,8 +22,8 @@ export type StepUse = "own" | "look" | "move" | "tap" | "do";
 const dotted = (name: string) => name.replaceAll("_", ".");
 /** What the agent keeps for itself or on the person's own pages, and how it finds its way. */
 const own = /^ox\.(?:react$|evidence\.(?!search$|fetch$|shop$)|(?:goal|todo|schedule|followUp|watch|memory|discovery|idea|feed|library|identity|plan|provider|app)\.|skill\.(?!run$)|settings\.(?:models|open)$|conversation\.(?:model|setModel|rename|children|wait)$|secret\.list$|computer\.(?:health|plan)$|service\.(?:list|listAttached|inspect|attach|detach|validate)$|phone\.needsComputer$)/;
-/** Of that, what changes something, and what it offers the person to ask next: words before it are not on the way to anything, so they may be the reply. */
-const kept = /^ox\.(?:react|phone\.needsComputer|user\.follow|(?:goal|todo|schedule|followUp|watch|memory|discovery|idea|library|identity|plan)\.(?!(?:list|get|report|event)$)\w+)$/;
+/** Of that, what changes something, and what hands the person a page or something to ask next: words before it are not on the way to anything, so they may be the reply. */
+const kept = /^ox\.(?:react|phone\.needsComputer|user\.follow|(?:web\.browser|service)\.showPage|(?:goal|todo|schedule|followUp|watch|memory|discovery|idea|library|identity|plan)\.(?!(?:list|get|report|event)$)\w+)$/;
 const looks = /^ox\.(?:computer\.(?:observe|open\.app)|(?:web|evidence)\.fetch|web\.downloadText|web\.browser\.(?:navigate|readText|getPageState|list|getNavigationHistory|listCapturedEvents|readCapturedEvent)|fs\.(?:read|list|stat|glob|grep|attach|convert)|conversation\.(?:get|search)|space\.(?:list|data\.read|source\.read)|repository\.(?:list|conflicts)|network\.\w+)$/;
 const moves = /^ox\.(?:computer\.unlock|web\.browser\.(?:goBack|goForward|reload|stopLoading|waitForNavigation|startCapture|stopCapture|markCapture|clearScripts|injectScript))$/;
 const site = (url: unknown) => { try { return new URL(String(url)).hostname.replace(/^www\./, ""); } catch { return undefined; } };
@@ -78,7 +78,7 @@ export function hadBefore(messages: readonly Message[]) {
 }
 type Ended = readonly (readonly [string, readonly Step[]])[];
 const stepsIn = (messages: readonly Message[], ending: Ended = []) => new Map([...ending, ...messages.flatMap(message => message.role === "toolResult" ? [[message.toolCallId, stepsOf(message.details)] as const] : [])]);
-/** What has reached the person of the agent's words, without its remarks to itself. `fresh`: what it said after its last step; without any, they may not know what came of that step. */
+/** What has reached the person of the agent's words, without its remarks to itself. `fresh`: what it said after its last step; without any, they may not know what came of that step. A message sent along the way has reached them and is no reply. */
 export function arrived(messages: readonly Message[], ending?: Ended) {
   const steps = stepsIn(messages, ending), words: string[] = [];
   let fresh: string[] = [];
@@ -86,6 +86,7 @@ export function arrived(messages: readonly Message[], ending?: Ended) {
   for (const message of messages) {
     const reply = evidenceReply(message);
     if (reply) say(reply.text);
+    if (message.role === "toolResult") words.push(...(steps.get(message.toolCallId) ?? []).flatMap(step => step.name === "ox.user.progress" && step.message ? [step.message] : []));
     if (message.role !== "assistant" || isEvidenceModelMessage(message)) continue;
     const beside = stepsBeside(message, call => steps.get(call));
     say(...message.content.flatMap(part => part.type === "text" && part.text.trim() && !(beside && isRemark(part.text)) ? [part.text] : []));
@@ -94,11 +95,11 @@ export function arrived(messages: readonly Message[], ending?: Ended) {
   return { words, fresh };
 }
 const minds = (call: ToolCall, steps: ReadonlyMap<string, readonly Step[]>) => onlyMinds({ name: call.name, args: call.arguments, steps: steps.get(call.id) ?? [] });
-/** The last the person has heard if a request of theirs is ending without the word they wait for; undefined if it isn't, or if the agent has been asked for it. A thumbs-up is an answer if nothing else was done, and a card says what it says. */
+/** What the person has heard if a request of theirs is ending without the word they wait for; undefined if it isn't, or if the agent has been asked for it. A thumbs-up is an answer if nothing else was done, and a card says what it says. */
 export function unanswered(messages: readonly Message[]) {
   const { words, fresh } = arrived(messages), steps = stepsIn(messages), calls = messages.flatMap(message => message.role === "assistant" ? callsOf(message) : []);
   if (fresh.length || messages.some(isReplyNote) || [...steps.values()].flat().some(step => step.handoff !== undefined)) return undefined;
-  return calls.some(call => call.name === "ox_react") && calls.every(call => minds(call, steps)) ? undefined : { has: words.at(-1) ?? "" };
+  return calls.some(call => call.name === "ox_react") && calls.every(call => minds(call, steps)) ? undefined : { has: words };
 }
 
 export type Words = "zh" | "en" | "other";
@@ -171,11 +172,17 @@ export function listedCalls(calls: readonly ShownCall[], language?: Words): (str
     const main = does.filter(part => part.use === "do").at(-1) ?? does.at(-1) ?? saw[0] ?? looked[0] ?? parts[0];
     const label = says(call.purpose, main) ? call.purpose : [main, ...does, ...looked].find(part => part?.purpose && says(part.purpose, part))?.purpose
       ?? plainLabel(main?.name ?? call.name, places[0] ?? main?.at, main?.use ?? "do", language === "zh" || !language && /\p{Script=Han}/u.test(call.purpose) ? "zh" : "en", call.args.action === "type");
-    return { label, again: again.test(call.purpose), names: new Set(parts.map(part => part.name)), files: new Set(does.flatMap(part => part.at ?? [])), places: places.map(place => place.toLowerCase()), saw: saw.length > 0,
+    return { label, again: again.test(call.purpose), names: new Set(parts.map(part => part.name)), files: new Set(does.flatMap(part => part.at && !part.failed ? [part.at] : [])), lost: new Set(does.flatMap(part => part.at && part.failed ? [part.at] : [])), places: places.map(place => place.toLowerCase()), saw: saw.length > 0,
       // A script that called nothing worked something out; one that only sent a message has shown it.
       use: does.length || !parts.length && !call.steps.length && !internal.test(call.purpose) ? "do" : looked.length ? "look" : parts.some(part => part.use === "move") ? "move" : "own",
       search: does.length > 0 && does.every(part => searches.test(part.name)), failed: call.failed || (does.length ? does.at(-1)!.failed : looked.length > 0 && !saw.length) };
   });
+  /** What failed and then worked is told by what worked: the same thing again, or another try with the same tool. Which files it was about tells another try from another job; without any, the agent's own "again" does. */
+  const settled = (call: (typeof read)[number], index: number) => {
+    const worked = read.slice(index + 1).filter(later => !later.failed), same = worked.filter(later => [...call.names].some(name => later.names.has(name)));
+    return worked.some(later => later.label === call.label) || same.some(later => later.again && !(call.lost.size && later.files.size))
+      || call.lost.size > 0 && [...call.lost].every(file => same.some(later => later.files.has(file)));
+  };
   const seen = new Set<string>(), labels = new Set<string>();
   let looked = false, searched = false;
   return read.map((call, index) => {
@@ -183,9 +190,8 @@ export function listedCalls(calls: readonly ShownCall[], language?: Words): (str
     if (call.saw) looked = true;
     for (const place of call.places) seen.add(place);
     if (!call.label || labels.has(call.label)) return undefined;
-    // What failed and then worked is told by what worked: the same thing again, or another try with the same tool, not another job of it. A look or a search that failed for good shows in the reply, if it matters.
-    if (call.failed && (call.use !== "do" || call.search || read.slice(index + 1).some(later => !later.failed && (later.label === call.label
-      || [...call.names].some(name => later.names.has(name)) && (later.again || [...call.files].some(file => later.files.has(file))))))) return undefined;
+    // A look or a search that failed for good shows in the reply, if it matters.
+    if (call.failed && (call.use !== "do" || call.search || settled(call, index))) return undefined;
     if (call.use !== "do" && !(call.use === "look" && fresh) || call.search && searched && call.again) return undefined;
     labels.add(call.label);
     searched ||= call.search;

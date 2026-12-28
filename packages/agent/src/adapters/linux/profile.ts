@@ -237,7 +237,7 @@ const importedFrom = (value: unknown): ImportedFrom | undefined => {
 };
 export interface PendingPrompt { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; secure?: boolean;
   /** Decision 0076: the card waits on its own: the chat isn't held, and its work may be something else. */ handedOff?: true }
-export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string; /** Decision 0075: the run was cut short by a stop (not refused or replayed). */ stopped?: true;
+export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string; /** Decision 0302: `text` for a notification, which has room for its beginning only. */ headline?: string; /** Decision 0075: the run was cut short by a stop (not refused or replayed). */ stopped?: true;
   /** Decision 0100: the run was stopped because it had used its allowance (also `stopped`, but not by the person). */ paused?: RunPause }
 export interface StoredFile { path: string; name: string; kind: "file" | "directory"; size: number; modified: number }
 type PlanningTurnState = TurnState & { planning?: { timeZone: string | null; sentAt: number }; memoryReview?: "paused" | "enabled" | "temporary" | "unavailable";
@@ -352,6 +352,9 @@ const describe = (error: unknown) => error instanceof Error ? error.message : St
 const lineageOf = (fields: JsonObject | undefined) => Array.isArray(fields?.lineage) ? fields.lineage.filter((id): id is number => typeof id === "number") : [];
 export type MessageOrigin = { schedule: string } | { continuation: true; handoff?: true } | NonNullable<RetainedInput["origin"]>;
 /** The person's own request: what they sent, or what their answer to a card goes on with. Not a task's run, or a chat the agent goes on with by itself. */
+/** How it came out goes first, not a plan. It may be a mere closing line, so what was said before follows. */
+const headlineOf = ({ words, fresh }: ReturnType<typeof arrived>) => fresh.length && fresh.length < words.length
+  ? { headline: [...fresh, ...words.slice(0, -fresh.length)].join("\n\n") } : {};
 const personal = (origin?: MessageOrigin) => !origin || "reply" in origin || "skill" in origin || "continuation" in origin && origin.handoff === true;
 export type MessageNote = { schedule?: string; skill?: { name: string; argument: string }; continuation?: true };
 const settledMark = (mark: MessageMark, entry: number): MessageMark => ({ name: mark.name, ...(mark.skill ? { skill: true as const, argument: mark.argument ?? "" } : {}), ...(mark.continuation ? { continuation: true as const } : {}), entry });
@@ -1466,7 +1469,7 @@ export class LinuxProfile {
       const request = await mine(api.conversationId);
       if (!request) return;
       const { words, fresh } = arrived(request.since, [[call.id, steps]]);
-      return { ...result, output: [...result.output ?? [], deliveryNote(words.at(-1) ?? "", !fresh.length, request.before)] };
+      return { ...result, output: [...result.output ?? [], deliveryNote(words, !fresh.length, request.before)] };
     } })];
   }
 
@@ -3430,9 +3433,9 @@ export class LinuxProfile {
         live.error = error;
         return { outcome: "failed", error };
       }
-      // Decision 0302: the person's own request comes to what they can read of it since its last step, not to an epilogue or a plan.
+      // Decision 0302: the person's own request comes to all they can read of it, not to an epilogue.
       const read = this.options.clearStatus === true && personal(origin) ? arrived(sinceTheirWords(result.messages)) : undefined;
-      const reply = read && (read.fresh.length ? read.fresh : read.words).join("\n\n")
+      const reply = read?.words.join("\n\n")
         || last.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
       const error = assistantError(last);
       if (error) {
@@ -3441,7 +3444,7 @@ export class LinuxProfile {
       }
       if (live.learning && reply.trim() && last.stopReason === "stop") await this.completedLearning(id, live.learning, conversation, result)
         .catch(error => this.options.onReport?.(error));
-      return { outcome: "completed", text: reply };
+      return { outcome: "completed", text: reply, ...read ? headlineOf(read) : {} };
     } catch (error) {
       if (submission && !admitted) {
         live.follow = previous!.follow; live.error = previous!.error;
