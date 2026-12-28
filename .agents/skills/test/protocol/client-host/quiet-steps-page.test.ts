@@ -8,7 +8,7 @@ import { newChat, view } from "./fixtures/held-model";
 import { ask, call, remarks, said, script, useTeller, type Teller } from "./fixtures/telling";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
-// Decision 0302: the chat shows the reply and only the steps that matter (QS-20–QS-29: the page).
+// Decision 0302: the chat shows the reply and only the steps that matter (QS-20–QS-29 and QS-48: the page).
 const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_IMPLICIT_PLANNING: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_UI_POLISH: "1" };
 const withModel = (work: (f: Fixture, teller: Teller) => Promise<void>, extra: Record<string, string> = on) => fixture(async f => work(f, await useTeller(f)), extra, { name: "quiet-steps-page" });
 const list = (purpose: string) => script(purpose, `return await ox.fs.list({ purpose: ${JSON.stringify(purpose)}, path: "/" });`);
@@ -221,3 +221,34 @@ test.if(process.platform === "darwin")("QS-27, QR-07 the app's own views, on the
       OPENOX_STEER_RUN: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_CHAT_SETTINGS: "1", OPENOX_DEVICE_CONTINUITY: "1" }, { browser: false, name: "quiet-steps-mac" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 300_000);
+
+test("QS-48 as on December 27: a full reply beside ox_goal_update is on the page, on the Mac and the iPhone, whether its words arrive or come back as reasoning only; a remark in the same chat stays with the steps, one tap away", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "记个目标：等应用测完", [[goal("等应用测完")], ["记下了。"]]);
+    const saved = async () => (await f.json<any>("/api/goals")).goals[0] as { id: string; revision: number; notes: string };
+    const before = await saved(), update = (notes: string, later = 0) => call("ox_goal_update", { purpose: "Update goal progress", id: before.id, expectedRevision: before.revision + later, notes });
+    const full = (what: string) => `${what}两边都看过了：\n\n- **网站：** 新版已经上线，旧链接还能打开。\n- **应用：** 还在测试，今晚会有结果。\n\n你要是想先试，从网站开始。`;
+    // Its words arrive, and nothing comes after the update.
+    const arrived = teller.requests.length;
+    await ask(f, teller, "两边怎么样了", [[list("看两边的进度")], [remark, list("再看一次")], [full("第一次："), update("网站已上线")], []], id);
+    expect(teller.requests.length - arrived).toBe(4);
+    // What was stored that day: a summary as reasoning beside the update, once more an update, and an end without a word.
+    await ask(f, teller, "你怎么没回我消息", [[list("看两边的进度")], [{ think: "告诉他两边的进度，从网站开始试。" }, update("应用今晚有结果", 1)], [update("等他试用", 2)], [{ think: "The reply is above, so I end here." }], [full("第二次：")]], id);
+    // The updates themselves went through.
+    expect([(await saved()).revision, (await saved()).notes]).toEqual([before.revision + 3, "等他试用"]);
+    for (const [width, options] of [[1280, { language: "zh" }], [390, { ...phone, language: "zh", dark: true }]] as [number, OpenOptions][]) {
+      const page = await opened(f, id, width, options), plain = (text: string) => text.replaceAll("**", "").replace(/^- /gm, "").replace(/\s+/g, "");
+      await messages(page).filter({ hasText: "第二次" }).waitFor();
+      const shown = (await messages(page).allInnerTexts()).map(plain);
+      expect(shown).toEqual(["记下了。", plain(full("第一次：")), plain(full("第二次："))]);
+      // The whole of it, not cut and not behind something to open.
+      for (const which of ["第一次", "第二次"]) { const last = messages(page).filter({ hasText: which }).getByText("你要是想先试，从网站开始。"); await last.scrollIntoViewIfNeeded(); expect(await last.isVisible()).toBe(true); }
+      await shot(page, `quiet-december-27-${width}`);
+      // The remark is no message, and one tap further it is there.
+      const first = page.getByTestId("activity-toggle").first();
+      await first.click(); await page.getByTestId("activity-all").first().click();
+      expect(await page.locator(".activity-steps").first().innerText()).toContain(remark);
+      await page.context().close();
+    }
+  });
+}, 120_000);
