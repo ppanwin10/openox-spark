@@ -5,7 +5,7 @@ import { newChat, view } from "./fixtures/held-model";
 import { ask, script, useTeller, type Teller } from "./fixtures/telling";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
-// Decision 0302: a reply shows what it answers (QR-01–QR-12).
+// Decision 0302: a reply shows what it answers (QR-01–QR-13).
 const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
 const withModel = (work: (f: Fixture, teller: Teller) => Promise<void>, extra: Record<string, string> = on) => fixture(async f => work(f, await useTeller(f)), extra, { name: "reply-quote" });
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
@@ -235,16 +235,19 @@ test("QR-11 a tap while a reply is being written goes to the original and stays 
   await withModel(async (f, teller) => {
     const { id } = await ask(f, teller, "测试怎么样", [[answerWith]]);
     for (let n = 0; n < 4; n++) await ask(f, teller, `第 ${n} 个问题`, [[`第 ${n} 个回答。\n\n${"说明。".repeat(60)}`]], id);
-    const shown = await view(f, id), first = shown.blocks.find((block: any) => block.kind.type === "agentContent").kind.items[0].source as string;
     const page = await opened(f, id, 390, { touch: true, language: "zh" });
-    let finish = () => {}; const writing = new Promise<void>(resolve => { finish = resolve; });
+    await replyTo(page, "都过了", true);
+    let begin = () => {}, finish = () => {}; const begun = new Promise<void>(resolve => { begin = resolve; }), writing = new Promise<void>(resolve => { finish = resolve; });
     // Line after line for as long as the test looks.
-    teller.answers = [[`好的，慢慢说：\n\n${Array.from({ length: 40 }, (_, line) => `${line + 1}. 这是第 ${line + 1} 点，说得详细一些。`).join("\n")}`, { until: writing }, "\n\n说完了。"]];
-    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "那就明天发", requestId: crypto.randomUUID(), reply: shown.messageActions.targets[first].ref });
+    teller.answers = [[{ until: begun }, `好的，慢慢说：\n\n${Array.from({ length: 40 }, (_, line) => `${line + 1}. 这是第 ${line + 1} 点，说得详细一些。`).join("\n")}`, { until: writing }, `\n\n${"还有几句补充。".repeat(80)}`, "\n\n说完了。"]];
+    // Sent from the page, which then follows the reply.
+    await send(page, "那就明天发");
+    // Tapped at once, while the page is still on its way to the newest message.
     const quote = page.getByTestId("sent-quote"); await quote.waitFor();
-    await page.getByText("这是第 2 点", { exact: false }).first().waitFor();
     await quote.evaluate(button => (button as HTMLElement).click());
-    const flashed = page.locator("[data-flash]"); await flashed.waitFor();
+    await page.locator("[data-flash]").waitFor();
+    begin();
+    await page.getByText("这是第 12 点", { exact: false }).first().waitFor({ state: "attached" });
     await page.waitForTimeout(900);
     const seen = () => page.evaluate(() => { const original = [...document.querySelectorAll('[data-testid="agent-message"]')].find(node => node.textContent!.includes("都过了"))!.getBoundingClientRect(); return original.top > 0 && original.bottom < innerHeight; });
     expect(await seen()).toBe(true);
@@ -254,6 +257,40 @@ test("QR-11 a tap while a reply is being written goes to the original and stays 
     expect(await seen()).toBe(true);
     await page.context().close();
   });
+}, 120_000);
+
+test("QR-13 a card that waits at the chat's end, or was just answered there, doesn't pull the chat back from the original", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "测试怎么样", [[answerWith]]);
+    for (let n = 0; n < 4; n++) await ask(f, teller, `第 ${n} 个问题`, [[`第 ${n} 个回答。\n\n${"说明。".repeat(60)}`]], id);
+    await f.json("/api/permissions", "PUT", { scope: "action", id: "ox.todo.create", policy: "ask" });
+    const page = await opened(f, id, 390, { touch: true, language: "zh" });
+    await replyTo(page, "都过了", true);
+    let finish = () => {}; const working = new Promise<void>(resolve => { finish = resolve; });
+    teller.answers = [[script("记到待办", `return await ox.todo.create({ purpose: "记到待办", title: "明天发" });`)], ["记好了，再核对一遍：\n\n- 第一项。\n", { until: working }, "- 第二项。\n\n都对。"]];
+    await send(page, "那就记下来");
+    const quote = page.getByTestId("sent-quote"), seen = () => page.evaluate(() => { const original = [...document.querySelectorAll('[data-testid="agent-message"]')].find(node => node.textContent!.includes("都过了"))!.getBoundingClientRect(); return original.top > 0 && original.bottom < innerHeight; });
+    const card = page.getByTestId("pending-approval"); await card.waitFor();
+    await quote.evaluate(button => (button as HTMLElement).click());
+    await page.locator("[data-flash]").waitFor();
+    // The message box gets a second line, which gives the list another size.
+    await page.getByTestId("composer-input").fill("第一行\n第二行\n第三行");
+    await page.waitForTimeout(900);
+    expect(await seen()).toBe(true);
+    // Back at the card, answered there; the agent works on and writes.
+    await page.getByTestId("scroll-bottom").tap();
+    await page.waitForTimeout(600);
+    await card.locator('[data-testid^="approval-approve"]').first().tap();
+    await card.waitFor({ state: "detached" });
+    await page.getByText("第一项").waitFor();
+    await quote.evaluate(button => (button as HTMLElement).click());
+    await page.waitForTimeout(200);
+    finish();
+    await f.until(() => view(f, id), value => !value.busy);
+    await page.waitForTimeout(600);
+    expect(await seen()).toBe(true);
+    await page.context().close();
+  }, { ...on, OPENOX_SAFE_SPACE: "1" });
 }, 120_000);
 
 test("QR-12 after an edit, Try again or a branch, which go on in a chat of their own, the line still leads to its original there", async () => {

@@ -261,6 +261,9 @@ test("QS-11 only steps that matter are listed: what does something, and the firs
   const shown = (entries: any[]) => ({ blocks: transcript(entries, { steps: new Map(), quiet: true }).blocks });
   expect(listed(shown(checked()))).toEqual(["看两边现在的进度", "核对新版是否已上线"]);
   expect(listed(shown(relayed()))).toEqual(["打开项目会话", "输入体验反馈", "发送"]);
+  // Where an old script looked is told by the places it names.
+  const old = (id: string, purpose: string, app: string) => [agent([[id, "execute", { purpose, source: `return await ox.computer.observe({ purpose: "看", app: '${app}' });` }]]), result(id, "execute", [step("ox.computer.observe", "看一眼")])];
+  expect(listed(shown([person("看看两边"), ...old("o1", "看编辑器", "Editor"), ...old("o2", "看终端", "Terminal"), ...old("o3", "看编辑器有没有变", "Editor"), agent(["都看了。"])]))).toEqual(["看编辑器", "看终端"]);
   // Each request has its own first look.
   expect(listed(shown([...checked(), ...checked()]))).toEqual(["看两边现在的进度", "核对新版是否已上线", "看两边现在的进度", "核对新版是否已上线"]);
   // Nothing is thrown away.
@@ -284,7 +287,7 @@ test("QS-12 what failed and then worked is not listed, nor the same step twice, 
 test("QS-13 the language of a message is told by its words, not by names, links, code or a single short word", async () => {
   const { languageOf } = await import(`${dir}/shown`);
   for (const text of ["现在怎么样", "terminal和app", "打开 Terminal 看 GitHub Copilot 的 PR", "把 \"please send me the report by Friday\" 翻译成中文", "v3.4 好了吗", "等它做完再发：please check the build and tell me how it is going", "hi 现在怎么样"]) expect([text, languageOf(text)]).toEqual([text, "zh"]);
-  for (const text of ["How is it going?", "What does 你好 mean in English?", "please check the build", "is it done"]) expect([text, languageOf(text)]).toEqual([text, "en"]);
+  for (const text of ["How is it going?", "What does 你好 mean in English?", "What does \"你好，我明天到，记得带伞\" mean?", "please check the build", "is it done"]) expect([text, languageOf(text)]).toEqual([text, "en"]);
   for (const text of ["今日の天気はどうですか", "지금 상태 어때?", "Как дела сейчас?", "Quel temps fait-il demain matin"]) expect([text, languageOf(text)]).toEqual([text, "other"]);
   for (const text of ["ok", "hi", "👍", "v3.4", "https://example.com/what-is-this", "`git status`", "12/28", ""]) expect([text, languageOf(text)]).toEqual([text, undefined]);
 }, 30_000);
@@ -336,6 +339,10 @@ test("QS-16 a step keeps what it was for as it is run, so a second place is list
     const { shown } = await ask(f, teller, "整理一下文件", [[list("看有哪些文件")], [script("再读一遍列表", `return await ox.fs.list({ purpose: "看列表", path: "/" });`)],
       [script("写好清单", `await ox.fs.list({ purpose: "看列表", path: "/" }); return await ox.fs.write({ purpose: "写清单", path: "清单.md", content: "一" });`)], ["清单写好了。"]]);
     expect(listed(shown)).toEqual(["看有哪些文件", "写好清单"]);
+    // What a step was for is kept as it runs, since its input isn't: reading a log is the agent's own business, reading a file isn't.
+    await ask(f, teller, "先写两个文件", [[script("写两个文件", `await ox.fs.write({ purpose: "写", path: "/build.log", content: "一" }); return await ox.fs.write({ purpose: "写", path: "/说明.md", content: "二" });`)], ["写好了。"]]);
+    const read = async (path: string) => listed((await ask(f, teller, `看看 ${path}`, [[script("读一下", `return await ox.fs.read({ purpose: "读", path: ${JSON.stringify(path)} });`)], ["看过了。"]])).shown);
+    expect([await read("/build.log"), await read("/说明.md")]).toEqual([[], ["读一下"]]);
     const { transcript } = await import(`${dir}/transcript`);
     const looks = (first: object, second: object) => listed({ blocks: transcript([person("看看"), agent([["1", "execute", { purpose: "看第一个", source: "" }]]), result("1", "execute", [{ ...step("ox.computer.observe", "看"), ...first }]),
       agent([["2", "execute", { purpose: "看第二个", source: "" }]]), result("2", "execute", [{ ...step("ox.computer.observe", "看"), ...second }]), agent(["看好了。"])], { steps: new Map(), quiet: true }).blocks });
@@ -432,6 +439,7 @@ test("QS-29 a label that says how the agent gets there and not what for isn't sh
   expect(shown(["打开周报会话并点输入框", [step("ox.computer.open_app", "打开编辑器"), see("看编辑器"), act("打开周报会话"), act("点输入框")]])).toEqual(["打开周报会话"]);
   // What was typed, sent, saved or run keeps the agent's words, even with such a word in them, and so does what is read on the web or in files.
   expect(shown(["修好侧边栏的菜单", [step("ox.code.run", "修好侧边栏的菜单")]])).toEqual(["修好侧边栏的菜单"]);
+  expect(shown(["在输入框里写上要求", [act("在输入框里写上要求")], "ox_computer_act", { action: "type", text: "…" }])).toEqual(["在输入框里写上要求"]);
   expect(shown(["看今天的菜单", [step("ox.web.fetch", "看今天的菜单")], "ox_web_fetch", { url: "https://canteen.example/" }])).toEqual(["看今天的菜单"]);
   // A label that names the agent's own functions is for nobody: finding out how one works isn't listed, and what one did gets a plain label.
   expect(shown(["Check ox.fs.read signature", []], ["算一下总价", []])).toEqual(["算一下总价"]);
@@ -491,7 +499,7 @@ test("QS-32 a plan at the start doesn't stand for the outcome, and an answer to 
   });
   const { sinceTheirWords, unanswered } = await import(`${dir}/shown`), { steerContent } = await import(`${dir}/steer`), { transcript } = await import(`${dir}/transcript`);
   const kept = (id: string) => [agent([[id, "ox_goal_update", { purpose: "记一下" }]]), result(id, "ox_goal_update", [step("ox.goal.update", "记一下")])];
-  const steered = [person("看看两边的进度"), agent([reply, ["s1", "ox_web_fetch", { purpose: "看价格", url: "https://a.example/" }]]), result("s1", "ox_web_fetch", [step("ox.web.fetch", "看价格")]),
+  const steered = [person("看看两边的进度"), agent([reply, ["s0", "ox_goal_list", { purpose: "看目标" }], ["s1", "ox_web_fetch", { purpose: "看价格", url: "https://a.example/" }]]), result("s0", "ox_goal_list", [step("ox.goal.list", "看目标")]), result("s1", "ox_web_fetch", [step("ox.web.fetch", "看价格")]),
     { ...entry("ox.user.steer", { role: "user", content: steerContent("那价格呢？"), timestamp: clock() }) }, ...kept("s2"), agent([])];
   expect(unanswered(sinceTheirWords(steered.flatMap(row => row.model as any[])))).toEqual({ has: "" });
   expect(said({ blocks: transcript(steered, { steps: new Map(), quiet: true }).blocks })).toEqual([reply, "这次没有收到回复。可以再问一句。"]);

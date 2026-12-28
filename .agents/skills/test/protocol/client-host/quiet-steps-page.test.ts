@@ -63,6 +63,14 @@ test("QS-20 the chat has one reply and one row of steps, in the language of the 
     expect((await page.getByTestId("activity-toggle").innerText()).trim()).toBe("Activity · 1 step");
     await page.getByTestId("activity-toggle").click();
     expect((await page.getByTestId("activity-all").innerText()).trim()).toBe("All details");
+    await page.context().close();
+    // A label in the wrong language gives way to a plain one, and stands in the details.
+    const wrong = await ask(f, teller, "再看一遍文件", [[list("Look at the files")], ["看过了。"]]), again = await opened(f, wrong.id, 390, { ...phone, language: "zh" });
+    await again.getByTestId("activity-toggle").click();
+    expect(await again.getByTestId("activity-step").allInnerTexts()).toEqual(["查看文件"]);
+    await again.getByTestId("activity-all").click();
+    expect(await again.locator(".activity-steps").innerText()).toContain("Look at the files");
+    await again.context().close();
   });
 }, 120_000);
 

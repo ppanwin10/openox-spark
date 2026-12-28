@@ -4293,6 +4293,7 @@ What the chat shows of a request, and what a reply answers. The model is scripte
 | QR-10 | Under an iPhone's status bar: from the sent line, from the box, fetched | The first line of the original can be read: not behind the name, nor in the fade. No blank band under the bar |
 | QR-11 | Tap while a reply is being written | The original stays in view; the reply doesn't pull the chat back |
 | QR-12 | After an edit, which goes on in a chat of its own | The line leads to the original there |
+| QR-13 | A card waits at the chat's end, or was just answered there | The chat stays at the original, whatever changes below |
 
 ## Speaking packet STT (decision 0301; gate `OPENOX_LOCAL_SPEECH`)
 

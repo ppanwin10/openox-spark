@@ -445,7 +445,7 @@ function showOriginal(source: string) {
   if (!target) return false;
   const scroller = transcriptRoot?.parentElement;
   if (scroller) {
-    unpinAnswer(); anchor = null; pendingScroll = false; leaveEnd();
+    leaveEnd();
     // Below the name, which covers the top of the chat. At once: until a smooth move has begun the list still counts as at its newest message, and a reply being written would keep it there.
     scroller.scrollTop = Math.max(0, target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - Math.max(48, presenceCover(scroller) + 20));
     updateJump();
