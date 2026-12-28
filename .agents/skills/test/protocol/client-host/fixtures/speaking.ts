@@ -7,7 +7,7 @@ export type Heard = {
   asked: number; open: number; deny?: string; holdMic?: boolean;
   /** What the app was asked, without the sound; and of each piece of sound its first and last sample. */
   calls: Record<string, string>[]; pieces: number[][];
-  words: string; final?: string; problem?: string; holdListen?: boolean; slow?: number; lag?: number; fail?: boolean;
+  words: string; final?: string; problem?: string; holdListen?: boolean; slow?: number; lag?: number; fail?: boolean; tail?: string[];
   answer: { state: string; languages?: string[]; device?: boolean };
   info: { choice: string; mine: string[]; all: string[]; device: boolean };
   haptics: string[];
@@ -63,6 +63,7 @@ export const appSpeech = async (page: Page, options: { platform?: "ios" | "macos
           const bytes = Uint8Array.from(atob(input.audio!), value => value.charCodeAt(0)), samples = new Int16Array(bytes.buffer);
           state.pieces.push([samples[0], samples[samples.length - 1], samples.length]);
           if (state.lag) await new Promise(resolve => setTimeout(resolve, state.lag));
+          if (state.tail?.length) state.words = state.tail.shift();
           if (state.fail) throw new Error("speech unavailable");
           return text(state.words, state.problem);
         }
@@ -87,9 +88,10 @@ export const appSpeech = async (page: Page, options: { platform?: "ios" | "macos
 };
 
 /** A browser's own recognizer. */
-export const browserSpeech = async (page: Page, options: { languages?: string[] } = {}) => {
+export const browserSpeech = async (page: Page, options: { languages?: string[]; mobile?: boolean } = {}) => {
   await microphone(page);
-  await page.evaluate(({ languages }) => {
+  await page.evaluate(({ languages, mobile }) => {
+    if (mobile !== undefined) Object.defineProperty(navigator, "userAgentData", { configurable: true, value: { mobile } });
     const state = Reflect.get(window, "__heard");
     Object.assign(state, { starts: [], aborts: 0 });
     if (languages) { Object.defineProperty(navigator, "language", { configurable: true, value: languages[0] }); Object.defineProperty(navigator, "languages", { configurable: true, value: languages }); }
@@ -114,7 +116,7 @@ export const browserSpeech = async (page: Page, options: { languages?: string[] 
       abort() { state.aborts++; this.onend?.(); }
     };
     for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) Object.defineProperty(window, name, { value: Engine, configurable: true });
-  }, { languages: options.languages });
+  }, { languages: options.languages, mobile: options.mobile });
 };
 
 export const heard = (page: Page) => page.evaluate(() => { const { letMic, letListen, lose, loud, mute, hear, end, error, ...rest } = Reflect.get(window, "__heard"); return rest as any; }) as Promise<Heard & { starts?: { lang: string; continuous: boolean; interim: boolean }[]; aborts?: number }>;

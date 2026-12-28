@@ -24,6 +24,8 @@ import Foundation
         func cancel() { cancelled = true }
     }
 
+    static var lagging = false, waiting = false
+
     /// The native message box, with a microphone that hands over what the test gives it.
     static func native() async throws -> [String: Any] {
         final class Count: SpokenCapture {
@@ -33,7 +35,11 @@ import Foundation
                 return "heard \(heard)"
             }
             static var dumb = false
-            func finish() async throws -> String { "heard \(heard)." }
+            func finish() async throws -> String {
+                SpokenWordsCheck.waiting = true
+                while SpokenWordsCheck.lagging { await Task.yield() }
+                return "heard \(heard)."
+            }
             func cancel() {}
         }
         var text = "", hold = false, permission: SpeechProblem?, refused = false, engine = "auto"
@@ -78,6 +84,11 @@ import Foundation
         sound = nil; start(); _ = await until { sound != nil }; give(1); _ = await until { text.hasSuffix("heard 1") }
         text += "!"; give(2)
         result["typed"] = [await until { !spoken.active }, text] as [Any]
+        // Someone types after ✓, before the last words are there.
+        text = ""; sound = nil; start(); _ = await until { sound != nil }; give(1); _ = await until { text == "heard 1" }
+        lagging = true; spoken.finish(); _ = await until { waiting }
+        text += " OK"; spoken.typed(); lagging = false
+        result["after"] = [await until { !spoken.active }, text] as [Any]
         // The microphone is taken away; it is refused; speech recognition is; another service is chosen.
         text = ""; sound = nil; start(); _ = await until { sound != nil }; give(2); _ = await until { text == "heard 2" }
         sound?.finish()
@@ -213,6 +224,14 @@ import Foundation
             let other = LongSpeech(limit: nil) { heard, failed in turns.append(Turn(heard: heard, failed: failed)); return turns.last! }
             _ = try other.append(piece(0)); other.cancel()
             result["finishing"] = [text, turns[1].cancelled] as [Any]
+            // On a slow connection they come one by one. As long as they come, it waits.
+            let slow = LongSpeech(limit: nil, patience: 0.25) { heard, failed in turns.append(Turn(heard: heard, failed: failed)); return turns.last! }
+            _ = try slow.append(piece(0))
+            let late = turns.last!
+            let words = Task { await slow.finish() }
+            for part in ["One", "One two", "One two three", "One two three four"] { try await Task.sleep(for: .milliseconds(120)); late.heard(part, false, false) }
+            try await Task.sleep(for: .milliseconds(120)); late.heard("One two three four five", true, true)
+            result["slowly"] = await words.value
         }
 
         // Two languages at once, 120 words: all of them, not the last few.
@@ -293,6 +312,14 @@ import Foundation
             // Chosen: that one only. An unknown choice is as none.
             one.choose("ja-JP"); answers.append(await answer(one))
             let info = await one.languages()
+            // The voice stays here only if that is so for each of the person's languages.
+            var here: [Bool] = []
+            for (installed, choice) in [(["en-US", "zh-CN"], ""), (["en-US"], ""), (["en-US"], "en-US"), (["en-US"], "zh-CN")] {
+                let some = SpeechEngines(supported: { known }, installed: { installed.contains($0) }, device: { _, _ in nil }, permission: { nil }, online: { _ in .failure(.failed) })
+                let mine = dictation(some)
+                mine.choose(choice); here.append(await mine.languages().device)
+            }
+            result["here"] = here
             one.choose(""); answers.append(await answer(one))
             // × while it is still being prepared, or while iOS asks: nobody listens then.
             var left: [[Any]] = []
