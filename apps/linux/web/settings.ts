@@ -966,7 +966,7 @@ async function museVoiceInput(target: HTMLElement, settings: Settings, live: () 
   }
   const [view, automatic, spoken] = await Promise.all([
     api<VoiceInput>("/api/voice-input", { live: checked }),
-    local ? automaticSpeech().then(plan => plan.message, () => t("speechCheckFailed")) : undefined,
+    local ? automaticSpeech(true).then(plan => plan.message, () => t("speechCheckFailed")) : undefined,
     local ? speechLanguages().catch(() => undefined) : undefined,
   ]);
   if (!live()) return;

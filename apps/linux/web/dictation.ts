@@ -32,10 +32,10 @@ const store = (key: string, value: string) => { try { localStorage.setItem(key, 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const longest = 5 * 60_000, patience = 60_000;
 
-/** Words that were spoken and are still on their way into a draft, and how to give each of them up. */
-const coming = new Set<() => void>();
+/** Words that were spoken and are still on their way: how to give them up, and whose draft they are for. */
+const coming = new Map<() => void, string>();
 export const awaitingWords = () => coming.size > 0;
-export function dropWords() { for (const drop of [...coming]) drop(); }
+export function dropWords() { for (const drop of [...coming.keys()]) drop(); }
 
 type Engine = { engine: string; reason?: string };
 /** These take a recording as a whole. The others hear someone while they speak. */
@@ -68,6 +68,7 @@ function recording(microphone: Microphone, stream: MediaStream, upload: () => st
   recorder.start(250);
   const stop = () => { clearInterval(watch); if (recorder.state !== "inactive") recorder.stop(); };
   return {
+    stop,
     cancel() { stop(); asking.abort(); },
     async finish() {
       stop();
@@ -93,12 +94,16 @@ function placed(text: string, start: number, end: number, words: string) {
   return { text: head + (spaceBetween(words, right) ? " " : "") + right, start: head.length, end: head.length };
 }
 
-/** A Return that is held a little too long isn't a second one. */
-function swallowRepeats() {
+/** A Return that is held a little too long isn't a second one. `ms`: it ended by itself, and for that long a Return was still meant for ✓. */
+function swallowReturns(ms = 0) {
+  const until = performance.now() + ms;
   const stop = () => { document.removeEventListener("keydown", again, true); document.removeEventListener("keyup", stop, true); };
-  const again = (event: KeyboardEvent) => { if (event.key === "Enter" && event.repeat) { event.preventDefault(); event.stopPropagation(); } else stop(); };
-  document.addEventListener("keydown", again, true); document.addEventListener("keyup", stop, true);
+  const again = (event: KeyboardEvent) => { if (event.key === "Enter" && (event.repeat || performance.now() < until)) { event.preventDefault(); event.stopPropagation(); } else stop(); };
+  document.addEventListener("keydown", again, true);
+  if (ms) setTimeout(stop, ms); else document.addEventListener("keyup", stop, true);
 }
+/** Nobody is typing anywhere else. */
+const noFieldBut = (field: HTMLElement) => !document.activeElement || document.activeElement === document.body || document.activeElement === field;
 
 let lastNote: string | undefined;
 /** One line about how it went. The next tap on the microphone clears it. */
@@ -150,6 +155,9 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     const engine = engineFor(query, asking.signal).finally(() => clearTimeout(noAnswer));
     engine.catch(() => {});
     if (lastNote) { clearToast(lastNote); lastNote = undefined; }
+    // The last recording for this box is still being written down, and its words come first.
+    const earlier = [...coming].find(([, draft]) => draft === box.key())?.[0];
+    if (earlier) { asking.abort(); note(t("transcribing"), "info", { label: t("cancelDictation"), run: earlier }); return; }
     if (path === "browser" && !stored("ox.dictation-browser")) {
       const first = await engine.catch(() => undefined);
       if (first && ["auto", "browser"].includes(first.engine) && !await agreed(button)) return;
@@ -158,10 +166,11 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     // Letters of an input method that aren't confirmed yet become text.
     if (composing) { textarea.blur(); textarea.focus({ preventScroll: true }); }
 
-    const key = box.key(), before = textarea.value, start = textarea.selectionStart, end = textarea.selectionEnd, hint = textarea.placeholder, typing = document.activeElement === textarea;
+    let key = box.key();
+    const before = textarea.value, start = textarea.selectionStart, end = textarea.selectionEnd, hint = textarea.placeholder, typing = document.activeElement === textarea;
     const card = !!box.area()?.hasAttribute("data-expanded");
     // `over`: the box is an ordinary one again. `deaf`: nobody listens any more, and nothing more comes.
-    let over = false, deaf = false, finishing = false, shown = before, said = "", written = "", lastWord = performance.now();
+    let over = false, deaf = false, finishing = false, open = false, shown = before, said = "", written = "", lastWord = performance.now();
     let microphone: Microphone | undefined, listener: Listener | undefined, tape: Listener | undefined, service = false, sound = () => 0;
     // An app that isn't in front for a moment is no reason to stop: the system's own question about the microphone does that too, and the page hears of it late. One that is left is hidden.
     const give = box.take({ cancel: vacate, away: event => { if (event !== "offline" && event !== "openox-background") leave(); } });
@@ -186,12 +195,16 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     textarea.setSelectionRange(start, end);
 
     const tick = setInterval(() => {
-      if (!row.isConnected) { vacate(); return; }
+      const name = box.key();
+      // It is gone, or a message is being edited in it now.
+      if (!row.isConnected || name !== key && `${name}${key}`.includes("\n")) { vacate(); return; }
+      // A new chat has got its number.
+      if (name !== key) { key = name; if (coming.has(undo)) coming.set(undo, key); }
       if (!still.matches) {
         levels.shift(); levels.push(finishing ? 0 : sound());
         for (const [index, bar] of bars.entries()) bar.style.transform = `scaleY(${Math.max(0.12, levels[index]!).toFixed(2)})`;
       }
-      if (textarea.value === shown) reveal(); else if (!finishing) { quit(); return; }
+      if (textarea.value === shown) reveal(); else if (!finishing) { if (service || tape) leave(); else quit(); return; }
       if (finishing) return;
       const now = performance.now();
       if (now - began >= longest) void finish(t("speechLimit"));
@@ -203,7 +216,7 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
       if (!undoes && (event.key !== "Enter" || event.shiftKey || document.activeElement === cancel)) return;
       event.preventDefault(); event.stopPropagation();
       if (undoes) { undo(); return; }
-      swallowRepeats();
+      swallowReturns();
       void finish();
     };
     // Whoever types or taps into the words goes on from here. After ✓ that changes nothing: the last words find their place.
@@ -228,19 +241,29 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     }
     /** Puts these words in place of those that are there, whatever has been written around them since, and also when the chat was left. */
     function settle(words: string) {
-      const now = box.read(key), was = placed(before, start, end, written);
+      const now = box.read(key), was = placed(before, start, end, written), field = box.field(key);
       if (now === undefined || words === written) return;
-      let from = start, to = written ? was.start : end;
-      if (written ? !now.startsWith(was.text.slice(0, to)) : now !== before) {
-        // Somebody has changed the spoken words: they stay as they are. Words that aren't there yet are never lost.
-        if (written) return;
-        from = to = now.startsWith(before.slice(0, start)) ? start : now.length;
+      let from = start, to = written ? was.start : end, more = words;
+      if (!words) {
+        // A guess that is taken back: the box is as it was.
+        if (now === was.text) { written = ""; shown = before; box.write(before, key); field?.setSelectionRange(start, end); }
+        return;
       }
-      const next = placed(now, from, to, words), field = box.field(key);
-      const caret = field && [field.selectionStart, field.selectionEnd].map(place => place < from ? place : place > to ? place + next.text.length - now.length : next.start);
-      written = words; shown = next.text;
+      if (written ? !now.startsWith(was.text.slice(0, to)) : now !== before) {
+        // Somebody has changed the text. The spoken words stay as they are now, and those that aren't there yet are never lost.
+        const rest = was.text.slice(to);
+        if (written) {
+          more = [words, said].find(text => text.startsWith(written))?.slice(written.length).trimStart() ?? "";
+          from = to = now.length - (now.endsWith(rest) ? rest.length : 0);
+        } else from = to = now.startsWith(before.slice(0, start)) ? start : now.length;
+      }
+      written = words;
+      if (!more) return;
+      const next = placed(now, from, to, more);
+      const caret = field ? [field.selectionStart, field.selectionEnd].map(place => place < from ? place : place > to ? place + next.text.length - now.length : next.start) : undefined;
+      shown = next.text;
       box.write(next.text, key);
-      if (caret) field.setSelectionRange(caret[0]!, caret[1]!);
+      if (caret) field!.setSelectionRange(caret[0]!, caret[1]!);
     }
 
     /** Nobody listens any more. */
@@ -282,6 +305,7 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
       if (service || tape) { void finish(why); return; }
       settle(said);
       quit();
+      if (why) swallowReturns(1_200);
       resume();
       if (why) note(why);
     }
@@ -289,17 +313,24 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     function vacate() { leave(); free(); }
     /** On a computer someone goes on typing; a phone's keyboard comes when they ask for it. */
     function resume() {
-      if (textarea.isConnected && (keys || !typing && matchMedia("(pointer: fine)").matches)) textarea.focus({ preventScroll: true });
+      if (textarea.isConnected && noFieldBut(textarea) && (keys || !typing && matchMedia("(pointer: fine)").matches)) textarea.focus({ preventScroll: true });
     }
     /** ✓. The last words may still be on their way. Only × stops them now. */
     async function finish(why?: string) {
       if (deaf || finishing) return;
+      const nothing = () => note(why ?? t("nothingHeard"), "info", why ? undefined : { label: t("speechOther"), run: () => void languages() });
+      if (why) swallowReturns(1_200);
+      // Nobody has listened yet.
+      if (!open && !listener) { undo(); nothing(); return; }
       finishing = true;
-      coming.add(undo);
+      coming.set(undo, key);
       done.disabled = true;
+      // It takes in nothing more, also while it isn't known yet who writes it down.
+      (listener ?? tape)?.stop?.();
+      void microphone?.finish();
       const waiting = setTimeout(() => { if (!over) { done.replaceChildren(h("span", { className: "spinner small", "aria-hidden": "true" })); status.textContent = t("transcribing"); } }, 250);
       let trouble: unknown;
-      const last = started.then(() => listener?.finish()).catch((error: unknown) => { trouble = error; return undefined; });
+      const last = started.then(() => deaf ? undefined : listener?.finish()).catch((error: unknown) => { trouble = error; return undefined; });
       // A service may take as long as the Host gives it. From a recognizer, words that are there already don't go because it has nothing to say at the end.
       const text = (await Promise.race([last, sleep(service ? 600_000 : said ? 8_000 : 60_000).then(() => undefined)]) || said).trim();
       clearTimeout(waiting);
@@ -309,14 +340,14 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
       if (textarea.value === shown) undo(); else quit();
       if (trouble && again) unsent(again, trouble);
       else if (trouble instanceof APIError) note(hostText(trouble.message));
-      else note(why ?? t("nothingHeard"), "info", why ? undefined : { label: t("speechOther"), run: () => void languages() });
+      else nothing();
     }
     /** A recording that couldn't be sent, or not be written down, can be sent again. */
     function unsent(from: Listener, trouble: unknown) {
       note(trouble instanceof APIError ? hostText(trouble.message) : t("speechUnsent"), "error", { label: t("connTryAgain"), run: () => {
         let given = false;
         const drop = () => { given = true; coming.delete(drop); };
-        coming.add(drop);
+        coming.set(drop, key);
         note(t("transcribing"));
         void from.finish().then(words => {
           if (given) return;
@@ -332,16 +363,19 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     }
     function refuse(error: unknown) {
       if (deaf) return;
+      swallowReturns(1_200);
       undo();
       explain(error);
     }
 
-    const open = async () => {
+    const listen = async () => {
       if (!navigator.mediaDevices?.getUserMedia) throw new SpeechTrouble("none");
       const opened = microphone = openMicrophone();
       sound = opened.level;
       opened.onlost = () => stopped("failed");
-      return await opened.ready;
+      const stream = await opened.ready;
+      open = true;
+      return stream;
     };
     const started = (async () => {
       // An app listens from the tap on, and so does a service. A browser has a recognizer with a microphone of its own, or none.
@@ -349,7 +383,7 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
       let chosen: string | undefined;
       const record = (stream: MediaStream) => recording(microphone!, stream, () => `/api/media/transcriptions${query}&engine=${chosen}`);
       if (app || isService(last)) {
-        const stream = await open();
+        const stream = await listen();
         if (deaf) return;
         if (!last || isService(last)) tape = record(stream);
       }
@@ -360,7 +394,7 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
       if (isService(chosen)) {
         if (box.away()) throw new SpeechTrouble("away");
         service = true;
-        const kept = tape ?? record(microphone ? await microphone.ready : await open());
+        const kept = tape ?? record(microphone ? await microphone.ready : await listen());
         tape = undefined;
         if (deaf) { kept.cancel(); microphone?.close(); return; }
         listener = kept;
@@ -369,10 +403,12 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
         const spoken = setInterval(() => { if (deaf) clearInterval(spoken); else if (sound() > 0.2) lastWord = performance.now(); }, 200);
       } else if (chosen === "auto" || chosen === "browser") {
         tape?.cancel(); tape = undefined;
+        // A browser has heard nothing before its recognizer listens.
+        if (!app && finishing) return;
         if (!app) { microphone?.close(); microphone = undefined; sound = () => 0; }
         // Safari lends its microphone to one at a time, and so does Android. It doesn't say how loud it is, only that there are words.
-        const agent = (navigator as { userAgentData?: { mobile?: boolean } }).userAgentData;
-        if (path === "browser" && agent && !agent.mobile) await open();
+        const agent = (navigator as { userAgentData?: { mobile?: boolean; platform?: string } }).userAgentData;
+        if (path === "browser" && agent && !agent.mobile && agent.platform !== "Android") await listen();
         else if (!app) sound = () => performance.now() - lastWord < 500 && said ? 0.3 + Math.random() * 0.6 : 0;
         if (deaf) return;
         const hearing = { stopped, words(text: string) { if (!deaf && !finishing && text !== said) { said = text; lastWord = performance.now(); } } };

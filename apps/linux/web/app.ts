@@ -74,6 +74,7 @@ async function openForLivePage() {
   } finally { livePageCheck = false; }
 }
 import { awaitingWords } from "./dictation";
+import { localSpeech } from "./local-speech";
 import { cancelDictation, canDictate, canSpeak, dictating, dictationButton, forgetSpeech, loadMedia, readAloudButton, stopVoicePreview } from "./voice";
 import { closeTalk, interruptTalk, openTalk, talkAvailable } from "./talk";
 import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary, openNoticeDetails, personalTimeline, refreshNoticeDetails, renderPersonal, validNotice, type PersonalSummary } from "./personal-agent";
@@ -2671,8 +2672,8 @@ let goingLive: ReturnType<typeof setTimeout> | undefined;
 function goLive(asked = false) {
   if (asked && goingLive !== undefined) { clearTimeout(goingLive); goingLive = undefined; }
   if (goingLive !== undefined) return;
-  // A photo being picked or kept, or a message being queued, finishes first.
-  if (nativePicking > 0 || keepingNow > 0 || state.sending) { goingLive = setTimeout(() => { goingLive = undefined; goLive(asked); }, 1_500); return; }
+  // A photo being picked or kept, a message being queued, or someone who is speaking, finishes first.
+  if (nativePicking > 0 || keepingNow > 0 || state.sending || localSpeech() && dictating() || awaitingWords()) { goingLive = setTimeout(() => { goingLive = undefined; goLive(asked); }, 1_500); return; }
   // A page that came back offline (the Host answered its stream but too slowly for the page) waits a little before trying again.
   let last = 0;
   try { last = Number(localStorage.getItem("ox.goLive") ?? 0); } catch {}
@@ -4274,19 +4275,21 @@ function renderComposer(id: number | null, parked?: HTMLTextAreaElement) {
   // Decision 0301: words that are being spoken. The chat may have been left meanwhile; they are its draft then. A message that was being edited has none.
   const spokenKey = () => state.editing && editingHere() ? `${draftKey()}\n${state.editing.entry}` : draftKey();
   const field = (key: string) => composerRefs?.textarea.isConnected && spokenKey() === key ? composerRefs.textarea : undefined;
-  const read = (key: string) => field(key)?.value ?? (key.includes("\n") ? undefined : state.drafts.get(key) ?? "");
+  // While a sent message is being edited, the chat's draft is what was in the box before.
+  const aside = (key: string) => state.editing && String(state.editBackup?.conversation) === key ? state.editBackup : null;
+  const read = (key: string) => field(key)?.value ?? (key.includes("\n") ? undefined : aside(key)?.text ?? state.drafts.get(key) ?? "");
   const write = (text: string, key: string, fresh = false) => {
-    const shown = field(key);
+    const shown = field(key), kept = shown ? null : aside(key);
     if (!shown && key.includes("\n")) return;
-    state.drafts.set(key.split("\n")[0]!, text);
-    if (!shown) return;
+    if (kept) kept.text = text; else state.drafts.set(key.split("\n")[0]!, text);
+    if (!shown) { updateComposer(); return; }
     const motion = composerMotion();
     if (shown.value !== text) shown.value = text;
     // The card the words needed goes with them.
     if (fresh) shown.closest(".composer")?.removeAttribute("data-expanded");
     resizeComposer(); updateComposer(); motion?.();
   };
-  const makeMic = () => canDictate() ? dictationButton(row, textarea, { key: spokenKey, field, read, write, away: () => hostAway(), insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
+  const makeMic = () => canDictate() ? dictationButton(row, textarea, { key: () => localSpeech() ? spokenKey() : draftKey(), field, read, write, away: () => hostAway(), insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
     talk: () => canOpenChatTalk() && !editingHere() ? { run: chatTalk, working: isBusy() } : undefined,
     canHold: () => state.uploading === 0, send: (text, key) => { if (insert(text, key) && ready()) void send(); },
     conversation: () => state.route.name === "chat" && typeof state.route.id === "number" ? state.route.id : null }) : null;
@@ -7208,7 +7211,7 @@ function route() {
   const target = settingsLocation();
   if (target) {
     closeTalk();
-    cancelDictation();
+    if (localSpeech()) cancelDictation();
     if (!state.paired) return;
     if (!app.querySelector(".shell")) { settingsReplace = true; state.route = { name: "chat", id: null }; renderShell(); }
     else if (!settingsOpen()) settingsReplace = false;

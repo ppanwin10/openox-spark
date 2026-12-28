@@ -4261,7 +4261,7 @@ Speech to text in the message box. In STT-01–26 the microphone, the app and th
 | STT-08c | A burst of words that is still coming in when it ends | All of them are there |
 | STT-08d | Type while a burst of words is still coming in; the same right after ✓; delete a letter instead | What is typed stands after them, the last words included; no letter is lost. The deleted one is gone and the rest still comes |
 | STT-09 | Type on a phone, tap the microphone, speak, × | The field keeps the focus throughout, so the keyboard stays |
-| STT-10, 10b | Hold the microphone with a finger or the mouse; right-click; choose a language; open the settings | Menu with Automatic, the person's languages, Talk, and "More languages and settings", clear of the box. It doesn't listen, and the next tap does. The choice is ticked there and in Settings |
+| STT-10, 10b | Hold the microphone with a finger or the mouse, also while typing; right-click; choose a language; open the settings | Menu with Automatic, the person's languages, Talk, and "More languages and settings", clear of the box. It doesn't listen, and the next tap does. On a phone the keyboard goes while the menu is open, the menu goes along with the box, and after a choice one types on. The choice is ticked there and in Settings |
 | STT-11 | Settings › Voice input | All languages by name, Automatic first. What the microphone does, and whether Apple may get the sound. Nothing about two languages |
 | STT-12, 12b | The microphone or speech recognition refused, dictation off, not allowed on the device, no connection for a language that needs one, no microphone; then allowed. The system's question makes the app inactive | One sentence that names the switch, and a button to it where there is one. The box as before. The next tap works. The question doesn't end what it was asked for |
 | STT-13b | Headphones that come or go, which silences the microphone for a moment | It goes on |
@@ -4282,7 +4282,7 @@ Speech to text in the message box. In STT-01–26 the microphone, the app and th
 | STT-18h | With a service, edit an earlier message while it listens or writes; the microphone again in a chat whose recording is still being written down | The words are in the chat's own draft after the edit. The box takes one recording at a time: a line says so and offers to give it up |
 | STT-19 | A browser in French; its recognizer ends by itself; another language chosen; refused | It says once where speech may go. It listens in French and goes on after a pause. The choice stays |
 | STT-19b | Chrome on an Android phone and a tablet | The browser's recognizer gets the microphone to itself; the page doesn't open it too |
-| STT-20 | An app from before this: both languages, one, none installed; one that knows nothing about speech | It listens in the new box, and the start of a long text stays. Otherwise it says that the app needs an update, or that speech can't be recognized here, and leaves the browser's recognizer alone |
+| STT-20 | An app from before this: both languages, one, none installed; one that knows nothing about speech | It listens in the new box. Otherwise it says that the app needs an update, or that speech can't be recognized here, and leaves the browser's recognizer alone |
 | STT-20b | An older app with two languages hands over the last words of each | The guess in the other language doesn't take the beginning away |
 | STT-20c | Four minutes with an older app that listens for English and Chinese, in each of them, with many repeated phrases | The whole text, nothing twice |
 | STT-20d | An older app with one language corrects the first sentence late | The whole text, corrected |
@@ -4293,6 +4293,7 @@ Speech to text in the message box. In STT-01–26 the microphone, the app and th
 | STT-22e | The language of now is installed, another one of the person's isn't; open Talk, then Settings | Talk says that the voice stays on the device, and is offered for a watched task. Settings says that Apple may get it |
 | STT-23 | Something else writes into the box | It is left alone and listening ends |
 | STT-24 | Reading aloud, then the microphone; listening, then Read aloud | The microphone stops the reading. Reading aloud ends the listening and keeps the words |
+| STT-25 | Add a file while speaking into a new chat, which gives the chat its number | It goes on listening, and all the words are in that chat |
 | STT-26 | Keyboard only; names for a screen reader | Everything can be reached, Return on × is ×, and the focus goes back |
 | STT-27 | Without the gate: speak into a message that is being edited; open Settings while it records | As before: the words go into the edited text, and the recording goes on |
 | STT-29 | Speak on an app's saved page while the Host comes back | The live page waits until nobody speaks, then opens with the words |

@@ -34,6 +34,7 @@ final class WorkspaceDictation {
     @ObservationIgnored private var heardLast = ContinuousClock.now
     @ObservationIgnored private var seconds = 0.0
     @ObservationIgnored private var silence = 0.0
+    @ObservationIgnored private var endedByItself: ContinuousClock.Instant?
     @ObservationIgnored private(set) var shown = ""
 
     /// `patience`: how long the microphone may hand over nothing at all, before it counts as taken away.
@@ -143,6 +144,12 @@ final class WorkspaceDictation {
         }
     }
 
+    /// Whether a Return is meant for ✓: while it listens, and for a moment after it ended by itself.
+    func takesReturn() -> Bool {
+        if active { finish(); return true }
+        return endedByItself.map { .now - $0 < .milliseconds(1_200) } ?? false
+    }
+
     /// ×.
     func cancel() { if active { undo() } }
     /// Someone types: the words stay. After ✓ that changes nothing.
@@ -162,6 +169,7 @@ final class WorkspaceDictation {
         let mine = id
         id = UUID()
         active = false; finishing = false; box = nil; kept = []
+        endedByItself = trouble == nil || trouble == .nothing ? nil : .now
         quiet()
         dictation.cancel(mine)
     }

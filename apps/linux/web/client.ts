@@ -796,20 +796,29 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
     if (restore) returnFocus(anchor);
   }
   (anchor.closest("dialog[open]") ?? document.body).append(element);
-  const feedback = muse ? document.querySelector<HTMLElement>(".toasts:not(:empty)") : null;
-  // M2: within the visible area (a phone's keyboard may still be going down).
-  const visible = phoneKit() && window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : innerHeight;
-  const rect = anchor.getBoundingClientRect();
-  const top = options.above?.getBoundingClientRect().top ?? rect.top;
-  const above = options.aboveCenter && top >= 80;
-  const bottom = Math.min(visible, feedback?.getBoundingClientRect().top ?? visible, above ? top : visible) - 8;
-  if (muse) element.style.maxHeight = above ? `max(60px, ${bottom - 8}px - var(--safe-top))` : `${Math.max(0, bottom - 8)}px`;
-  const width = element.offsetWidth, height = element.offsetHeight;
-  const below = rect.bottom + 6 + height <= bottom;
-  const left = options.aboveCenter ? rect.left + (rect.width - width) / 2 : rect.right - width;
-  element.style.left = `${Math.round(Math.min(Math.max(8, left), innerWidth - width - 8))}px`;
-  element.style.top = `${Math.round(below ? rect.bottom + 6 : Math.max(8, muse ? Math.min(rect.top - 6, bottom) - height : rect.top - height - 6))}px`;
-  element.dataset.side = below ? "bottom" : "top";
+  const place = () => {
+    const feedback = muse ? document.querySelector<HTMLElement>(".toasts:not(:empty)") : null;
+    // M2: within the visible area (a phone's keyboard may still be going down).
+    const visible = phoneKit() && window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : innerHeight;
+    const rect = anchor.getBoundingClientRect();
+    const top = options.above?.getBoundingClientRect().top ?? rect.top;
+    const above = options.aboveCenter && top >= 80;
+    const bottom = Math.min(visible, feedback?.getBoundingClientRect().top ?? visible, above ? top : visible) - 8;
+    if (muse) element.style.maxHeight = above ? `max(60px, ${bottom - 8}px - var(--safe-top))` : `${Math.max(0, bottom - 8)}px`;
+    const width = element.offsetWidth, height = element.offsetHeight;
+    const below = rect.bottom + 6 + height <= bottom;
+    const left = options.aboveCenter ? rect.left + (rect.width - width) / 2 : rect.right - width;
+    element.style.left = `${Math.round(Math.min(Math.max(8, left), innerWidth - width - 8))}px`;
+    element.style.top = `${Math.round(below ? rect.bottom + 6 : Math.max(8, muse ? Math.min(rect.top - 6, bottom) - height : rect.top - height - 6))}px`;
+    element.dataset.side = below ? "bottom" : "top";
+  };
+  place();
+  // The message box goes down with the keyboard, and a menu above it with the box.
+  if (typing && options.above) {
+    const until = performance.now() + 900;
+    const follow = () => { if (!element.isConnected || !anchor.isConnected) return; place(); if (performance.now() < until) requestAnimationFrame(follow); };
+    requestAnimationFrame(follow);
+  }
   anchor.setAttribute("aria-expanded", "true");
   if (muse) anchor.setAttribute("aria-haspopup", "menu");
   document.addEventListener("pointerdown", outside, true);

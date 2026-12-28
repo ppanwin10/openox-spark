@@ -1702,8 +1702,7 @@ private struct WorkspaceChat: View {
             .accessibilityIdentifier("workspace.message")
             .onSubmit {
                 // A Return that is held a little too long isn't a second one.
-                guard !chatCovered, NSApp.currentEvent.map({ $0.type == .keyDown && $0.isARepeat }) != true else { return }
-                if spoken.active { spoken.finish(); return }
+                guard !chatCovered, NSApp.currentEvent.map({ $0.type == .keyDown && $0.isARepeat }) != true, !spoken.takesReturn() else { return }
                 if services.accept(in: session, resume: { editing = true }) { return }
                 Task { await session.submit(target: target) }
             }
@@ -1927,8 +1926,8 @@ private struct WorkspaceChat: View {
         session.reader.stop()
         UsedKeyboard.settle()
         let place = session.selection, chat = session.chatID, known = spoken.engine
-        let edited = session.messageEdit != nil
-        spoken.start(.init(read: { session.draft(at: place, edited: edited) }, write: { session.setDraft($0, at: place, edited: edited) }),
+        let edited = session.messageEdit != nil, model = session.route
+        spoken.start(.init(read: { session.draft(at: place, edited: edited) }, write: { session.setDraft($0, at: place, edited: edited, model: model) }),
                      engine: { if let known { known } else { try await client.voiceEngine(in: chat) } }, open: WorkspaceDictation.microphone)
     }
 

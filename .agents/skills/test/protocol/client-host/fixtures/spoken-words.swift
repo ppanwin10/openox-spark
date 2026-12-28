@@ -318,7 +318,10 @@ import Foundation
             let quiet = asked
             answers.append(await answer(dictation(engines(device: false))))
             answers.append(await answer(dictation(engines(device: false, permission: .denied))))
-            answers.append(await answer(dictation(engines(device: false, online: .failure(.offline)))))
+            let offline = dictation(engines(device: false, online: .failure(.offline)))
+            answers.append(await answer(offline))
+            // Nobody listens then, and the live page needn't wait.
+            let idle = !offline.busy
             let one = dictation(engines(device: true)), id = UUID()
             _ = await answer(one, id)
             let words = try one.append(piece(0), to: id), done = try await one.finish(id)
@@ -378,7 +381,7 @@ import Foundation
                 replies.append(try reply.map { try JSONSerialization.jsonObject(with: Data($0.utf8)) } ?? "nobody")
             }
             result["replies"] = replies
-            result["engines"] = ["answers": answers, "asked": [quiet, asked], "tried": tried, "words": [words, done, stranger], "info": [info.choice, info.mine, info.all.count, info.device] as [Any]] as [String: Any]
+            result["engines"] = ["answers": answers, "idle": idle, "asked": [quiet, asked], "tried": tried, "words": [words, done, stranger], "info": [info.choice, info.mine, info.all.count, info.device] as [Any]] as [String: Any]
         }
         result["native"] = try await native()
         print(String(data: try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]), encoding: .utf8)!)

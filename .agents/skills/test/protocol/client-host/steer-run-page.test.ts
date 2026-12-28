@@ -670,12 +670,14 @@ test("VT-31b a working chat keeps its multiline draft clear of Voice in landscap
     try {
       await simulatedSpeech(page);
       await page.emulateMedia({ reducedMotion: "reduce" });
+      // A page that only gets shorter has a keyboard. It goes when the menu opens, which moves the box; the menu goes along.
       await page.setViewportSize({ width: 844, height: 390 });
       const draft = "这是另一条消息。\n留着等会儿再发。";
       await box(page).fill(draft);
       await page.getByTestId("send-after").waitFor();
       await holdMicrophone(page, true);
       expect(await page.getByTestId("voice-talk").innerText()).toContain("当前任务");
+      await page.waitForTimeout(300);
       await shot(page, "vt31b-landscape");
       const geometry = await page.getByRole("menu").evaluate(node => {
         const popup = node.getBoundingClientRect(), composer = document.querySelector('[data-testid="composer"]')!.getBoundingClientRect();

@@ -12,6 +12,7 @@ final class AppleSpeech {
     /// What pages from before decision 0301 and the hands-free call start.
     private var active: Capture?
     private var expiry: Task<Void, Never>?
+    var busy: Bool { active != nil }
 
     private static let mixedEnabled = ["OXLocalSpeech", "OXMixedSpeech"].allSatisfy {
         (Bundle.main.object(forInfoDictionaryKey: $0) as? String)?.uppercased() == "YES"

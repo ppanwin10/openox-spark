@@ -46,7 +46,7 @@ function ofBrowser() {
 }
 const listenedFor = () => stored(chosen) || ofBrowser()[0] || "en-US";
 
-export type SpeechLanguages = { /** "" for automatic. */ choice: string; /** The person's own. */ mine: string[]; all: string[]; follows: "keyboard" | "system"; /** Whether speech stays on this device. */ device: boolean };
+export type SpeechLanguages = { /** "" for automatic. */ choice: string; /** The person's own. */ mine: string[]; all: string[]; follows: "keyboard" | "system"; /** Whether speech stays on this device, whichever of the languages it is; and in the one it would listen for now. */ device: boolean; here?: boolean };
 export async function speechLanguages(): Promise<SpeechLanguages> {
   const speech = nativeShell()?.speech, path = speechPath();
   if (path === "app") return { ...JSON.parse(await speech!({ action: "languages" })), follows: "keyboard" };
@@ -77,7 +77,7 @@ export function refusedSpeech(what: "microphone" | "speech") {
   return t(!shell ? "speechMicBrowser" : what === "speech" ? `speechAllow${where}` : `speechMic${where}`);
 }
 /** Someone who writes down what is said. */
-export type Listener = { /** The last words. */ finish(): Promise<string>; cancel(): void };
+export type Listener = { /** Takes in nothing more. */ stop?(): void; /** The last words. */ finish(): Promise<string>; cancel(): void };
 export type Hearing = { /** All the words so far, whenever they come. */ words(text: string): void; stopped(problem: SpeechProblem): void };
 
 /** Has the microphone's sound written down. What was said before this answers is included. */
@@ -93,21 +93,23 @@ export async function listenTo(microphone: Microphone, hearing: Hearing): Promis
   const language = listenedFor(), status = await speech({ action: "status", language, mode: "mixed" });
   if (status !== "mixed" && status !== "ready") throw new SpeechTrouble("update", language);
   await speech({ action: "start", id, language, ...status === "mixed" ? { mode: "mixed" as const } : {} });
-  let whole = "";
-  return relay(speech, id, microphone, hearing, part => ({ text: whole = goesOn(whole, part) }), reply => reply);
+  const whole = status === "mixed" ? goingOn() : (part: string) => part;
+  return relay(speech, id, microphone, hearing, part => ({ text: whole(part) }), reply => reply);
 }
 
-/** Listening for two languages, that app hands over the last 48 words each of them has, and the first of those may be guesses in the other language. What was there before stays. */
-function goesOn(whole: string, part: string) {
-  if (!part) return whole;
-  const long = whole.length >= 48;
-  if (part.startsWith(whole.slice(0, 6)) && part.length > whole.length * 0.7) return part;
-  for (let from = 0; from <= (long ? part.length - 6 : 0); from++) {
-    const at = whole.lastIndexOf(part.slice(from, from + 6));
-    if (at >= 0) return whole.slice(0, at) + part.slice(from);
-  }
-  // Without anything in common a short text is another try at the same words, and a long one has only its end corrected.
-  return long ? whole : part;
+/** Listening for two languages, that app hands over only the last 48 words each of them has, and the first of those may be guesses in the other language. This puts them where they belong in the whole text. */
+function goingOn() {
+  let whole = "", began = 0;
+  return (part: string) => {
+    // As long as the text is short, it is all there every time.
+    if (whole.length < 48 || part.startsWith(whole.slice(0, 24))) { began = 0; return whole = part || whole; }
+    // Its words begin where those of the last reply did, or a little later. That is looked for from there on, so that something said twice isn't mistaken for it.
+    for (let from = 0; from + 8 <= part.length; from++) {
+      const at = whole.indexOf(part.slice(from, from + 8), began);
+      if (at >= 0) { began = at; return whole = whole.slice(0, at) + part.slice(from); }
+    }
+    return whole;
+  };
 }
 
 function relay(speech: NativeSpeech, id: string, microphone: Microphone, hearing: Hearing, read: (reply: string) => { text: string; problem?: SpeechProblem }, last: (reply: string) => string): Listener {
@@ -197,13 +199,13 @@ export async function browserListener(hearing: Hearing): Promise<Listener> {
   } };
 }
 
-/** For Talk and Settings: who would listen, what to say about it, and one turn of it. */
-export async function automaticSpeech(): Promise<SpeechChoice> {
+/** For Talk, which listens now, and for Settings, which speaks of all the person's languages: who would listen, what to say about it, and one turn of it. */
+export async function automaticSpeech(always = false): Promise<SpeechChoice> {
   const shell = nativeShell(), path = speechPath(), device = t(shell?.platform === "macos" ? "speechThisMac" : shell ? "speechThisPhone" : "speechThisDevice");
   if (path === "app" || path === "older") {
-    const languages = await speechLanguages();
-    if (path === "older" && !languages.device) return { kind: "unavailable", message: t("speechUpdate", { language: speechLanguageName(listenedFor()), device }) };
-    return { kind: languages.device ? "local" : "service", native: true, message: t(languages.device ? "speechHere" : "speechByApple", { device }), create: oneTurn };
+    const languages = await speechLanguages(), here = always ? languages.device : languages.here ?? languages.device;
+    if (path === "older" && !here) return { kind: "unavailable", message: t("speechUpdate", { language: speechLanguageName(listenedFor()), device }) };
+    return { kind: here ? "local" : "service", native: true, message: t(here ? "speechHere" : "speechByApple", { device }), create: oneTurn };
   }
   const Engine = recognizer(), language = listenedFor();
   const here = !!Engine?.available && "processLocally" in Engine.prototype && await Engine.available({ langs: [language], processLocally: true }) === "available";

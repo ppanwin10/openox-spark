@@ -298,10 +298,15 @@ final class WorkspaceSession {
     /// The words of a chat's draft, also when another chat is open. A message that is being edited has them only while it is.
     func draft(at place: Selection, edited: Bool) -> String? {
         if place == selection, edited == (messageEdit != nil) { return text }
-        return edited ? nil : drafts[place]?.text
+        return edited ? nil : drafts[place]?.text ?? ""
     }
-    func setDraft(_ words: String, at place: Selection, edited: Bool) {
-        if place == selection, edited == (messageEdit != nil) { text = words } else if !edited { drafts[place]?.text = words }
+    /// `model`: the chat's own, for a draft that begins with these words.
+    func setDraft(_ words: String, at place: Selection, edited: Bool, model: WorkspaceClient.Model?) {
+        if place == selection, edited == (messageEdit != nil) { text = words; return }
+        guard !edited else { return }
+        var draft = drafts[place] ?? Draft(text: "", model: model)
+        draft.text = words
+        drafts[place] = draft.isEmpty ? nil : draft
     }
     var files: [WorkspaceClient.Attachment] { drafts[selection]?.files ?? [] }
     var stagedServices: [WorkspaceClient.ChatService] { drafts[selection]?.services ?? [] }

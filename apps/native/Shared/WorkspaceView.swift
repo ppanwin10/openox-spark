@@ -595,7 +595,7 @@ struct WorkspaceView: View {
     }
 
     /// Decision 0081: while the saved page shows, the Host is checked again and again, and at once when the page asks; when it answers, the live
-    /// workspace opens. Not while a file picker is open or a pick is being kept on the saved page (opening the live workspace closes it, and a photo
+    /// workspace opens. Not while someone speaks into the saved page (decision 0301), a file picker is open or a pick is being kept on it (opening the live workspace closes it, and a photo
     /// just taken would have no page to go to): once that's done, the Host is checked again. The page's own Try again waits for its picks itself.
     /// Decision 0294: soon at first, then every 15 seconds, also while the app only says why it can't be reached.
     private func keepChecking() async {
@@ -613,9 +613,9 @@ struct WorkspaceView: View {
             let session = try? await probeSession(tries: round)
             guard !Task.isCancelled, waiting != nil else { return }
             guard let session else { asked = false; continue }
-            if !asked, model.filesInFlight > 0 {
-                Log.workspace.info("workspace stays offline while a file picker is open host=\(host.address, privacy: .public)")
-                while model.filesInFlight > 0, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
+            if !asked, model.filesInFlight > 0 || model.hearing() {
+                Log.workspace.info("workspace stays offline while a file picker is open or someone speaks host=\(host.address, privacy: .public)")
+                while model.filesInFlight > 0 || model.hearing(), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
                 now = true
                 continue
             }

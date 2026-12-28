@@ -33,7 +33,7 @@ export function openMicrophone(): Microphone {
   meter.fftSize = 512;
   const sound = new Float32Array(meter.fftSize);
   let stream: MediaStream | undefined, take: ((piece: ArrayBuffer) => void) | undefined, kept: ArrayBuffer[] = [];
-  let closed = false, rest: (() => Promise<void>) | undefined, silenced: ReturnType<typeof setTimeout> | undefined;
+  let closed = false, ending: Promise<void> | undefined, rest: (() => Promise<void>) | undefined, silenced: ReturnType<typeof setTimeout> | undefined;
   const hand = (piece: ArrayBuffer) => {
     if (closed) return;
     if (take) { take(piece); return; }
@@ -92,9 +92,11 @@ export function openMicrophone(): Microphone {
       kept = [];
       for (const piece of before) to(piece);
     },
-    async finish() {
-      if (!closed) await rest?.();
-      microphone.close();
+    finish() {
+      return ending ??= (async () => {
+        if (!closed) await rest?.();
+        microphone.close();
+      })();
     },
     close() {
       if (closed) return;

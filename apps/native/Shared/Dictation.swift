@@ -21,7 +21,8 @@ struct SpeechEngines {
 /// Speech to text for a message box: any language of Apple's, the one being typed in unless the person chose another, on this device if it can.
 final class Dictation {
     struct Answer { var state = "listening"; var languages: [String] = []; var device = false }
-    struct Languages { let choice: String; let mine, all: [String]; let device: Bool }
+    /// `device`: speech stays on this device, whichever of the person's languages it is. `here`: in the one it would listen for now.
+    struct Languages { let choice: String; let mine, all: [String]; let device, here: Bool }
 
     private let engines: SpeechEngines, defaults: UserDefaults
     private let keyboard: () -> String?, keyboards: () -> [String], system: () -> [String]
@@ -42,6 +43,8 @@ final class Dictation {
     }
 
     private var choice: String? { defaults.string(forKey: Self.key) }
+    /// Someone is speaking, or about to.
+    var busy: Bool { active != nil || preparing != nil }
 
     func choose(_ language: String) {
         if language.isEmpty { defaults.removeObject(forKey: Self.key) } else { defaults.set(language, forKey: Self.key) }
@@ -58,7 +61,9 @@ final class Dictation {
         let heard = chosen.map { [$0] } ?? mine
         var device = !heard.isEmpty
         for tag in heard where device { device = await engines.installed(tag) }
-        return Languages(choice: chosen ?? "", mine: mine, all: known, device: device)
+        var here = false
+        if let now = wanted(in: known)?.first { here = await engines.installed(now) }
+        return Languages(choice: chosen ?? "", mine: mine, all: known, device: device, here: here)
     }
 
     /// Starts to listen. What is said before this answers is given to it afterwards.
@@ -138,7 +143,7 @@ final class Dictation {
         switch body["action"] {
         case "languages":
             let found = await languages()
-            return written(["choice": found.choice, "mine": found.mine, "all": found.all, "device": found.device])
+            return written(["choice": found.choice, "mine": found.mine, "all": found.all, "device": found.device, "here": found.here])
         case "choose":
             choose(body["language"] ?? "")
             return ""

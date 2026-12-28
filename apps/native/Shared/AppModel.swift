@@ -188,6 +188,8 @@ final class AppModel {
     @ObservationIgnored weak var webView: WKWebView?
     /// Decision 0081: file pickers open, or picks being kept, in the workspace; the app doesn't swap the saved page for the live workspace meanwhile.
     @ObservationIgnored var filesInFlight = 0
+    /// Decision 0301: whether someone speaks into the workspace's page, which waits for that too.
+    @ObservationIgnored var hearing: () -> Bool = { false }
     /// Decision 0294: pickers on screen (the camera among them).
     @ObservationIgnored var picking = 0
     /// Something the person has open over the workspace's page would go, or be in the way, if that page opened again now.

@@ -27,6 +27,11 @@ private final class SpeechBridge: NSObject, WKScriptMessageHandlerWithReply {
         if #available(macOS 26, iOS 26, *) { older = AppleSpeech() }
     }
 
+    var busy: Bool {
+        if #available(macOS 26, iOS 26, *), (older as? AppleSpeech)?.busy == true { return true }
+        return dictation.busy
+    }
+
     func cancel() {
         dictation.cancel()
         if #available(macOS 26, iOS 26, *) { (older as? AppleSpeech)?.cancel() }
@@ -188,6 +193,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
                (Bundle.main.object(forInfoDictionaryKey: "OXLocalSpeech") as? String)?.uppercased() == "YES" {
                 let bridge = SpeechBridge(host: host, view: view)
                 cancelSpeech = bridge.cancel
+                AppModel.shared.hearing = { [weak bridge] in bridge?.busy == true }
                 view.configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: Self.speechName)
             }
             // Decision 0107 (2d-2): a computer's page shows a Space page it keeps in the app's own viewer.
