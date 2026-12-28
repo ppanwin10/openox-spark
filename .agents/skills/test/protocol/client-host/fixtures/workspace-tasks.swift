@@ -108,7 +108,28 @@ struct TaskViews {
         try check(task(input.daily)?.time(chinese).contains("年") == true && task(input.daily)?.life(chinese).contains("AM") == false)
         try check(task(input.followUp) == nil && work66.followUps.map(\.id) == [input.followUp] && work66.followUps[0].watching)
 
+        // Decision 0300: what each look of a follow-up came to, and the line in the chat that says nobody can see it. The time in it is written here.
+        let looks = work66.followUps[0].looks, english = WorkspaceStrings(language: .en), seenAt = Date().timeIntervalSince1970 * 1_000
+        try check(looks.map { $0.words(english).label } == ["Couldn’t see it: ", "Not yet: "] && looks.map { $0.words(chinese).label } == ["没看到：", "还没有："])
+        try check(looks[0].words(chinese).text.hasPrefix("没看成：") && !looks[0].words(english).text.contains("{") && looks[1].words(chinese).text == "2 of 9 suites are done." && looks[0].time(chinese).hasPrefix("看了 2 次 · ") && looks[0].time(english).hasPrefix("2 looks · "))
+        func note(_ json: String) throws -> WorkspaceClient.Block.Kind.Note { try JSONDecoder().decode(WorkspaceClient.Block.Kind.Note.self, from: Data(json.utf8)) }
+        let hidden = try note("""
+            {"kind": "unseen", "reason": "hidden", "name": "Storage cleanup", "seenAt": \(seenAt), "button": "Allow reading tabs", "buttonZh": "允许读取标签",
+             "summary": "“Storage cleanup” is in a tab of Terminal that isn’t shown, so I can’t see it until nobody is using This Mac. Last seen {time}: Clearing folder 9 of 12. Let OpenOx read Terminal’s tabs and I can always look (on This Mac: Settings › Host and connections).",
+             "summaryZh": "「Storage cleanup」在 Terminal 的后台标签里，我现在看不到，要等没人用 This Mac 时才会切过去看。上次看到是 {time}：正在清理第 9 个文件夹，共 12 个。允许 OpenOx 读取 Terminal 的标签后，我随时都能看（在 This Mac 上的“设置 › 主机与连接”里打开）。"}
+            """), over = try note(#"{"kind": "expired", "reason": "unseen", "name": "Storage cleanup"}"#)
+        try check(hidden.isUpdate && hidden.isWait && !hidden.offersMore && hidden.updateText(english)?.contains("Last seen \(english.lately(seenAt)): Clearing") == true && hidden.updateText(chinese)?.contains("{time}") == false)
+        try check(over.updateText(chinese)?.contains("不知道有没有等到") == true && over.updateText(english)?.contains("don’t know whether it happened") == true)
+
+        // It has happened, whatever became of the last step: the Host's own words, a clock while something is still to come.
+        let happened = try [#"{"kind": "finished", "name": "Storage cleanup", "summary": "56.7 GB are free."}"#, #"{"kind": "blocked", "reason": "busy", "name": "Storage cleanup", "summary": "It happened.", "summaryZh": "已经等到了。"}"#,
+                            #"{"kind": "failed", "reason": "undone", "name": "Storage cleanup", "message": "400", "summary": "It happened.", "summaryZh": "已经等到了。"}"#].map(note)
+        try check(happened.map { $0.updateText(chinese) } == ["56.7 GB are free.", "已经等到了。", "已经等到了。"] && happened.map { $0.updateText(english) } == ["56.7 GB are free.", "It happened.", "It happened."] && happened.allSatisfy(\.isUpdate))
+
         for (name, ui, dark) in [("en-light", WorkspaceStrings(language: .en), false), ("zh-dark", WorkspaceStrings(language: .chinese), true)] {
+            try await capture(mount(WorkspaceFollowUpDetail(row: work66.followUps[0], session: session, client: client) {}.workspaceLanguage(ui), in: aside, size: NSSize(width: 420, height: 440), dark: dark), "native-looks-\(name)")
+            try await capture(mount(VStack(spacing: 12) { WorkspaceUpdate(note: hidden, session: session); WorkspaceUpdate(note: over, session: session) }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(Color.workspaceBackground).workspaceLanguage(ui), in: aside, size: NSSize(width: 380, height: 420), dark: dark), "native-unseen-\(name)")
             var height: CGFloat = 0
             let list = mount(WorkspaceAgentWork(client: client, session: session, index: index) { _ in }.padding(16)
                 .background(GeometryReader { place in Color.clear.onAppear { height = place.size.height }.onChange(of: place.size.height) { _, now in height = now } })

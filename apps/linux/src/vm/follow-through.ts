@@ -2,13 +2,19 @@ import { contentRevision, type DesktopCheck, type TerminalCheck } from "@openox/
 import { terminalProgressEnabled } from "../config";
 import type { TaskRun, TaskView } from "./task-authorization";
 import { asksForChoice, asksHere } from "./terminal-screen";
+import { holdsWords, isTabName, notedText, type Missing, type Sight, type Unseen, type Where } from "./looks";
 
 /** Decision 0057, follow-through: what a quiet check or the final step of a follow-through found, shared by the schedules and computer-use modules. */
 export type Blocker = "locked" | "bridge" | "screen" | "accessibility" | "off";
 /** Decisions 0295 and 0296: why something stopped, said in the reader's language: it needs an approval, the computer stayed in use, someone came to it after the text was typed,
  * a follow-up the person counts on couldn't go on, a repeating task failed three times in a row, or it can never do its job. */
 export type FailedReason = "approval" | "stayedInUse" | "typed" | "unsure" | "partway" | "own" | "repeated" | "ended";
-export type FollowNotice = { kind: "blocked"; reason: Blocker | "inUse" } | { kind: "expired" } | { kind: "failed"; message: string; reason?: FailedReason } | { kind: "interrupted"; reason?: "own" } | { kind: "stopped" }
+type Worded = { summary: string; summaryZh: string };
+export type FollowNotice = { kind: "blocked"; reason: Blocker | "inUse" } | { kind: "expired"; reason?: "unseen" }
+  /** Decision 0300: it has happened, which is said whatever becomes of the last step. `finished`: what was seen, with nothing left to do. */
+  | { kind: "finished"; summary: string } | { kind: "blocked"; reason: Blocker | "busy" | "inUse" } & Worded | { kind: "failed"; reason: "undone"; message: string } & Worded | { kind: "interrupted"; reason: "undone" } & Worded
+  /** Decision 0300: nobody has seen for a while whether it has happened. Said in both languages here, so that every device shows the same. */
+  | { kind: "unseen"; reason: Unseen; summary: string; summaryZh: string; seenAt?: number; button?: string; buttonZh?: string } | { kind: "failed"; message: string; reason?: FailedReason } | { kind: "interrupted"; reason?: "own" } | { kind: "stopped" }
   | { kind: "terminal"; reason: "decision" | "uncertain" | "unchanged" | "changed" }
   | { kind: "desktop"; reason: "decision" | "uncertain" | "missed" | "changed" }
   /** Decision 0058: OpenOx unlocked the Mac with the saved password, or the saved password didn't work and was forgotten. */
@@ -20,10 +26,11 @@ export const terminalCondition = (condition: string | null) => terminalProgressE
 export const askedInTerminal = (step?: AskedStep) => !!step && /^(?:Terminal|com\.apple\.Terminal|终端)$/iu.test(step.app);
 export const terminalLine = (text: string) => text.length > 0 && text.length <= 4_000 && text === text.trim() &&
   !/[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(text);
-export type TerminalView = { range: "visible" | "visible-tail"; target: string; binding?: string; sample: string;
+export type TerminalView = { range: "visible" | "visible-tail"; title: string; target: string; binding?: string; sample: string;
   /** What it ended with, for comparing two reads of it. */ ending: string; decision: boolean; at: number; current(): boolean };
 export type TerminalWatch = { bound?: boolean; unlockedByHost?: boolean; view?: TerminalView; confirmed?: TerminalView;
-  expected?: Pick<TerminalView, "target" | "ending">; sent?: boolean; uncertainInput?: boolean;
+  /** Decision 0300: `named`: the words that tell this terminal from the others. Its title says what runs in it as well, so it changes, and it isn't written alike behind the person's work and in front. */
+  expected?: Pick<TerminalView, "target" | "ending"> & { named?: string }; sent?: boolean; uncertainInput?: boolean;
   scope?: { target: string; unlock: boolean; active(): boolean } };
 /** A window behind others is read with more of its text than the one in front, so two reads of the same screen only end alike; its borders and spacing left out. */
 const endingOf = (text: string) => text.replace(/[\s─━═┄┈╭╮╰╯┌┐└┘│┃|-]+/gu, "").slice(-4_000);
@@ -31,10 +38,11 @@ export function sameEnding(one: string, two: string) {
   const [short, long] = one.length < two.length ? [one, two] : [two, one];
   return short === long || short.length >= 24 && long.endsWith(short);
 }
+export const sameTerminal = (view: TerminalView, expected: NonNullable<TerminalWatch["expected"]>) => !!expected.named && holdsWords(view.title, expected.named) || view.target === expected.target;
 export function terminalView(pid: number, title: string, value: string, range: TerminalView["range"], current: () => boolean, binding?: string): TerminalView | undefined {
   if (!/[\p{L}\p{N}]/u.test(value)) return;
   const target = contentRevision(JSON.stringify(binding ? [pid, title, binding] : [pid, title]));
-  return { range, target, binding, sample: contentRevision(target + value), ending: endingOf(value), decision: asksHere(value.trimEnd().split("\n").slice(-24)), at: Date.now(), current };
+  return { range, title, target, binding, sample: contentRevision(target + value), ending: endingOf(value), decision: asksHere(value.trimEnd().split("\n").slice(-24)), at: Date.now(), current };
 }
 
 export function terminalStatus(watch: TerminalWatch, reply: string): TerminalCheck["status"] {
@@ -76,12 +84,13 @@ export function desktopStatus(watch: DesktopWatch, reply: string): DesktopCheck[
  * claim on its follow-through. `typed`: what the final step has typed in the asked-for app (unset until it types there), `into` the input it named for that;
  * `askedDone`: the asked-for step
  * was used, or something else was done in that app, which may have changed what's on its line, so the rest of this step asks as usual. */
-/** Decision 0296: `own`: the agent's own follow-up. `looked`: this look read something, so what it reports isn't a guess. `ending`: how it said the follow-up ends.
+/** Decision 0300: `aimed`: a look whose end says met, not met or unknown; `where`: the one place it is for, `titled` once it was found by its title.
+ * Decision 0296: `own`: the agent's own follow-up. `looked`: this look read that place (or, where none is named, something), so what it reports isn't a guess. `ending`: how it said the follow-up ends.
  * `inUse`: it needed the computer while someone was using it, or gave it back as they came: how long until it may be tried again. `sent`: the step asked for was done.
  * `onItsWay`: a step the Mac hasn't answered yet, so it may or may not have happened. `consented`: the person answered its card, so they are there and it needn't wait for them to leave.
  * `unlockAsked`: it showed the card to unlock the Mac. `stepRefused`: what was refused while they used the computer was a step, not a look. `acted`: how far a last step nobody named word for word has come.
  * `sources`: where a look has read something that isn't public: "here" (this computer, its files, chats and connectors) or the site a browser page was on. */
-type Run = { schedule: string; chat: number; phase: "check" | "final"; own?: true; looked?: boolean; ending?: { tell: boolean; found: string }; inUse?: number; sent?: true; onItsWay?: "typing" | "sending" | "acting"; consented?: true; unlockAsked?: true; stepRefused?: true; acted?: "typed" | "partway"; sources?: Set<string>; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
+type Run = { schedule: string; chat: number; phase: "check" | "final"; aimed?: true; where?: Where; titled?: boolean; bundleID?: string; own?: true; looked?: boolean; ending?: { tell: boolean; found: string }; inUse?: number; sent?: true; onItsWay?: "typing" | "sending" | "acting"; consented?: true; unlockAsked?: true; stepRefused?: true; acted?: "typed" | "partway"; sources?: Set<string>; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
   token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean; terminal?: TerminalWatch; desktop?: DesktopWatch; task?: TaskRun };
 type Named = { name: string; bundleID?: string | null };
 // Spaces at either end of a terminal line don't change the command.
@@ -109,6 +118,21 @@ export class FollowThroughRuns {
     if (this.candidate?.conversation === conversation) this.candidate = undefined;
     if (this.terminalCandidate?.conversation === conversation) this.terminalCandidate = undefined;
     if (this.taskCandidate?.conversation === conversation) this.taskCandidate = undefined;
+  }
+  /** Decision 0300: reads the one place in an app behind the person's work; the computer-use module does. */
+  read?: (where: Where & { app: string }, run?: Pick<Run, "terminal">) => Promise<Sight | Missing>;
+  /** The app a look is aimed at may have another name in the language of the computer. */
+  opened(conversation: number, name: string, app: { bundleID: string } | null) {
+    const run = this.runs.get(conversation);
+    if (run?.where?.app && app && name.toLowerCase() === run.where.app.toLowerCase()) run.bundleID = app.bundleID;
+  }
+  /** A window or tab was read in this look: it counts only if it is the one the look is aimed at. */
+  saw(conversation: number, app: { name: string; bundleID: string } | null, title: string | undefined, elements: Iterable<{ role: string; label: string; value?: string }>) {
+    const run = this.runs.get(conversation), where = run?.where;
+    if (!run || !app) return;
+    if (!where || where.other) { run.looked = true; return; }
+    if (!where.app || app.bundleID !== run.bundleID && ![app.name, app.bundleID].some(name => name.toLowerCase() === where.app!.toLowerCase())) return;
+    if (!where.named || holdsWords(title ?? "", where.named) || !run.titled && [...elements].some(item => !isTabName(item) && holdsWords(`${item.label} ${item.value ?? ""}`, where.named!))) run.looked = true;
   }
   begin(conversation: number, run: Run) { this.runs.set(conversation, run); return run; }
   end(conversation: number, run: Run) { if (this.runs.get(conversation) === run) this.runs.delete(conversation); }
@@ -188,6 +212,7 @@ export const blockerOf = (error: string): Blocker | undefined =>
 /** What a notification about a follow-through says; the chat shows the same in the reader's language. */
 export function noticeBody(notice: FollowNotice, host: string, language: Language) {
   const zh = language === "zh-Hans";
+  if ("summaryZh" in notice) return notedText(notice, language);
   switch (notice.kind) {
     case "desktop":
       switch (notice.reason) {
@@ -224,7 +249,9 @@ export function noticeBody(notice: FollowNotice, host: string, language: Languag
           : `"Let OpenOx use this Mac" is off on ${host}. Turn it on in Settings › Host and connections, and I'll continue by myself.`;
       }
       break;
-    case "expired": return zh ? "到截止时间还没等到，我已经停止等待。" : "It didn't happen before the deadline, so I've stopped waiting.";
+    case "finished": return notice.summary;
+    case "expired": if (notice.reason === "unseen") return zh ? "到截止时间我还是看不到，不知道有没有等到。我已经停止等待。" : "I couldn't see it before the deadline, so I don't know whether it happened. I've stopped waiting.";
+      return zh ? "到截止时间还没等到，我已经停止等待。" : "It didn't happen before the deadline, so I've stopped waiting.";
     case "failed": switch (notice.reason) {
       case "approval": return zh ? "下一步需要你批准，而我不能在后台问你。告诉我继续，我就在这里问你。" : "The next step needs your approval, which I can't ask for in the background. Tell me to go on and I'll ask you here.";
       case "stayedInUse": return zh ? "电脑一直有人在用，最后一步我没有做。还需要的话告诉我。" : "The computer stayed in use, so I didn't do the last step. Tell me if you still want it.";

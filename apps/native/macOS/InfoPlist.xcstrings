@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "NSAppleEventsUsageDescription": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenOx 用它读取终端各个标签里的文字，好在那里的工作完成时告诉你。它不会借此输入或更改任何内容。"
+          }
+        }
+      }
+    },
     "NSCameraUsageDescription": {
       "localizations": {
         "zh-Hans": {

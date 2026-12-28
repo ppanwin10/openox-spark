@@ -7,14 +7,14 @@ import type { Fixture } from "./model-browser";
 export const gates = { OPENOX_FOLLOW_THROUGH: "1", OPENOX_FOLLOW_THROUGH_UNTIL_DONE: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_IMPLICIT_PLANNING: "1" };
 export const desk = { ...gates, OPENOX_COMPUTER_USE: "1", OPENOX_COMPUTER_OUTLINE_ONLY: "1", OPENOX_COMPUTER_VISIBLE_TERMINAL: "1", OPENOX_TERMINAL_PROGRESS: "1", OPENOX_COMPUTER_TRUST: "1", OPENOX_MAC_UNLOCK: "1",
   OPENOX_AWAY_RETRY_MS: "0", OPENOX_AWAY_TELL_MS: "0" };
-export type Look = { at: number; outcome: string; note?: string };
+export type Look = { at: number; outcome: string; note?: string; result?: string; why?: string; times?: number };
 export type Own = { id: string; name: string; state: string; watching: boolean; endedAt: number | null; until: number; nextLookAt: number | null; lastOutcome: string | null; looks: Look[] };
 export type Lists = { schedules: { id: string; name: string }[]; followUps: Own[] };
 export const lists = (f: Fixture) => f.json<Lists>("/api/schedules");
 export const ownOf = async (f: Fixture, id: string) => (await lists(f)).followUps.find(row => row.id === id)!;
 export const looking = (request: { messages: Wire[] }) => lastUser(request).includes("quiet look at something you keep an eye on");
 export const finishing = (request: { messages: Wire[] }) => lastUser(request).includes("what you were keeping an eye on for the user");
-export const start = (args: Record<string, unknown> = {}): Step => ({ name: "ox_followUp_start", args: { name: "The export", lookFor: "In the Terminal window Export, the export has finished", then: "Tell the user the export is ready.", every: 60, ...args } });
+export const start = (args: Record<string, unknown> = {}): Step => ({ name: "ox_followUp_start", args: { name: "The export", where: { app: "Terminal", named: "Export" }, lookFor: "In the Terminal window Export, the export has finished", then: "Tell the user the export is ready.", every: 60, ...args } });
 export const finish = (tell: boolean, found: string): Step => ({ name: "ox_followUp_finish", args: { tell, found } });
 /** What each look does, call by call, and what it says at its end. */
 export const looks = (model: Model, calls: (() => Step[]) | Step[], line = "Still exporting.", last?: () => Response | undefined) => {

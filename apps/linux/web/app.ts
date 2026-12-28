@@ -81,7 +81,7 @@ import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSu
 import { closeHomeView, renderHome } from "./personal-home";
 import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentKnown, museAgentName, museRail, museRailMenu, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, refreshMuseConnection, refreshMuseMemory, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
-import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
+import { askTerminalTabs, closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
@@ -129,7 +129,7 @@ type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "sp
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules"; change?: string } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
-type FollowNote = { id?: string; summaryZh?: string; button?: string; buttonZh?: string; busy?: boolean; kind: string; reason?: string; message?: string; text?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number; url?: string;
+type FollowNote = { id?: string; seenAt?: number; summaryZh?: string; button?: string; buttonZh?: string; busy?: boolean; kind: string; reason?: string; message?: string; text?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number; url?: string;
   section?: string; domain?: string; provider?: string; connectionId?: string;
   /** Decision 0100: a pause at the limit (`cause`, what was used and what the limit was) and a run cut short (`at` is when it was last seen working). */
   cause?: string; steps?: number; workedMs?: number; limitMs?: number; limitSteps?: number };
@@ -2626,7 +2626,7 @@ function connectEvents() {
     try { runCard?.changed((JSON.parse((event as MessageEvent).data) as { conversationId: number }).conversationId); } catch {}
   });
   events.addEventListener("approvalHistory", () => { if (museMode()) refreshMuseAgent(); });
-  events.addEventListener("computer", () => { macUnlock = undefined; if (museMode() && state.agent === "activity") refreshMuseAgent(); refreshComputerPage("agent"); readChatComputer(); });
+  events.addEventListener("computer", () => { macUnlock = undefined; if (document.querySelector('[data-testid="follow-tabs-allow"]')) unlockState(); if (museMode() && state.agent === "activity") refreshMuseAgent(); refreshComputerPage("agent"); readChatComputer(); });
   events.addEventListener("discovery", refreshDiscovery);
   events.addEventListener("notifications", refreshPersonal);
   events.addEventListener("notifications", () => { refreshNoticeDetails(); if (state.route.name === "chat" && state.route.id !== null && visibleChat(state.route.id)) scheduleView(); });
@@ -5548,7 +5548,7 @@ function scheduleCreated(output: unknown): { id?: unknown; name?: unknown; reque
 function scheduleRow(key: string, created: { id: string; name?: string }) {
   const list = listedSchedules(), schedule = list ? list.find(row => row.id === created.id) ?? null : undefined;
   const signature = JSON.stringify([created, runsOn()?.text ?? null, schedule === undefined ? "loading" : schedule && [schedule.name, schedule.state, schedule.phase, schedule.endedAt, schedule.deadline, schedule.lastOutcome, schedule.recurrence, schedule.summary, schedule.authorization?.revokedAt,
-    ...schedule.followThrough ? [schedule.followThrough.blocked, schedule.followThrough.asked ?? null] : []]]);
+    ...schedule.followThrough ? [schedule.followThrough.blocked, schedule.followThrough.unseen?.why ?? null, schedule.followThrough.asked ?? null] : []]]);
   const cached = blockCache.get(key);
   if (cached && cached.signature === signature) return cached.element;
   const element = scheduleCard(created, schedule, cached?.element as HTMLButtonElement | undefined);
@@ -5780,6 +5780,7 @@ function renderConversation(initial = false) {
       + (kind.type === "userText" ? `${editable}:${view.summary.id}` : "") + (kind.type === "thinking" ? `@${block.createdAt}` : "")
       // Decision 0058: a "locked" line shows the unlock choice only while it's open, so its block redraws when that changes.
       + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && unlockOffered(item.followThrough)) ? ":unlock" : "")
+      + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && tabsOffered(item.followThrough)) ? ":tabs" : "")
       + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && renewable(item.followThrough)) ? ":renew" : "")
       // Decision 0100: a line that is the newest thing in its chat offers Keep going or Continue, and loses it when anything follows.
       + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && goingOnOffered(item.followThrough)) ? ":going" : "");
@@ -5937,7 +5938,7 @@ function itemKey(item: Item) {
   if (item.text !== undefined) return `text:${item.ref ?? ""}`;
   if (item.progress !== undefined) return `progress:${item.progress}`;
   if (item.downloadedText) return `download:${item.downloadedText}`;
-  if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}:${renewable(item.followThrough) ? "renew" : ""}:${goingOnOffered(item.followThrough) ? "going" : ""}`;
+  if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}:${tabsOffered(item.followThrough) ? "tabs" : ""}:${renewable(item.followThrough) ? "renew" : ""}:${goingOnOffered(item.followThrough) ? "going" : ""}`;
   if (item.skillNote) return `skill:${item.skillNote.entry}:${item.skillNote.undone}`;
   if (item.phoneCard) return phoneCardKey(item.phoneCard);
   if (item.combineCard) return `${combineCardKey(item.combineCard)}:${combineOn()}`;
@@ -6307,18 +6308,22 @@ document.addEventListener("visibilitychange", () => {
 
 /** Decision 0058: whether a Mac password is saved; loaded once, refreshed on settings and computer events. */
 let macUnlock: ComputerUseStatus["unlock"] | null | undefined, macUnlockLoading = false, macUnlockName = "";
+/** Decision 0300: whether this is the Mac itself and macOS could still let OpenOx read Terminal's tabs; read with the rest. */
+let macTabs = false;
 function unlockState() {
   if (state.settings?.features?.macUnlock !== true) return null;
   if (macUnlock === undefined && !macUnlockLoading) {
     macUnlockLoading = true;
-    void api<ComputerUseStatus>("/api/computer/agent").then(status => { macUnlock = status.unlock ?? null; macUnlockName = status.name; }, () => { macUnlock = null; })
+    void api<ComputerUseStatus>("/api/computer/agent").then(status => { macUnlock = status.unlock ?? null; macUnlockName = status.name; macTabs = status.local && !!status.terminalTabs && status.terminalTabs !== "allowed"; }, () => { macUnlock = null; })
       .finally(() => { macUnlockLoading = false; scheduleView(0); });
   }
   return macUnlock;
 }
 const macName = () => { unlockState(); return macUnlockName; };
-/** Decision 0059: whenever a follow-through is blocked by the lock and no password is saved, its line offers both ways to unlock the Mac. */
-const unlockOffered = (note: FollowNote) => note.kind === "blocked" && note.reason === "locked" && unlockState()?.saved === false;
+/** Decision 0059: whenever a follow-through is blocked by the lock, or can't see past it, and no password is saved, its line offers both ways to unlock the Mac. */
+const unlockOffered = (note: FollowNote) => (note.kind === "blocked" || note.kind === "unseen") && note.reason === "locked" && unlockState()?.saved === false;
+/** Decision 0300: the line that says a tab can't be read offers the one thing that would help, only at the Mac, where macOS asks. */
+const tabsOffered = (note: FollowNote) => note.kind === "unseen" && note.reason === "hidden" && (unlockState(), macTabs);
 /** Decision 0073: the chat's latest item, when it's a follow-through's note. */
 let latestNote: FollowNote | undefined;
 /** Decision 0073: an ended wait offers Keep waiting while it's the latest thing in its chat (once the chat has moved on, a tap could repeat a step done since)
@@ -6363,6 +6368,8 @@ function keepGoing(event: Event) {
  * Decision 0100: a pause at the limit and a run the Host's end cut short say what was used and when. */
 function followNoteText(note: FollowNote) {
   const host = note.host ?? "";
+  // Decision 0300: what the Host says about something it can't see or has seen happen; the time is written here.
+  if (note.summaryZh !== undefined) return ((locale === "zh-Hans" ? note.summaryZh : note.summary) ?? "").replace("{time}", note.seenAt === undefined ? "" : clockText(note.seenAt));
   return note.kind === "finished" ? note.summary || t("followFinishedEmpty")
     : note.kind === "desktop" ? note.reason === "decision" ? t("desktopDecision") : note.reason === "uncertain" ? t("desktopUncertain")
       : note.reason === "changed" ? t("desktopChanged") : t("desktopMissed")
@@ -6372,7 +6379,7 @@ function followNoteText(note: FollowNote) {
       : t("limitReachedTime", { limit: workText(note.limitMs ?? 0), steps: stepsText(note.steps ?? 0) })
     : note.kind === "cutShort" ? t("cutShortText", { at: clockText(note.at ?? 0) })
     : note.kind === "blocked" ? t(followBlocked[note.reason as keyof typeof followBlocked] ?? "followBlockedLocked", { host })
-    : note.kind === "expired" ? t("followExpired") : note.kind === "failed" ? t(followFailed[note.reason as keyof typeof followFailed] ?? "followFailed", { message: hostText(note.message ?? "") })
+    : note.kind === "expired" ? t(note.reason === "unseen" ? "followExpiredUnseen" : "followExpired") : note.kind === "failed" ? t(followFailed[note.reason as keyof typeof followFailed] ?? "followFailed", { message: hostText(note.message ?? "") })
     : note.kind === "stopped" ? t("followStopped", { host }) : note.kind === "unlocked" ? t("followUnlocked", { host })
     : note.kind === "unlockFailed" ? t("followUnlockFailed", { host }) : t(note.reason === "own" ? "followInterruptedOwn" : "followInterrupted");
 }
@@ -6414,9 +6421,9 @@ function followNote(note: FollowNote) {
   }
   const host = note.host ?? "";
   const text = followNoteText(note);
-  // Decision 0296: waiting for a free computer is nothing for the person to put right.
-  const waits = note.kind === "blocked" && note.reason === "inUse";
-  const symbol = note.kind === "finished" ? "check" : waits || note.kind === "expired" || note.kind === "limit" ? "clock" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "awake" ? "monitor" : note.kind === "stopped" ? "stop" : "warning";
+  // Decisions 0296 and 0300: waiting for a free computer or chat is nothing for the person to put right.
+  const waits = note.kind === "blocked" && (note.reason === "inUse" || note.reason === "busy");
+  const symbol = note.kind === "finished" ? "check" : waits || note.kind === "expired" || note.kind === "limit" ? "clock" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "awake" ? "monitor" : note.kind === "unseen" ? "eyeOff" : note.kind === "stopped" ? "stop" : "warning";
   const named = note.kind === "limit" ? t("followPausedName") : note.kind === "cutShort" ? t("followCutShortName") : note.kind === "awake" ? t("awakeLine") : note.name ?? "";
   const settle = (next: NonNullable<ComputerUseStatus["unlock"]>) => (done: boolean) => { if (done) { macUnlock = next; scheduleView(0); } };
   return h("div", { className: `follow-note ${waits ? "waits" : note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
@@ -6435,6 +6442,8 @@ function followNote(note: FollowNote) {
         onclick: () => void unlockFromHere(host) }, t("unlockFromHere")),
       h("button", { type: "button", className: "button secondary small", "data-testid": "follow-unlock-save",
         onclick: () => void saveMacPassword(host).then(settle({ saved: true, choice: "saved" })) }, t("unlockChoiceSave"))) : null,
+    tabsOffered(note) ? h("div", { className: "button-row follow-note-actions" },
+      h("button", { type: "button", className: "button secondary small", "data-testid": "follow-tabs-allow", onclick: () => void askTerminalTabs().catch(failed) }, t("followTabsAllow"))) : null,
     renewable(note) ? h("div", { className: "button-row follow-note-actions" },
       h("button", { type: "button", className: "button secondary small", "data-testid": "follow-keep-waiting",
         onclick: (event: Event) => keepWaiting(event, note.schedule!) }, t("followKeepWaiting"))) : null,

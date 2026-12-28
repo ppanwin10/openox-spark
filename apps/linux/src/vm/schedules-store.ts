@@ -7,6 +7,7 @@ import { nextOccurrence, validRecurrence, validTimeZone, type Recurrence } from 
 import { contentState, resetSource, syncContentState } from "./content-state";
 import { desktopProgressEnabled, taskGrantsEnabled, watchPreflightEnabled } from "../config";
 import { askedInTerminal, sameAskedStep, terminalCondition, terminalLine, type AskedStep, type Blocker, type DesktopTarget } from "./follow-through";
+import { isUnseen, lookAgain, validWhere, type LookEnd, type Unseen, type Verdict, type Where } from "./looks";
 import { canCheck, lockedNote, taskBinding, validTaskGrant, type TaskGrant, type TaskScope } from "./task-authorization";
 
 export type ScheduleState = "active" | "running" | "paused" | "completed" | "expired";
@@ -22,7 +23,10 @@ export type FollowThrough = { computer: boolean; blocked: Blocker | null; finish
   promised?: boolean;
   /** When it happened: its last step may wait for a free computer for a day from then. `told`: the chat has heard that it waits. `front`: a last step nobody named turned out to need the computer itself; `found` is what the check had seen, which may be gone by then.
    * `barred`: the chat has heard, or been asked on a card, that the Mac is locked. */
-  happened?: number; told?: true; front?: true; found?: string; barred?: true };
+  happened?: number; told?: true; front?: true; found?: string; barred?: true;
+  /** Decision 0300: the one place it is looked for. `quiet`: the person doesn't know of it, so they aren't told either when it can't be seen. `unseen`: since when nobody has seen it, and why (`told`: the chat has heard it, `unseenTold`: when it
+   * last did, about `unseenWhy`). `seen`: what was seen last, and `from` where, if that isn't public. `titled`: the place was found by its title. */
+  where?: Where; titled?: true; quiet?: true; unseen?: { since: number; why: Unseen; told?: true } | null; unseenTold?: number; unseenWhy?: Unseen; seen?: { at: number; text: string; from?: string[] } };
 export const askedFor = (follow?: FollowThrough): AskedStep | undefined => follow?.terminalApproval?.text
   ? { app: "com.apple.Terminal", text: follow.terminalApproval.text, key: "Enter" } : follow?.asked;
 export interface Schedule {
@@ -46,7 +50,12 @@ export interface Schedule {
 /** Decision 0295: `live` is running or waiting, `paused` can go on, `ended` has nothing left to do. */
 export type SchedulePhase = "live" | "paused" | "ended";
 /** `asleepAt`: decision 0080, the time the run fell due while the Mac slept (it ran when the Mac woke). */
-export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number; note?: string };
+/** Decision 0300: `result`: what a look came to, with `why` nobody saw it. Looks in a row that saw nothing for the same reason are one entry: `times` of them, the first at `since`. An earlier version, which knows only `outcome`, sees one that didn't count. */
+export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number; note?: string; result?: Verdict; why?: Unseen; since?: number; times?: number };
+/** How often in a row nobody saw it, up to now. */
+export const unseenTimes = (schedule: Schedule) => { let times = 0; for (const run of schedule.runs ?? []) { if (run.result !== "unknown") break; times += run.times ?? 1; } return times; };
+/** What a wait or a follow-up last came to; for other work, how its last run went. */
+export const lastResult = (schedule: Schedule) => schedule.followThrough && schedule.runs?.[0]?.result || (schedule.lastOutcome?.kind ?? null);
 export interface ScheduleDraft { name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null; recurrence: Recurrence; space?: SpaceScheduleBinding; goal?: GoalTaskBinding; followThrough?: FollowThrough; authorization?: TaskScope; request?: string }
 export interface ScheduleEdit { name: string; prompt: string; condition: string | null; deadline: number | null; recurrence: Recurrence }
 type Verify = () => Promise<void>;
@@ -90,7 +99,7 @@ function failing(schedule: Schedule) {
   return (good < 0 ? runs.length : good) >= failuresInARow;
 }
 /** A wait that starts over: nothing keeps it from carrying on, and it hasn't happened yet. */
-const again = ({ happened: _at, told: _told, front: _front, found: _found, barred: _barred, ...follow }: FollowThrough): FollowThrough => ({ ...follow, blocked: null, finishing: false });
+const again = ({ happened: _at, told: _told, front: _front, found: _found, barred: _barred, unseen: _unseen, unseenTold: _unseenTold, unseenWhy: _unseenWhy, ...follow }: FollowThrough): FollowThrough => ({ ...follow, blocked: null, finishing: false });
 const formatOf = (schedules: readonly Schedule[]) => schedules.some(schedule => schedule.authorization) ? 5
   : schedules.some(schedule => schedule.followThrough?.terminalApproval) ? 4
   : schedules.some(schedule => schedule.followThrough?.desktop) ? 3
@@ -139,6 +148,11 @@ const followThroughValid = (schedule: Schedule) => schedule.followThrough === un
       && (schedule.followThrough.desktopCheck === undefined || Value.Check(desktopCheckSchema, schedule.followThrough.desktopCheck)))
   && (schedule.followThrough.asked === undefined || !!schedule.followThrough.asked && typeof schedule.followThrough.asked === "object"
     && text(schedule.followThrough.asked.app, 200) && text(schedule.followThrough.asked.text, 4_000) && text(schedule.followThrough.asked.key, 100))
+  && (schedule.followThrough.where === undefined || validWhere(schedule.followThrough.where))
+  && (schedule.followThrough.unseen == null || Number.isFinite(schedule.followThrough.unseen.since) && isUnseen(schedule.followThrough.unseen.why))
+  && (schedule.followThrough.unseenTold === undefined || Number.isFinite(schedule.followThrough.unseenTold)) && (schedule.followThrough.unseenWhy === undefined || isUnseen(schedule.followThrough.unseenWhy))
+  && (schedule.followThrough.seen === undefined || Number.isFinite(schedule.followThrough.seen.at) && text(schedule.followThrough.seen.text, scheduleLimits.outcome)
+    && (schedule.followThrough.seen.from === undefined || Array.isArray(schedule.followThrough.seen.from) && schedule.followThrough.seen.from.every(place => typeof place === "string")))
   && schedule.condition !== null && schedule.conversationId !== null && schedule.goal === undefined && schedule.space === undefined;
 const commitSchema = Type.Object({
   fileId: Type.String({ minLength: 1, maxLength: 512 }), requestId: Type.String({ format: "uuid" }), submissionId: Type.String({ format: "uuid" }),
@@ -164,6 +178,8 @@ function validated(schedules: Schedule[]) {
       && (schedule.runs === undefined || Array.isArray(schedule.runs) && schedule.runs.length <= scheduleLimits.runs
         && schedule.runs.every(run => typeof run?.at === "number" && Number.isFinite(run.at) && ["succeeded", "cancelled", "failed"].includes(run.outcome)
           && (run.note === undefined || text(run.note, scheduleLimits.outcome))
+          && (run.result === undefined || ["met", "not_met", "unknown"].includes(run.result)) && (run.why === undefined || isUnseen(run.why))
+          && (run.since === undefined || Number.isFinite(run.since) && run.since <= run.at) && (run.times === undefined || Number.isSafeInteger(run.times) && run.times > 0)
           && (run.asleepAt === undefined || typeof run.asleepAt === "number" && Number.isFinite(run.asleepAt) && run.asleepAt <= run.at)))
       && followThroughValid(schedule) && validTaskGrant(schedule);
     if (!valid || schedule.space !== undefined && !Value.Check(spaceScheduleSchema, schedule.space)
@@ -343,6 +359,8 @@ export class ScheduleStore {
         delete schedule.followThrough.terminalCheck;
         delete schedule.followThrough.asked;
       }
+      // Decision 0300: another condition may be about another place, so each look finds it by the new words.
+      if (schedule.followThrough && condition !== schedule.condition) for (const key of ["where", "titled", "unseen", "seen"] as const) delete schedule.followThrough[key];
       if (schedule.followThrough) schedule.followThrough = again(schedule.followThrough);
       Object.assign(schedule, { name, prompt, condition, deadline: edit.deadline, recurrence: edit.recurrence, nextFireAt: keepNext && schedule.state === "active" && schedule.nextFireAt !== null ? schedule.nextFireAt : next,
         state: schedule.state === "paused" ? "paused" : "active", token: null });
@@ -460,7 +478,7 @@ export class ScheduleStore {
   }
 
   /** Follow-through: what keeps it from carrying on (null once it can), and whether it has used the Mac. */
-  followUpdate(id: string, change: Partial<Pick<FollowThrough, "blocked" | "computer" | "terminalCheck" | "desktopCheck" | "happened" | "told" | "front" | "found" | "barred">>, token?: string) {
+  followUpdate(id: string, change: Partial<Pick<FollowThrough, "blocked" | "computer" | "terminalCheck" | "desktopCheck" | "happened" | "told" | "front" | "found" | "barred" | "unseen" | "unseenTold" | "unseenWhy" | "seen" | "titled">>, token?: string) {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
       if (!schedule?.followThrough || token !== undefined && (schedule.state !== "running" || schedule.token !== token)) return undefined;
@@ -552,22 +570,37 @@ export class ScheduleStore {
   }
 
   /** `gap`: decision 0073, the least time until the next check (a follow-through past its first half hour).
-   * Decision 0295: a one-time task ends with its run, however it went; a repeating one goes on until its runs keep failing. */
-  record(id: string, token: string, outcome: ScheduleOutcome, conversationId: number | null, at: number, gap = 0, asleepAt?: number) {
+   * Decision 0295: a one-time task ends with its run, however it went; a repeating one goes on until its runs keep failing.
+   * `over`: a follow-through that ends with this. Both are saved at once, so a restart in between can't leave it over without what was seen. */
+  record(id: string, token: string, outcome: ScheduleOutcome, conversationId: number | null, at: number, gap = 0, asleepAt?: number, look?: LookEnd, over = false) {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
       if (!schedule) return;
       if (schedule.authorization && (schedule.token !== token || schedule.state !== "running")) return;
-      const note = (schedule.authorization || ownFollowUp(schedule)) && (outcome.kind === "failed" ? outcome.message : outcome.kind === "succeeded" ? outcome.note : undefined);
+      const note = look ? look.saw : (schedule.authorization || ownFollowUp(schedule)) && (outcome.kind === "failed" ? outcome.message : outcome.kind === "succeeded" ? outcome.note : undefined);
+      const before = schedule.runs ?? [], same = look?.result === "unknown" && before[0]?.result === "unknown" && before[0].why === look.why ? before[0] : undefined;
       Object.assign(schedule, { lastRunAt: at, lastOutcome: bounded(outcome), lastConversationId: conversationId,
-        runs: [{ at, outcome: outcome.kind, ...note ? { note: note.slice(0, scheduleLimits.outcome) } : {}, ...asleepAt === undefined ? {} : { asleepAt } }, ...schedule.runs ?? []].slice(0, scheduleLimits.runs) });
+        runs: [{ at, outcome: outcome.kind, ...look ? { result: look.result, ...look.why ? { why: look.why } : {} } : {}, ...note ? { note: note.slice(0, scheduleLimits.outcome) } : {}, ...asleepAt === undefined ? {} : { asleepAt },
+          ...same ? { since: same.since ?? same.at, times: (same.times ?? 1) + 1 } : {} }, ...same ? before.slice(1) : before].slice(0, scheduleLimits.runs) });
+      if (look && schedule.followThrough) {
+        const { unseen, ...follow } = schedule.followThrough;
+        const why = look.why ?? "unread";
+        // One that kept quiet, since the chat had just heard the same of another, says so once it has a trouble of its own.
+        schedule.followThrough = look.result === "unknown" ? { ...follow, unseen: { since: unseen?.since ?? at, why, ...unseen?.told && (unseen.why === why || follow.unseenTold !== undefined) ? { told: true as const } : {} } }
+          : { ...follow, ...note ? { seen: { at, text: note.slice(0, scheduleLimits.outcome), ...look.from?.length ? { from: look.from } : {} } } : {} };
+      }
       if (outcome.kind === "succeeded" && outcome.commit) schedule.lastCommit = outcome.commit;
       if (outcome.kind === "succeeded" && outcome.report) schedule.lastReport = outcome.report;
       if (outcome.kind === "succeeded" && outcome.report?.outcome === "updated") schedule.lastProgressReport = outcome.report;
-      if (schedule.state === "running" && schedule.token === token) {
+      if (over && schedule.followThrough) schedule.followThrough = { ...schedule.followThrough, finishing: false };
+      if (over && schedule.state === "running" && schedule.token === token) Object.assign(schedule, { state: "completed", token: null, nextFireAt: null });
+      else if (schedule.state === "running" && schedule.token === token) {
         const next = schedule.recurrence.type === "once" ? null : nextOccurrence(schedule.recurrence, at) ?? null;
         schedule.nextFireAt = next === null ? null : Math.max(next, at + gap);
-        const final = outcome.kind === "failed" && outcome.final, retry = outcome.kind === "failed" && !final
+        // Decision 0300: nobody saw it, so it looks again soon, and goes on however often that happens.
+        const soon = look?.result === "unknown" ? look.again ?? lookAgain(unseenTimes(schedule)) : undefined;
+        if (soon !== undefined && schedule.nextFireAt !== null) schedule.nextFireAt = Math.min(schedule.nextFireAt, at + soon);
+        const final = outcome.kind === "failed" && outcome.final, retry = !!look && !final || outcome.kind === "failed" && !final
           && (outcome.retryCheck && schedule.followThrough?.desktop || (schedule.authorization || ownFollowUp(schedule) || plainRepeat(schedule)) && !failing(schedule));
         if (final) schedule.nextFireAt = null;
         // A follow-up of the agent's own that can't go on is over: nobody is there to resume it.
@@ -634,6 +667,9 @@ export class ScheduleStore {
       for (const schedule of blind) {
         delete schedule.authorization;
         delete schedule.web;
+        // Decision 0300: what it noted as a success each time was that it had nothing to look with.
+        const [last] = schedule.runs ?? [], first = schedule.runs?.at(-1);
+        if (last) Object.assign(schedule, { runs: [{ at: last.at, outcome: "cancelled", result: "unknown", why: "unread", ...schedule.runs!.length > 1 ? { since: first!.at, times: schedule.runs!.length } : {} }] satisfies ScheduleRun[], lastOutcome: { kind: "cancelled" } });
         Object.assign(schedule, { followThrough: { computer: false, blocked: null, finishing: false, promised: true }, deadline: Math.max(Math.min(schedule.deadline ?? until, until), schedule.createdAt + 1),
           ...schedule.state === "active" ? { nextFireAt: Math.min(schedule.nextFireAt ?? now, now + 60_000) } : {} });
       }

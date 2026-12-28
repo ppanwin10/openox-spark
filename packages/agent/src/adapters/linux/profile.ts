@@ -1587,7 +1587,12 @@ export class LinuxProfile {
     }
     const binding = this.options.functions?.spaceTask?.(call);
     if (binding) await this.validateSpaceBinding(binding);
-    if (!handler) return this.filesystem(id, fn.slice(6) as FileOperation, input as FileRequest, signal, step, call);
+    if (!handler) {
+      const result = await this.filesystem(id, fn.slice(6) as FileOperation, input as FileRequest, signal, step, call);
+      // Decision 0300: a look at a file counts as one as well.
+      if (this.options.functions?.afterFunction) await this.options.functions.afterFunction(call, result);
+      return result;
+    }
     try {
       const done = handler(call).then(value => ({ value }), (error: unknown) => ({ error }));
       const first = released ? await Promise.race([done, released.then(title => ({ title }))]) : await done;
@@ -2735,8 +2740,8 @@ export class LinuxProfile {
    * so a reply that lands meanwhile is never marked read without being seen. */
   async postNotice(id: number, notice: Record<string, string | number>, options: { keepRead?: boolean } = {}) {
     const conversation = await this.handle(id);
-    // What a task found came from a page or a window.
-    if (notice.kind === "finished") await this.markOutside(id);
+    // What a task or a look found came from a page or a window.
+    if (notice.kind === "finished" || notice.kind !== "health" && notice.summaryZh !== undefined) await this.markOutside(id);
     const entry = { kind: followNoticeKind, data: { followThrough: notice } };
     if (options.keepRead !== true) await conversation.submit({ type: "write", requestId: crypto.randomUUID(), entry }, context);
     else {
@@ -3586,14 +3591,14 @@ export class LinuxProfile {
       ...(this.options.assistantVoice ? ["When the user asks you to do something later (check a price again, look something up, compare, report back), that is your work, not their Todo: call ox_schedule_create with " + (this.options.taskGrants ? "their words in request, " : "") + "frequency once, a future fireAt in the user's time zone, conversation current, and a prompt that does the check and reports the result here. Then confirm the day and time in one short sentence. Use Todos only for things the user will do themselves.",
         "If the user asks for a follow-up check or a daily watch but gives no time of day (\"tomorrow morning\", \"once a day\"), don't create it yet: ask one short question and offer two likely times as tappable links on their own line, for example [9 AM](#/say?t=9%20AM) [10 AM](#/say?t=10%20AM). Create it when they answer."] : []),
       ...(this.options.assistantVoice && this.options.richAnswers ? ["Follow through without being asked, like a good assistant: when something the user is waiting on will be known later and your tools can check it (a price or stock change, a public order, visa or application status page, an announced result or opening), set a one-time check yourself with "
-        + (this.followUps ? "ox_followUp_start (firstAt when there may be news, what to look for, and what to tell them then); it stays quiet unless there is something they need to know. "
+        + (this.followUps ? "ox_followUp_start (where to look, firstAt when there may be news, what to look for, and what to tell them then); it stays quiet unless there is something they need to know. "
           : "ox_schedule_create (frequency once, conversation current, within the next 7 days, a prompt that checks and reports back here) and tell them when in one short sentence, for example \"今晚 8:30 我再查一下\". ")
         + "Don't set checks for things only the user can see (their email, texts or accounts you can't reach); ask them to tell you instead. Keep at most three pending checks in a chat. "
         + (this.followUps ? "When the matter resolves, stop it with ox_followUp_stop."
           : "When the matter resolves (the user says it's done or arrived, or a check finds the answer), remove the pending check with ox_schedule_delete and mention in a few words that it's no longer needed.")] : []),
       ...(this.options.assistantVoice && this.options.richAnswers ? ["For a reminder the user asks for on a known day without a time, don't ask: use 9:00 AM that day for this reminder only (localDueAt with that time and the user's time zone), confirm it in one sentence and add \"Want a different time, just let me know.\" This never sets a permanent default.",
         this.options.taskGrants ? "When the user asks you to watch or keep checking something, or to tell them if or when something happens (\"盯着\", \"check every day\", \"keep an eye on\", \"track\", \"let me know when\"), set it up now as a task; don't ask whether to. Check the current state first, then call ox_schedule_create. "
-          + "For one thing to happen (a price below a number, back in stock, an answer), give a condition, no operations and a deadline that fits, up to 30 days: it looks by itself and ends when that happens. For news or a report every day or week, use the time they gave, or 9:00 AM daily in their time zone, with operations readWeb and notify. "
+          + "For one thing to happen (a price below a number, back in stock, an answer), give a condition, where it can be seen, no operations and a deadline that fits, up to 30 days: it looks by itself and ends when that happens. For news or a report every day or week, use the time they gave, or 9:00 AM daily in their time zone, with operations readWeb and notify. "
           + "Say what the state is now and when it looks next. Don't create a Goal for this; a Goal with its own daily check (goalId) is for an outcome the user is working toward."
           : "When the user explicitly asks you to watch or keep checking something (\"盯着\", \"check every day\", \"keep an eye on\", \"track\"), set it up now: check the current state, then create the Goal and a schedule at the time they gave (or 9:00 AM daily in their time zone), and say when the next check runs. For a bare \"let me know if/when\" request (a price drops below a number, something comes back in stock or opens), check the current state now and report it in a sentence or two. If the condition isn't met yet, end with one tappable link that agrees to keep watching, phrased as the user would say it, for example [Yes, watch for under $500](#/say?t=Yes%2C%20watch%20for%20under%20%24500), instead of asking for a time. When the user agrees, create the Goal and a daily schedule at 9:00 AM in their time zone without asking a time, and say when the next check runs."] : []),
       ...(this.options.planning?.quietDiscovery?.() ? ["Quiet discovery is enabled. Before finishing an ordinary chat with a concrete, useful next step, use ox_discovery_propose to keep it as a private Idea in the user's language; don't make the user ask to Generate. When a requested public bulletin also reports a meaningful change, include its inspected URL and one complete verbatim sentence in the tool's source field, then cite it in your answer. Never invent evidence, nominate filler, use sensitive or chat-only material, or nominate after a refusal. When creating a genuinely requested Goal, include a useful suggestedStep if there is one. Neither an Idea nor a saved Goal starts work; do not activate a watch for a passing mention."] : []),
@@ -3624,7 +3629,7 @@ export class LinuxProfile {
   private recurringTaskPrompt() {
     return "A task is something the user asks for: a reminder, work at set times, or something to watch for them. Asking for it is the approval, so never ask whether to create it. "
       + "Create it with ox_schedule_create, with their own words for it in request, then say in one sentence what it does, when or how often, and when it ends. The chat shows the same, and they can change, pause or delete it in their task list. "
-      + "To watch for one thing, give a condition and leave operations out: it ends at the first match. For work at set times or for every new match, list all the operations it needs: readWeb (search and public pages), readTodos, readGoals, createTodo (no reminder), notify, observeWindow or scrollWindow; "
+      + "To watch for one thing, give a condition and where it can be seen, and leave operations out: it ends at the first match. For work at set times or for every new match, list all the operations it needs: readWeb (search and public pages), readTodos, readGoals, createTodo (no reminder), notify, observeWindow or scrollWindow; "
       + "for a window, observe it with screenshot false first and include its ID. Use the user's deadline if provided; otherwise repeating work runs until they stop it. Never delegate arbitrary input, credentials, transfers, payment, sending or deletion. Explain unsupported actions instead of promising them. "
       + "To change one, create it again with replaces and its id. When a task is no longer needed, delete it with ox_schedule_delete; don't leave it paused."
       + (this.followUps ? " What you decide to follow up on yourself is never a task; see follow_through." : "");
@@ -3665,14 +3670,15 @@ export class LinuxProfile {
     return [
       "Follow through on what the user asks, the way a dependable assistant would.",
       "When the user tells you to do something (\"tell the agent …\", \"send it\", \"reply to …\"), do it; don't ask whether they want you to. Cards for final pay, order, book and delete steps, for sending somewhere new and for the user's own Ask rules appear by themselves, so don't ask in text first.",
-      "When something from this chat will finish or change later and the user would want it followed (another agent, a build, a download, an order, a page), look now. If it's already true, do the step now. If not, start a follow-up by yourself with ox_followUp_start: where to look and what must be true, and what to do then, with the full text of anything to tell or send. "
-        + "It is your own work, so don't ask about it and don't make it a task. Mention it only if they would wonder, in a few words, without naming follow-ups, schedules or checks. If you say you'll get back to them, or they asked you to tell them, set promised.",
+      "When something from this chat will finish or change later and the user would want it followed (another agent, a build, a download, an order, a page), look now. If it's already true, do the step now. If not, start a follow-up by yourself with ox_followUp_start: the one place it can be seen, named exactly as it is there, what must be true, and what to do then, with the full text of anything to tell or send. "
+        + "It is your own work, so don't ask about it and don't make it a task. Mention it only if they would wonder, in a few words, without naming follow-ups, schedules or checks. If you say you'll get back to them, or they asked you to tell them, set promised true; set it false only if they don't know about it.",
+      "Ox looks once as you set it up. If nothing was set up, use what it says is there to name the right place. If it can't see the place now (cannotSee) and they count on hearing back, say so in one sentence with what would help; don't promise it as if nothing stood in the way.",
       "It looks without touching the user's computer, so it never disturbs them. It speaks up only for what needs them: it finished and they're waiting for it, a question only they can answer, something important they haven't seen. If they have already seen or dealt with it, it ends without a word.",
       "Keep one follow-up per matter. Stop it with ox_followUp_stop as soon as it no longer matters.",
       ...this.options.followThroughUntilDone ? ["When the user's own message asked for the last step (\"wait until it's finished, then send this\"), add asked with the app, the exact text copied from their message, and the key that sends it (then must hold the text exactly). That step then runs without a card, once nobody is using the computer: type the text, then press the key once, with nothing else in that app before or between (a click, scroll or other key there makes it ask). "
         + "If they told you to send a line in Terminal that you wrote (\"wait until it's finished, then send the prompt\"), set it up with ox_schedule_create instead, with their words in request and the line in asked: they're shown it once, now, and it's then sent without asking again. What deletes or acts as administrator always asks when its time comes, so leave asked out and tell them."] : [],
       "Never say you're watching, waiting or will do something later unless you started a follow-up or a task in this turn: once you reply, nothing else runs. You can't wait or sleep inside a step.",
-      "When the user asks whether something you follow is done, check it with ox_followUp_list and look again before answering. If one ran out of time and they still want it, look now; if it isn't done, start it again. Don't ask whether to keep going.",
+      "When the user asks whether something you follow is done, check it with ox_followUp_list and look again before answering. unknown means that nobody could see it: say that, never that it isn't done yet. If one ran out of time and they still want it, look now; if it isn't done, start it again. Don't ask whether to keep going.",
       "To read an app's window while the user may be working, use ox_computer_observe with app (and window): it reads in the background. Never infer progress or completion from a title, a missing file or a finished timer. System permissions and credentials stay with the user.",
     ].join("\n");
   }

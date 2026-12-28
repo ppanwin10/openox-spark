@@ -522,8 +522,8 @@ struct WorkspaceTaskDetail: View {
         let count = open == nil ? item.history.count : visible
         ForEach(Array(item.history.prefix(count).enumerated()), id: \.offset) { _, run in
             Text(verbatim: "\(ui.moment(run.at)) · \(run.label(ui))")
-            if let note = run.note {
-                Text(verbatim: ui.catalog(note)).font(.callout).foregroundStyle(Theme.secondaryText)
+            if let details = run.details(ui) {
+                Text(verbatim: details).font(.callout).foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let due = run.asleepAt {

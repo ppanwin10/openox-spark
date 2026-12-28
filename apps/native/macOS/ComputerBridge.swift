@@ -32,6 +32,7 @@ final class ComputerBridge {
     private var releasing: Task<Void, Never>?
     private var loop: Task<Void, Never>?
     private var locked = ComputerBridge.screenLocked()
+    private var terminalTabs = TerminalTabs.Access.closed
     private var lastStatus = ""
     private var sending: [CGDirectDisplayID: Int] = [:]
     private let notice = ControlNotice(identifier: "remote-control-notice")
@@ -258,7 +259,10 @@ final class ComputerBridge {
         sendKeepAwakeAsked()
         // Permissions granted in System Settings, the lock, the display size and (decision 0080) the readings reach the Host within a few seconds.
         let watcher = Task { [weak self] in
+            var round = 0
             while !Task.isCancelled {
+                if round % 5 == 0 { await self?.checkTerminalTabs() }
+                round += 1
                 try? await Task.sleep(for: .seconds(2))
                 self?.locked = ComputerBridge.screenLocked()
                 self?.sendStatus()
@@ -350,7 +354,7 @@ final class ComputerBridge {
             // Decision 0070: a device opened the screen of this locked Mac while its display slept.
             if ComputerBridge.screenLocked() { MacUnlock.wakeDisplay() }
         case "permissions":
-            requestPermissions()
+            if message["terminalTabs"] as? Bool == true { Task { _ = await TerminalTabs.request(); await checkTerminalTabs() } } else { requestPermissions() }
         case "cancel":
             if let id = message["id"] as? String, runningCommands.contains(id) { cancelledCommands.insert(id) }
         case "command" where ["unlock", "unlock_with", "unlock_save", "unlock_forget", "lock"].contains(message["op"] as? String ?? ""):
@@ -420,6 +424,14 @@ final class ComputerBridge {
                 _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
             }
         }
+    }
+
+    /// Asked away from the main thread: macOS may take a moment to say.
+    private func checkTerminalTabs() async {
+        let access = await Task.detached(priority: .utility) { TerminalTabs.access() }.value
+        guard access != terminalTabs else { return }
+        terminalTabs = access
+        sendStatus()
     }
 
     private func openPrivacy(_ anchor: String) {
@@ -495,7 +507,9 @@ final class ComputerBridge {
         var status: [String: Any] = ["version": 1, "display": ["width": Int(bounds.width), "height": Int(bounds.height)], "displays": Self.displays(),
                                      "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(), "locked": locked, "unlockSaved": MacUnlock.saved,
                                      // Decision 0296: it can read a window in the background and say how long nobody has used this Mac.
-                                     "background": 1]
+                                     "background": 1,
+                                     // Decision 0300: it finds one window or tab by its words, and says whether macOS lets it read the tabs of Terminal.
+                                     "places": 1, "terminalTabs": terminalTabs.rawValue]
         if DesktopAgent.checkedPlans { status["checkedPlan"] = 1; status["checkedEvents"] = true }
         guard let state = try? JSONSerialization.data(withJSONObject: status, options: .sortedKeys), let key = String(data: state, encoding: .utf8) else { return }
         if type == "status", key == lastStatus { return }

@@ -33,6 +33,12 @@ nonisolated struct WorkspaceStrings: Equatable, Sendable {
         Date(timeIntervalSince1970: milliseconds / 1_000).formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: formatLocale))
     }
 
+    /// The same without the day where that is today.
+    func lately(_ milliseconds: Double) -> String {
+        let date = Date(timeIntervalSince1970: milliseconds / 1_000)
+        return date.formatted(Date.FormatStyle(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened, locale: formatLocale))
+    }
+
     func catalog(_ key: String) -> String {
         guard let locale else { return Bundle.main.localizedString(forKey: key, value: key, table: nil) }
         return String(localized: LocalizedStringResource(String.LocalizationValue(stringLiteral: key), locale: locale))

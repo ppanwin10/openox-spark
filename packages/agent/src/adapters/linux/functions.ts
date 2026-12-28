@@ -17,7 +17,7 @@ import { fileContracts } from "./file-contracts";
 import { codingContracts } from "./coding-contracts";
 import { recallContracts } from "./recall-contracts";
 import { childrenContracts, childStart } from "./children-contracts";
-import { followUpContracts, followUpFunctions } from "./follow-up-contracts";
+import { followUpContracts, followUpFunctions, lookWhere, lookWhereNote } from "./follow-up-contracts";
 import { searchContracts } from "./search-contracts";
 import { phoneContracts } from "./phone-contracts";
 import { folderRequestAction, folderSettingsHandoff, settingsContracts } from "./settings-contracts";
@@ -118,7 +118,8 @@ export function directToolGuidance(names: readonly string[]) {
 const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.service.create"];
 const scheduleCreate = contracts["ox.schedule.create"];
 const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema, terminalCheck: terminalCheckSchema, desktopCheck: desktopCheckSchema,
-  request: { type: "string" }, lastResult: { type: "string" }, taskOperations: { type: "array", items: { type: "string", enum: taskOperations } }, revoked: { type: "boolean" } };
+  request: { type: "string" }, lastResult: { type: "string" }, sees: { type: "string" }, cannotSee: { type: "string" }, lastSeen: { type: "string" },
+  lastOutcome: { type: "string", enum: ["met", "not_met", "unknown", "succeeded", "cancelled", "failed"], description: "For a wait: met, not_met, or unknown when nobody could see it (see cannotSee and lastSeen). For other work: how its last run went." }, taskOperations: { type: "array", items: { type: "string", enum: taskOperations } }, revoked: { type: "boolean" } };
 const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...computerHealthContracts, ...fileContracts, ...searchContracts, ...phoneContracts, ...codingContracts, ...recallContracts, ...childrenContracts,
   ...settingsContracts, ...followUpContracts,
   "ox.schedule.create": { ...scheduleCreate,
@@ -251,7 +252,7 @@ function recurringContract(contract: Contract, followUps: boolean) {
   const result = { ...contract, description: "Create a task the user asked for: a reminder, work at set times, or something to watch for them. Put their own words for it in request. " + (followUps ? "What you decide to follow up on yourself isn't a task: use ox.followUp.start. " : "")
     + "It starts at once, without an approval, and is in their task list; the chat shows its name, how often it runs and when it ends. "
     + "In your reply say in one sentence what it does, how often and until when. One-time work uses once and fireAt. "
-    + (followUps ? "A condition without operations is one wait: Ox looks by itself, also at the screen, and it ends at the first match. Without a deadline it ends after 24 hours; the longest is 30 days. "
+    + (followUps ? "A condition without operations is one wait: Ox looks by itself, also at an app's window behind the user's work, and it ends at the first match. It needs where: the one place it can be seen. Ox looks once right away; if the place isn't there, nothing is set up and you're told what is. Without a deadline it ends after 24 hours; the longest is 30 days. "
       : "A condition without operations is one wait, which ends at the first match and needs a deadline. ")
     + "Work at set times, or for every new match, repeats until its deadline or until the user stops it: list all the operations it needs, and pass watchObservation for a window. With a condition it must be able to read the window, to-dos or goals. "
     + "For anything it has to look up, include readWeb: it searches and reads public pages, without the user's accounts. What it finds is posted in this chat. "
@@ -259,6 +260,7 @@ function recurringContract(contract: Contract, followUps: boolean) {
     + "For one wait that ends with a line the user told you to send in Terminal, add asked. In their own words it runs without a card; a line you wrote is shown to them once, now, and doesn't ask again. Never use asked for recurring work.",
     inputSchema: { ...schema, anyOf: [...schema.anyOf, recurring], properties: { ...schema.properties,
       request: { type: "string", minLength: 1, maxLength: 400, description: "The user's exact words in this chat that ask for this task, copied, not translated. " + (followUps ? "Always needed." : "Without them the user is asked first.") },
+      ...followUps ? { where: { ...lookWhere, description: `For one wait only. ${lookWhereNote}` } } : {},
       replaces: { type: "string", minLength: 36, maxLength: 36, description: "The id of the user's task this one takes the place of, when they asked to change it." },
       finishAfterFirst: { type: "boolean", description: "Not needed: a condition without operations already ends at its first match." },
       operations: { type: "array", uniqueItems: true, maxItems: taskOperations.length, items: { type: "string", enum: taskOperations },

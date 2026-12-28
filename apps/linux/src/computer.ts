@@ -542,6 +542,9 @@ export class Computer {
   background?: (conversation: number) => boolean;
   /** The Mac app can read an app's window without bringing it forward, and says how long ago the person last used the Mac. */
   readsInBackground = false;
+  /** Decision 0300: the Mac app finds one window or tab by its name, and whether macOS lets it read Terminal's tabs (`closed`: Terminal isn't open, so macOS doesn't say). */
+  readsPlaces = false;
+  terminalTabs: "allowed" | "ask" | "denied" | "closed" = "closed";
   /** When a device last let go of the computer: what it did there reaches the Mac as OpenOx's own input. */
   private controlledAt = 0;
   /** Milliseconds since anyone last used the computer, at its keys or from a device in control, OpenOx's own work left out; undefined when the Mac app can't say. */
@@ -555,6 +558,8 @@ export class Computer {
   /** 0 when nobody has used the computer for long enough, else how long until that may be so. */
   async awayIn(): Promise<number> {
     if (!this.bridge) return 0;
+    // Work that has just ended uses it no longer, though its notice may still show for a moment.
+    if (this.task && !this.running(this.task.conversation)) this.endAgent();
     if (this.task && !this.background?.(this.task.conversation)) return awayMs();
     const idle = await this.idle();
     return idle === undefined ? awayMs() : Math.max(0, awayMs() - idle);
@@ -634,7 +639,8 @@ export class Computer {
   private agentStatus(device: DeviceInfo) {
     return { name: this.host.hostID, enabled: this.agentEnabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
       local: device.id === localDeviceID, task: this.task && { conversation: this.task.conversation, ...labelOf(this.task), state: this.task.state.kind, ...waitingOf(this.task) }, actions: [...this.actions].reverse(),
-      ...macUnlockEnabled() ? { unlock: { saved: this.state.unlockSaved, choice: this.state.unlockSaved ? "saved" : this.host.settings.macUnlock ?? null } } : {} };
+      ...macUnlockEnabled() ? { unlock: { saved: this.state.unlockSaved, choice: this.state.unlockSaved ? "saved" : this.host.settings.macUnlock ?? null } } : {},
+      ...this.readsPlaces ? { terminalTabs: this.terminalTabs } : {} };
   }
 
   /** Computer use: one request to the bridge and its reply; a lost bridge or no reply in time answers "bridge". */
@@ -679,6 +685,8 @@ export class Computer {
     this.checkedVersion = 0;
     this.checkedEvents = false;
     this.readsInBackground = false;
+    this.readsPlaces = false;
+    this.terminalTabs = "closed";
     this.checkedEpoch++;
     this.clearGuide(false);
     this.bridge = null;
@@ -716,6 +724,9 @@ export class Computer {
       this.checkedVersion = checkedVersion;
       this.checkedEvents = value.checkedEvents === true;
       this.readsInBackground = value.background === 1;
+      const tabs = this.terminalTabs;
+      this.readsPlaces = value.places === 1;
+      this.terminalTabs = this.readsPlaces ? (["allowed", "ask", "denied"] as const).find(state => state === value.terminalTabs) ?? "closed" : "closed";
       this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true, unlockSaved: value.unlockSaved === true };
       const changedDisplay = before.display?.width !== display?.width || before.display?.height !== display?.height ||
         JSON.stringify(before.displays) !== JSON.stringify(displays);
@@ -742,9 +753,9 @@ export class Computer {
       this.broadcast();
       this.sync();
       if (value.type === "hello" || before.locked !== this.state.locked || before.screen !== this.state.screen || before.accessibility !== this.state.accessibility
-        || before.unlockSaved !== this.state.unlockSaved) this.desktopChanged();
+        || before.unlockSaved !== this.state.unlockSaved || tabs !== this.terminalTabs) this.desktopChanged();
       // Decision 0059: clients show "Save my Mac password" only while none is saved.
-      if (before.unlockSaved !== this.state.unlockSaved) this.agentChanged();
+      if (before.unlockSaved !== this.state.unlockSaved || tabs !== this.terminalTabs) this.agentChanged();
     } else if (value.type === "power" && appShellEnabled()) {
       this.powerNotice(value);
     } else if (value.type === "readiness" && alwaysOnEnabled()) {
@@ -926,7 +937,10 @@ export class Computer {
     if (action === "permissions" && !sub && request.method === "POST") {
       if (device.id !== localDeviceID) throw new HTTPError(403, "Allow the permissions at the Host computer.");
       if (!this.bridge) throw new HTTPError(409, "OpenOx isn't running on this computer.");
-      this.bridge.send(JSON.stringify({ type: "permissions" }));
+      // Decision 0300: macOS's question about Terminal's tabs comes only when someone at the Mac presses for it.
+      const body = await payload<{ terminalTabs?: unknown }>(request, 256);
+      if (body.terminalTabs === true && !this.readsPlaces) throw new HTTPError(409, "OpenOx on this computer is too old for this.");
+      this.bridge.send(JSON.stringify({ type: "permissions", ...body.terminalTabs === true ? { terminalTabs: true } : {} }));
       return json({ requested: true }, { status: 202 });
     }
     if (action === "screen" && sub === "stream" && request.method === "GET") return this.stream(request, url, device);

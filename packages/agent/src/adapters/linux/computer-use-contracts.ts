@@ -75,9 +75,11 @@ export const computerUseContracts = {
       + "When pixels are needed use a standalone observe with screenshot: true. Where supported this asks for one front-window image. Never use window pixels as display coordinates. "
       + `${scope} Element IDs last until the next observe. Secure fields are marked secure and never show their value; truncated means the outline was cut short. `
       + "To read an app without disturbing whoever is using the computer, name it in app: its window is read in the background, without a picture, bringing it forward or unlocking anything; its elements can't be acted on. "
+      + "Where the user has allowed it, that reads any tab of Terminal by its title in window, shown or not, also while the computer is locked. "
       + `The Mac's owner may block some apps or allow only some; the Host refuses those. ${turns}`,
     inputSchema: Type.Object({ purpose, app: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Read this running app's window in the background (name or bundle ID)." })),
-      window: Type.Optional(Type.String({ minLength: 1, maxLength: 300, description: "With app: part of the title of the window to read, when it has several." })), screenshot: Type.Optional(Type.Boolean({ description: "Request an image if permitted. A reviewed window requires explicit true; false asks only for the outline." })),
+      window: Type.Optional(Type.String({ minLength: 1, maxLength: 300, description: "With app: part of the title of the window or tab to read, when it has several." })),
+      earlier: Type.Optional(Type.Boolean({ description: "With app Terminal: also what has scrolled away, as far back as Terminal keeps it (up to 20,000 characters). Only when you need it." })), screenshot: Type.Optional(Type.Boolean({ description: "Request an image if permitted. A reviewed window requires explicit true; false asks only for the outline." })),
       tab: Type.Optional(Type.Integer({ minimum: 1, maximum: 9, description: "Only in a quiet look or its last step, with a terminal in front: read the tab this many places after the one shown. A look then goes back to that one by itself." })) }, strict),
     outputSchema: Type.Union([Type.Object({ observation: Type.String(), ...front, display: Type.Union([Type.Object({ width: Type.Integer(), height: Type.Integer() }, strict), Type.Null()]),
       elements: Type.Array(element), truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }), health: strain }, strict),

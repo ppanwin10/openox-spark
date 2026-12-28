@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { taskBinding } from "../../../../../apps/linux/src/vm/task-authorization";
 import { fixture, latestRelease, shot, shots, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, textOf, useModel, view, type Model, type Wire } from "./fixtures/held-model";
+import { lastUser, say } from "./fixtures/agent-turns";
 import { lines } from "./fixtures/limits";
 import { macWorkspaceCaller } from "./fixtures/workspace-caller";
 
@@ -57,7 +58,7 @@ const words = "Please set this up";
 const create = (args: Record<string, unknown>) => ({ name: "ox_schedule_create", args: { name: "Water the plants", prompt: "Tell me it's time.", request: words, ...args } as Record<string, unknown> });
 const parsed = (text: string) => { try { return JSON.parse(text) as Record<string, any>; } catch { return { error: text } as Record<string, any>; } };
 const finished = "The export has finished";
-const wait = (args: Record<string, unknown> = {}) => create({ name: "Export finished", prompt: "Tell me it's done.", frequency: "interval", intervalSeconds: 60, conversation: "current", condition: finished, ...args });
+const wait = (args: Record<string, unknown> = {}) => create({ name: "Export finished", prompt: "Tell me it's done.", frequency: "interval", intervalSeconds: 60, conversation: "current", condition: finished, where: { other: "The folder Exports" }, ...args });
 
 /** One due run now, until it is recorded. */
 async function run(f: Fixture, id: string) {
@@ -210,11 +211,12 @@ test("BGT-04 a condition on its own is one wait: it ends at its first match, say
     expect(first.deadline! - Date.now()).toBeLessThanOrEqual(day);
     const quiet = await run(f, id);
     expect({ state: quiet.state, phase: quiet.phase }).toEqual({ state: "active", phase: "live" });
-    model.plan = request => checking(request) && toolsSince(request) === 0
-      ? callTool("execute", { purpose: "Condition met", source: "return await ox.schedule.complete({ purpose: \"Condition met\" });" }) : undefined;
+    // It looks, and then says that it has happened.
+    model.plan = request => checking(request) && toolsSince(request) < 2
+      ? toolsSince(request) ? callTool("execute", { purpose: "Condition met", source: "return await ox.schedule.complete({ purpose: \"Condition met\" });" }) : callTool("execute", { purpose: "Look", source: "return await ox.fs.list({ purpose: \"Look\", path: \"/\" });" }) : undefined;
     await f.json(`/api/schedules/${id}/run`, "POST");
-    const done = await f.until(() => rowOf(f, id), row => row.state === "completed");
-    expect({ state: done.state, phase: done.phase, outcome: done.lastOutcome }).toEqual({ state: "completed", phase: "ended", outcome: "succeeded" });
+    const done = await f.until(() => rowOf(f, id), row => row.state === "completed" && row.lastOutcome !== "unknown");
+    expect({ state: done.state, phase: done.phase, outcome: done.lastOutcome }).toEqual({ state: "completed", phase: "ended", outcome: "met" });
     expect(done.endedAt).toBeGreaterThan(Date.now() - minute);
     // It can't be woken to do its last step again.
     for (const again of [f.api(`/api/schedules/${id}/run`, "POST"), f.api(`/api/schedules/${id}`, "PUT", { enabled: true })]) expect((await again).status).toBe(409);
@@ -463,7 +465,7 @@ test("BGT-14 a task can be changed: on its page, or by asking, which leaves one 
     const rows = await tasks(f);
     expect(rows.map(row => [row.name, row.phase, row.recurrence.type])).toEqual([["Lisbon weather", "live", "daily"]]);
     expect(rows[0]!.id).not.toBe(id);
-    const follow = await ask(f, model, chat, [{ name: "ox_followUp_start", args: { name: "Mine", lookFor: "The page says done", then: "Say so." } }]);
+    const follow = await ask(f, model, chat, [{ name: "ox_followUp_start", args: { name: "Mine", where: { page: "https://status.example/export" }, lookFor: "The page says done", then: "Say so." } }]);
     const own = parsed(follow.results[0]!).id as string;
     const refused = await ask(f, model, chat, [create({ name: "Wrong", frequency: "daily", hour: 9, minute: 0, timeZone: zone, replaces: own }), create({ name: "Gone", frequency: "daily", hour: 9, minute: 0, timeZone: zone, replaces: id })]);
     for (const result of refused.results) expect(result).toContain("OxError");
@@ -653,9 +655,16 @@ test.if(process.platform === "darwin")("BGT-12 the Mac's own views show the same
       const model = await useModel(f), chat = await newChat(f);
       const made = await ask(f, model, chat, [create({ name: "Lisbon weather", prompt: "Look up today's weather in Lisbon and say it in a sentence or two.", frequency: "daily", hour: 8, minute: 0, timeZone: zone, operations: ["notify", "readWeb"] }),
         wait({ name: "Export finished", deadline: at(20 * hour) }), create({ name: "Water the plants", frequency: "weekly", weekday: "sunday", hour: 9, minute: 30, timeZone: zone }),
-        { name: "ox_followUp_start", args: { name: "Copilot's test run", lookFor: "In Terminal, the test run has finished", then: "Say how it went.", every: 300 } }]);
+        { name: "ox_followUp_start", args: { name: "Copilot's test run", where: { other: "The to-dos" }, lookFor: "The test run is ticked", then: "Say how it went.", every: 300 } }]);
       const [daily, waiting, paused, followUp] = made.results.map(result => parsed(result).id as string);
       await f.json(`/api/schedules/${paused}`, "PUT", { enabled: false });
+      // Three looks: one that saw where it stands, and two that failed.
+      const looks = async (times: number) => { await f.json(`/api/schedules/${followUp}/run`, "POST"); await f.until(async () => (await f.json<any>("/api/schedules")).followUps.find((row: any) => row.id === followUp), row => row.state === "active" && row.looks.reduce((sum: number, look: any) => sum + (look.times ?? 1), 0) >= times); };
+      model.plan = request => !lastUser(request).includes("quiet look at") ? undefined : request.messages.at(-1)!.role === "tool" ? say("NOT YET: 2 of 9 suites are done.") : callTool("ox_todo_list", { purpose: "Look" });
+      await looks(1);
+      model.plan = request => lastUser(request).includes("quiet look at") ? Response.json({ error: { message: "bad request", type: "invalid_request_error" } }, { status: 400 }) : undefined;
+      await looks(2); await looks(3);
+      model.plan = undefined;
       await writeFile(join(work, "launch.json"), JSON.stringify({ dataDirectory: join(work, "data"), port: Number(new URL(f.origin).port), name: "This Mac", environment: {} }));
       const review = [JSON.stringify("Review new reports"), JSON.stringify("Add a to-do each time a report is ready."), "Each new match:", JSON.stringify("A new weekly report is on screen"), "every 600 seconds", "Ends (UTC):", "2026-12-28T04:00:00Z",
         "Run the selected model and save results in this task:", JSON.stringify("deepseek / deepseek-flash"), "App and window:", JSON.stringify("Numbers (com.apple.iWork.Numbers) · Weekly review"), "Read visible text in this window", "Add local to-dos without reminders",

@@ -242,6 +242,12 @@ export const routineRetryMs = () => milliseconds("OPENOX_ROUTINE_RETRY_MS", 5 * 
 export const awayMs = () => milliseconds("OPENOX_AWAY_MS", 3 * 60_000);
 export const awayRetryMs = () => milliseconds("OPENOX_AWAY_RETRY_MS", 60_000);
 export const awayTellMs = () => milliseconds("OPENOX_AWAY_TELL_MS", 2 * 60_000);
+/** Decision 0300: how long nobody has seen what is followed before the chat hears so, and how long until it may hear so again. */
+export const unseenTellMs = () => milliseconds("OPENOX_UNSEEN_TELL_MS", 5 * 60_000);
+export const unseenAgainMs = () => milliseconds("OPENOX_UNSEEN_AGAIN_MS", 6 * 60 * 60_000);
+/** Decision 0300: how long one look may take, since the next ones wait for it, and how long the last step of one that only has something to say. */
+export const lookLimitMs = () => milliseconds("OPENOX_LOOK_LIMIT_MS", 4 * 60_000);
+export const lastStepLimitMs = () => milliseconds("OPENOX_LAST_STEP_LIMIT_MS", 10 * 60_000);
 /** Decision 0295: how soon a task whose chat is in use looks again; `OPENOX_BUSY_RETRY_MS` shortens it in tests. */
 export const busyRetryMs = () => milliseconds("OPENOX_BUSY_RETRY_MS", 60_000);
 export const routinePatienceMs = () => milliseconds("OPENOX_ROUTINE_PATIENCE_MS", 60 * 60_000);

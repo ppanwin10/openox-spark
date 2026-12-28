@@ -454,6 +454,7 @@ textarea.field { resize: vertical; }
 .follow-note-name { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 13px; line-height: 18px; font-weight: 600; }
 .follow-note-name svg { flex: none; color: var(--accent); }
 .follow-note.blocked .follow-note-name svg, .follow-note.failed .follow-note-name svg { color: var(--warning, #b25e09); }
+.follow-note.unseen .follow-note-name svg { color: var(--text-secondary); }
 .follow-note-text { margin-top: 2px !important; font-size: 15px; line-height: 22px; }
 .follow-note-actions { margin-top: 10px; flex-wrap: wrap; }
 .follow-note.health .follow-note-text { display: flex; align-items: flex-start; gap: 8px; margin-top: 0 !important; }
@@ -2815,7 +2816,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .task-run > span:nth-child(2) { flex: 1; }
 .task-run-dot { width: 8px; height: 8px; border-radius: 50%; background: #2e9c4f; flex: none; }
 .task-run.failed .task-run-dot { background: #d93025; }
-.task-run.cancelled .task-run-dot { background: var(--text-tertiary); }
+.task-run.cancelled .task-run-dot, .task-run.not_met .task-run-dot { background: var(--text-tertiary); }
+.task-run.unknown .task-run-dot { background: none; box-shadow: inset 0 0 0 1.5px var(--text-tertiary); }
 .dialog.sheet.task-dialog .task-none { margin: 4px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
 .task-more { justify-self: center; height: 28px; padding: 0 10px; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
 .task-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 40px; }
@@ -2845,6 +2847,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .follow-up-looks { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .follow-up-looks li { display: grid; gap: 2px; padding-left: 14px; border-left: 2px solid var(--outline); overflow-wrap: anywhere; }
 .follow-up-looks li.failed { border-left-color: #d93025; }
+.follow-up-looks li.met { border-left-color: #2e9c4f; }
+.follow-up-looks li.unknown { border-left-style: dashed; }
+.follow-up-looks strong { font-weight: 600; }
 .follow-up-looks p { margin: 0; font-size: 14px; line-height: 20px; }
 .follow-up-looks time { color: var(--text-secondary); font-size: 12px; line-height: 16px; }
 .follow-note-text.markdown > :first-child { margin-top: 0; }

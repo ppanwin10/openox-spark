@@ -13,10 +13,10 @@ export type Recurrence = Record<string, unknown> & { kind?: string; type?: strin
 export type ScheduleRow = { id: string; name: string; prompt: string; recurrence: Recurrence | string; summary?: string; state: string; nextFireAt: number | string | null; lastRunAt: number | string | null;
   lastOutcome: string | { outcome?: string; kind?: string; status?: string } | null; lastError?: string | null; conversationId: number | string | null; condition?: string | null; deadline?: number | string | null;
   goal?: import("@openox/agent/linux").GoalTaskBinding; lastReport?: import("@openox/agent/linux").GoalRunReport | null;
-  limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: { at: number | string; outcome: string; asleepAt?: number | string; note?: string }[];
+  limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: (Omit<import("./follow-ups").Look, "at"> & { at: number | string; asleepAt?: number | string })[];
   phase?: "live" | "paused" | "ended"; endedAt?: number | null; space?: object;
   authorization?: { description: string; operations: string[]; approvedAt: number; revokedAt: number | null };
-  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string };
+  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; unseen?: { why: string } | null; asked?: { app: string; text: string; key: string };
     desktopCheck?: import("@openox/agent/linux").DesktopCheck }; renewable?: boolean };
 export interface PageHost { main: HTMLElement; topbar(title: string, ...actions: (Node | null)[]): HTMLElement; openPage(id: string): void; draftChat(text: string): void; route(): string }
 
@@ -444,9 +444,10 @@ const askedLine = (schedule: ScheduleRow | null | undefined) => {
 export function scheduleSummary(schedule: ScheduleRow | null | undefined) {
   if (schedule === undefined) return "";
   if (schedule === null) return t("scheduleUnavailable");
-  // Decision 0057: a follow-through says what's in its way, or how it ended.
+  // Decision 0057: a follow-through says what's in its way, or how it ended. Decision 0300: also when nobody can see what it waits for.
   const follow = schedule.followThrough, live = taskPhase(schedule) === "live";
   if (follow?.blocked && live) return t(followCard[follow.blocked as keyof typeof followCard] ?? "followCardLocked");
+  if (follow?.unseen && live) return t(followCard[follow.unseen.why as keyof typeof followCard] ?? "followCardUnseen");
   if (follow && schedule.state === "expired") return t("followCardExpired");
   return live ? taskLife(schedule) : taskPastText(schedule);
 }
@@ -562,7 +563,7 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
             testID: "schedule-next-row" }) : null,
           failure ? sheetRow(document.documentElement.hasAttribute("data-muse") ? hostText(failure) : failure, { testID: "schedule-failure", muted: true }) : null),
         schedule.authorization && schedule.runs?.length ? sheetGroup(t("taskRunHistory"), ...schedule.runs.map(run =>
-          sheetRow(dateTime(run.at), { description: run.note ? hostText(run.note) : translated("outcome", run.outcome), testID: "task-run-note" }))) : null,
+          sheetRow(dateTime(run.at), { description: run.note ? hostText(run.note) : translated("outcome", run.result ?? run.outcome), testID: "task-run-note" }))) : null,
         sheetGroup(null, h("button", { type: "button", className: "setting-row link-row destructive", "data-testid": "schedule-details-delete", onclick: async () => {
           if (await ask({ title: t("deleteScheduleQuestion"), message: t("deleteScheduleNote"), confirm: t("deleteSchedule"), destructive: true }) !== "confirm") return;
           await api(path, { method: "DELETE" }).then(() => { view.close(); void refresh(); }, failed);

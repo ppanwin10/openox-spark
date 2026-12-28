@@ -182,7 +182,7 @@ async function stored(directory: string, needle: string): Promise<string[]> {
   return found;
 }
 
-async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
+async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean; /** Says at once what nobody can see (decision 0300), instead of after five minutes. */ unseenTold?: boolean;
   splitPlan?: () => Promise<void>; fastFields?: boolean; fieldProgress?: boolean; fieldReceipts?: boolean; routed?: boolean; accountUsage?: boolean;
   windowView?: boolean; visibleTerminal?: boolean; terminalProgress?: boolean; desktopProgress?: boolean; watchPreflight?: boolean;
   fast?: boolean; outlineOnly?: boolean; plans?: boolean; events?: boolean; steps?: number; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
@@ -191,7 +191,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
   const env: Record<string, string> = { OPENOX_COMPUTER_USE: options.gate === false ? "0" : "1", OPENOX_REMOTE_CONTROL: options.remote ? "1" : "0", OPENOX_LOCAL_HOST_ENTRY: "1",
     OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: rich, OPENOX_RICH_ANSWERS: rich,
     OPENOX_EVIDENCE_ONLY: options.routed ? "1" : "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
-    OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0",
+    OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0", OPENOX_UNSEEN_TELL_MS: options.unseenTold ? "0" : "",
     OPENOX_COMPUTER_OUTLINE_ONLY: options.outlineOnly ? "1" : "0",
     OPENOX_COMPUTER_WINDOW_VIEW: options.windowView ? "1" : "0", OPENOX_COMPUTER_VISIBLE_TERMINAL: options.visibleTerminal ? "1" : "0",
     OPENOX_TERMINAL_PROGRESS: options.terminalProgress ? "1" : "0",
@@ -1411,7 +1411,7 @@ test.if(process.platform === "darwin")("SPP-01 the Mac app counts macOS's own pa
   try {
     const tool = join(work, "check");
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor", "-module-cache-path", join(work, "modules"),
-      join(ROOT, "apps/native/macOS/DesktopOutline.swift"), join(import.meta.dir, "fixtures/system-prompt.swift"), "-o", tool], { stderr: "inherit" });
+      join(ROOT, "apps/native/macOS/DesktopOutline.swift"), join(ROOT, "apps/native/macOS/LookPlace.swift"), join(import.meta.dir, "fixtures/system-prompt.swift"), "-o", tool], { stderr: "inherit" });
     expect(await compile.exited).toBe(0);
     const child = Bun.spawn([tool, "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent", "com.apple.TextEdit"], { stdout: "pipe", stderr: "inherit" });
     expect(await new Response(child.stdout).json()).toEqual([true, true, false]);
@@ -1946,10 +1946,10 @@ test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and pause
 }, 180_000);
 
 // Decision 0057, follow-through (FT-01–FT-10): a wait-then-act request becomes quiet checks; the step itself runs in the chat, and a block or an ending is told once.
-type Row = { id: string; state: string; nextFireAt: number | null; deadline: number | null; conversationId: number | null; runs: { at: number; outcome: string; note?: string }[];
+type Row = { id: string; state: string; nextFireAt: number | null; deadline: number | null; conversationId: number | null; runs: { at: number; outcome: string; note?: string; result?: string; why?: string; times?: number }[];
   authorization?: { operations: string[]; description: string; revokedAt: number | null };
   lastError?: string | null;
-  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string };
+  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; where?: Record<string, string>; asked?: { app: string; text: string; key: string };
     terminalCheck?: { at: number; range: string; status: string; unlockedByHost: boolean };
     desktopCheck?: { at: number; status: string; unlockedByHost: boolean } } };
 type View = { busy: boolean; blocks: { kind: Record<string, unknown> }[]; messages: { role: string; content: unknown }[]; pendingPrompt?: Prompt | null };
@@ -1959,7 +1959,7 @@ const scheduleCall = (name: string, args: Record<string, unknown> = {}): Call =>
   ? { name: "execute", arguments: { purpose: "Condition met", source: "return await ox.schedule.complete({ purpose: \"Condition met\" });" } }
   : { name: `ox_schedule_${name}`, arguments: { purpose: `Schedule ${name}`, ...args } };
 const followThrough = (args: Record<string, unknown> = {}) => scheduleCall("create", { name: "Send the prompt to the Terminal agent", request: "latest", frequency: "interval", intervalSeconds: 60,
-  finishAfterFirst: true, deadline: later(2 * 3_600_000), conversation: "current", condition: "The Terminal agent has finished", prompt: "Type the prompt into Terminal and press Return", ...args });
+  finishAfterFirst: true, deadline: later(2 * 3_600_000), conversation: "current", condition: "The Terminal agent has finished", where: { other: "What the screen shows" }, prompt: "Type the prompt into Terminal and press Return", ...args });
 async function poll<T>(load: () => Promise<T>, done: (value: T) => boolean, what: string, timeout = 20_000): Promise<T> {
   for (const deadline = Date.now() + timeout; ; await Bun.sleep(50)) {
     const value = await load();
@@ -1967,6 +1967,10 @@ async function poll<T>(load: () => Promise<T>, done: (value: T) => boolean, what
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(value).slice(0, 800)}`);
   }
 }
+/** Decision 0300: a look that has read nothing can't say that it happened. This one reads the to-dos. */
+const lookHere: Call = { name: "ox_todo_list", arguments: { purpose: "Look" } };
+/** Looks in a row that saw nothing for the same reason are one entry. */
+const looksOf = (row: Row) => row.runs.reduce((sum, run) => sum + (run.times ?? 1), 0);
 const rowOf = async (api: Fixture["api"], id: string) => ((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules.find(row => row.id === id)!;
 const viewOf = async (api: Fixture["api"], id: number) => (await (await api(`/api/conversations/${id}`)).json()) as View;
 const runNow = async (api: Fixture["api"], id: string) => expect((await api(`/api/schedules/${encodeURIComponent(id)}/run`, "POST")).status).toBe(200);
@@ -1983,7 +1987,8 @@ const toolResults = (requests: any[], marker: string) => {
 test("Follow-through FT-01/02/10 without the gate a condition check nobody asked for asks first; with it one the user asked for is created without a card within its bounds, and the guidance is there", async () => {
   await fixture({ rich: true, planning: true }, async ({ requests, chat }) => {
     const cards: Prompt[] = [];
-    await chat([followThrough({ request: undefined })], { answer: prompt => { cards.push(prompt); return prompt.options.at(-1); } });
+    // Without follow-ups a task doesn't say where it looks.
+    await chat([followThrough({ request: undefined, where: undefined })], { answer: prompt => { cards.push(prompt); return prompt.options.at(-1); } });
     expect(cards).toHaveLength(1);
     expect(plain(requests[0].messages[0].content)).not.toContain("<follow_through>");
   });
@@ -1992,7 +1997,7 @@ test("Follow-through FT-01/02/10 without the gate a condition check nobody asked
     expect(first.prompts).toEqual([]);
     const created = parsed(first.results[0]!);
     expect(created).toMatchObject({ status: "active", condition: "The Terminal agent has finished", followThrough: true });
-    expect((await rowOf(api, created.id)).followThrough).toEqual({ blocked: null, computer: false, finishing: false });
+    expect((await rowOf(api, created.id)).followThrough).toEqual({ blocked: null, computer: false, finishing: false, where: { other: "What the screen shows" } });
     const system = plain(requests[0].messages[0].content);
     expect(system).toContain("<follow_through>");
     for (const rule of ["don't ask whether they want you to", "Never say you're watching", "can't wait or sleep inside a step"]) expect(system).toContain(rule);
@@ -2024,7 +2029,7 @@ test("Follow-through FT-03/04/05/09 a check is quiet and only looks; when the co
     // FT-03/04: the check looks (open_app, observe) and is refused anything else; the chat, its list and notifications don't change.
     const before = { view: await viewOf(api, main), list: await (await api("/api/conversations")).json(), notices: notices.length, commands: mac.commands.length };
     await runNow(api, id);
-    const checked = await poll(() => rowOf(api, id), row => row.runs.length === 1 && row.state === "active", "the first check");
+    const checked = await poll(() => rowOf(api, id), row => looksOf(row) === 1 && row.state === "active", "the first check");
     expect(checked.conversationId).toBe(main);
     expect(mac.commands.slice(before.commands).map(command => command.op)).toEqual(["open_app", "observe"]);
     const results = toolResults(requests, check);
@@ -2062,7 +2067,7 @@ test("RA-53d (decision 0084) a follow-through set up in a chat that came through
   await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, bridge, chat }) => {
     const mac = await bridge();
     const refusal = "can't be used from this connection";
-    const check = encoded({ nonce: "check-relay", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false })], when: "done", then: [scheduleCall("complete")] });
+    const check = encoded({ nonce: "check-relay", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false })], when: "done", then: [lookHere, scheduleCall("complete")] });
     const final = encoded({ nonce: "final-relay", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
     const away = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
     const made = await chat([followThrough({ condition: `${check} The Terminal agent has finished`, prompt: `${final} Type Buy milk into QA Notes` })], { conversation: away });
@@ -2072,7 +2077,7 @@ test("RA-53d (decision 0084) a follow-through set up in a chat that came through
     const id = parsed(made.results[0]!).id as string;
     const before = mac.commands.length;
     await runNow(api, id);
-    await poll(() => rowOf(api, id), row => row.runs.length === 1 && row.state === "active", "the first check");
+    await poll(() => rowOf(api, id), row => looksOf(row) === 1 && row.state === "active", "the first check");
     // The check's own chat is removed when it is done, and its mark goes with it: nothing is kept for a chat that is gone.
     expect(host.relayChats.count()).toBe(marks);
     // The check, which runs in a chat of its own, is as the chat it belongs to: it saw nothing, and the Mac was not asked.
@@ -2127,7 +2132,7 @@ test("RA-53e (decision 0084) a follow-through of a chat that is rewritten, run o
     for (const [method, body] of [["PUT", { enabled: false }], ["PUT", { enabled: true }], ["POST", {}]] as const) {
       expect([method, (await api(method === "POST" ? `${path}/run` : path, method, body)).status]).toEqual([method, 200]);
     }
-    await poll(() => rowOf(api, id), row => row.runs.length === 1 && row.state === "active", "the check run at home");
+    await poll(() => rowOf(api, id), row => looksOf(row) === 1 && row.state === "active", "the check run at home");
     expect(host.relayChats.has(made.id)).toBe(false);
     const edit = { name: "Renamed", prompt: "Type something else", condition: "Ready", deadline: Date.now() + 3_600_000, recurrence: { type: "interval", seconds: 60 } };
     for (const [method, parts, body] of [["PUT", [id], { enabled: false }], ["PUT", [id], { enabled: true }], ["PATCH", [id], edit], ["POST", [id, "run"], undefined]] as const) {
@@ -2136,7 +2141,7 @@ test("RA-53e (decision 0084) a follow-through of a chat that is rewritten, run o
       expect([method, parts.length, reply.status]).toEqual([method, parts.length, 200]);
       expect([method, parts.length, host.relayChats.has(made.id)]).toEqual([method, parts.length, true]);
     }
-    await poll(() => rowOf(api, id), row => row.runs.length === 2 && row.state === "active", "the check run through the relay");
+    await poll(() => rowOf(api, id), row => looksOf(row) === 2 && row.state === "active", "the check run through the relay");
   });
 }, 90_000);
 
@@ -2144,7 +2149,7 @@ test("RA-53j (decision 0084) a follow-through a relay chat's agent set up stays 
   await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, bridge, chat }) => {
     const mac = await bridge();
     const refusal = "can't be used from this connection";
-    const check = encoded({ nonce: "check-authored", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false })], when: "done", then: [scheduleCall("complete")] });
+    const check = encoded({ nonce: "check-authored", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false })], when: "done", then: [lookHere, scheduleCall("complete")] });
     const final = encoded({ nonce: "final-authored", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
     const away = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
     // The fixture's messages are sent at home, so the chat is made a relay chat while its first model reply is still being waited for: the follow-through is set up from a relay chat.
@@ -2157,7 +2162,7 @@ test("RA-53j (decision 0084) a follow-through a relay chat's agent set up stays 
     host.relayChats.delete(away);
     const before = mac.commands.length;
     await runNow(api, id);
-    await poll(() => rowOf(api, id), row => row.runs.length === 1 && row.state === "active", "the first check");
+    await poll(() => rowOf(api, id), row => looksOf(row) === 1 && row.state === "active", "the first check");
     const looked = toolResults(requests, check);
     expect(looked).toHaveLength(2);
     for (const result of looked) expect(result).toContain(refusal);
@@ -2177,7 +2182,7 @@ test("Follow-through FT-06 a final step that needs a card asks in the chat with 
   await fixture({ rich: true, follow: true, planning: true }, async ({ api, requests, flags, notices, bridge, chat }) => {
     const mac = await bridge();
     flags.add("ready");
-    const check = encoded({ nonce: "check", calls: [], when: "ready", then: [scheduleCall("complete")] });
+    const check = encoded({ nonce: "check", calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] });
     // Like a real model following the planning guidance, the step also tries to remove "its" pending check once done; Ox keeps and completes it.
     const remove = { name: "execute", arguments: { purpose: "Remove the check", source: "const all = await ox.schedule.list({ purpose: \"List\" }); const own = all.find(item => item.followThrough); return await ox.schedule.delete({ purpose: \"Remove\", id: own.id });" } };
     const final = encoded({ nonce: "final", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false }),
@@ -2196,31 +2201,33 @@ test("Follow-through FT-06 a final step that needs a card asks in the chat with 
   });
 }, 60_000);
 
-test("Follow-through FT-07 when the Mac is locked the chat hears it once, checks pause without the model, and unlocking carries on at once; a new lock is told again", async () => {
-  await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, notices, bridge, chat }) => {
+test("Follow-through FT-07 when the Mac is locked the chat hears it once, later checks don't ask the model, and unlocking carries on at once; a new lock isn't told again the same day", async () => {
+  await fixture({ rich: true, follow: true, planning: true, unseenTold: true }, async ({ host, api, requests, flags, notices, bridge, chat }) => {
     const mac = await bridge();
     const status = async (locked: boolean) => { mac.send({ ...ready, type: "status", locked }); await until(() => host.computer!.desktop.locked === locked, "the lock state"); };
     // Each chat's own replies are notified too; these count what came after the follow-through was set up.
     const since = new Map<number, number>();
     const told = (id: number) => notices.filter(notice => notice.tag === `conversation-${id}`).slice(since.get(id) ?? 0);
     const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
-
-    // A was made after looking at the Mac, so the Host knows it needs it and doesn't ask the model while it's locked.
     const check = encoded({ nonce: "check-a", calls: [call("observe", { screenshot: false })], when: "done", then: [call("observe", { screenshot: false }), scheduleCall("complete")] });
     const a = await chat([call("observe", { screenshot: false }), followThrough({ condition: `${check} Done`, prompt: `${final} Type it` })]);
     const id = parsed(a.results[1]!).id as string;
     since.set(a.id, notices.filter(notice => notice.tag === `conversation-${a.id}`).length);
+    // As a wait from before places were named: with new words it no longer says where it looks, only that its looks use the Mac.
+    const { deadline } = await rowOf(api, id);
+    expect((await api(`/api/schedules/${id}`, "PATCH", { name: "Send the prompt to the Terminal agent", prompt: `${final} Type it`, condition: `${check} Done now`, deadline, recurrence: { type: "interval", seconds: 60 } })).status).toBe(200);
+    expect((await rowOf(api, id)).followThrough).toMatchObject({ computer: true });
     await status(true);
     const asked = requests.length;
     await runNow(api, id);
-    const blocked = await poll(() => viewOf(api, a.id), view => said(view).length === 1, "the blocked message");
-    expect(said(blocked)[0]!.followThrough).toMatchObject({ kind: "blocked", reason: "locked", name: "Send the prompt to the Terminal agent" });
+    const line = await poll(() => viewOf(api, a.id), view => said(view).length === 1, "the line about the lock");
+    expect(said(line)[0]!.followThrough).toMatchObject({ kind: "unseen", reason: "locked", name: "Send the prompt to the Terminal agent" });
     expect(told(a.id)).toHaveLength(1);
     expect(told(a.id)[0].body("en")).toContain("is locked");
-    expect((await rowOf(api, id)).followThrough).toMatchObject({ blocked: "locked" });
-    const waiting = await rowOf(api, id);
+    expect(await poll(() => rowOf(api, id), row => row.state === "active", "the first check to end")).toMatchObject({ runs: [{ result: "unknown", why: "locked" }] });
+    // The model isn't asked while it could see nothing.
     await runNow(api, id);
-    await poll(() => rowOf(api, id), row => row.nextFireAt !== null && row.nextFireAt > Date.now() + 30_000 && row.nextFireAt !== waiting.nextFireAt, "the next wait");
+    await poll(() => rowOf(api, id), row => looksOf(row) === 2 && row.state === "active", "the next wait");
     expect(requests.length).toBe(asked);
     expect(said(await viewOf(api, a.id))).toHaveLength(1);
     expect(told(a.id)).toHaveLength(1);
@@ -2230,21 +2237,21 @@ test("Follow-through FT-07 when the Mac is locked the chat hears it once, checks
     expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
     expect(told(a.id)).toHaveLength(2);
 
-    // B never looked first: its check finds the lock and is told once; once unlocked it waits as before, and a new lock is told again.
+    // B: once unlocked it looks again by itself and waits as before. A new lock, minutes later, is nothing new to the person.
     const b = await chat([followThrough({ condition: `${encoded({ nonce: "check-b", calls: [call("observe", { screenshot: false })] })} Never`, prompt: `${final} Type it` })]);
     const other = parsed(b.results[0]!).id as string;
     since.set(b.id, notices.filter(notice => notice.tag === `conversation-${b.id}`).length);
     await status(true);
     await runNow(api, other);
-    await poll(() => viewOf(api, b.id), view => said(view).length === 1, "B's blocked message");
-    expect((await rowOf(api, other)).followThrough).toMatchObject({ blocked: "locked", computer: true });
-    const runs = (await rowOf(api, other)).runs.length;
+    await poll(() => viewOf(api, b.id), view => said(view).length === 1, "B's line about the lock");
     await status(false);
-    await poll(() => rowOf(api, other), row => row.runs.length === runs + 1 && row.state === "active" && row.followThrough?.blocked === null, "B checking again");
+    await poll(() => rowOf(api, other), row => row.runs[0]?.result === "not_met" && row.state === "active", "B looking again");
+    expect((await rowOf(api, other)).followThrough).toMatchObject({ computer: true });
     await status(true);
     await runNow(api, other);
-    await poll(() => viewOf(api, b.id), view => said(view).length === 2, "B's second blocked message");
-    expect(told(b.id)).toHaveLength(2);
+    await poll(() => rowOf(api, other), row => row.runs[0]?.result === "unknown" && row.state === "active", "B's second lock");
+    expect(said(await viewOf(api, b.id))).toHaveLength(1);
+    expect(told(b.id)).toHaveLength(1);
   });
 }, 90_000);
 
@@ -2302,12 +2309,12 @@ test("Follow-through FT-07b Stop at the Mac during a check pauses it and says so
 
     // Another chat has the Mac when the step runs: it waits for the next check instead of being marked done.
     flags.add("ready");
-    const waiting = await chat([followThrough({ condition: `${encoded({ nonce: "check-b", calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`, prompt: `${final} Type it` })]);
+    const waiting = await chat([followThrough({ condition: `${encoded({ nonce: "check-b", calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] })} Ready`, prompt: `${final} Type it` })]);
     const waitingID = parsed(waiting.results[0]!).id as string;
     const holding = chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false })], { waits: { 1: 4_000 } });
     await until(() => host.computer!.agentTask !== null && host.computer!.agentTask.conversation !== waiting.id, "another chat to hold the Mac");
     await runNow(api, waitingID);
-    const back = await poll(() => rowOf(api, waitingID), row => row.runs.length === 1 && row.state === "active", "the step to wait again");
+    const back = await poll(() => rowOf(api, waitingID), row => looksOf(row) === 1 && row.state === "active", "the step to wait again");
     expect(back.followThrough).toMatchObject({ finishing: false });
     expect(acts(mac).some(step => step.text === "Buy milk")).toBe(false);
     await holding;
@@ -2336,7 +2343,7 @@ test("Follow-through FT-07c repeated checks share one approval record; a stop at
       return desk(command);
     });
     flags.add("ready");
-    const met = (nonce: string) => `${encoded({ nonce, calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`;
+    const met = (nonce: string) => `${encoded({ nonce, calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] })} Ready`;
 
     // A check that reads with the user's Allow rule, twice: the second check is allowed like the first, sharing its approval record.
     expect((await api("/api/permissions", "PUT", { scope: "action", id: "ox.feed.list", policy: "allow" })).status).toBe(200);
@@ -2345,7 +2352,7 @@ test("Follow-through FT-07c repeated checks share one approval record; a stop at
     const policyID = parsed(policy.results[0]!).id as string;
     const readOnce = async (count: number) => {
       await runNow(api, policyID);
-      await poll(() => rowOf(api, policyID), row => row.runs.length === count && row.state === "active", `check ${count}`);
+      await poll(() => rowOf(api, policyID), row => looksOf(row) === count && row.state === "active", `check ${count}`);
       expect(toolResults(requests, reading)[0]).not.toContain("conflict");
       expect(parsed(toolResults(requests, reading)[0]!)).not.toHaveProperty("error");
     };
@@ -2422,7 +2429,7 @@ test("Follow-through FT-08b a Host shutting down during the final step leaves it
     await bridge();
     flags.add("ready");
     const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })], waits: { 1: 3_000 } });
-    const made = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`, prompt: `${final} Type it` })]);
+    const made = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] })} Ready`, prompt: `${final} Type it` })]);
     const id = parsed(made.results[0]!).id as string;
     await runNow(api, id);
     await poll(() => viewOf(api, made.id), view => view.busy, "the final step");
@@ -2491,11 +2498,11 @@ test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting,
   const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
-    await fixture({ rich: true, follow: true, planning: true, shell: true }, async ({ host, origin, api, localCookie, flags, bridge, chat }) => {
+    await fixture({ rich: true, follow: true, planning: true, shell: true, unseenTold: true }, async ({ host, origin, api, localCookie, flags, bridge, chat }) => {
       const mac = await bridge();
       const status = async (locked: boolean) => { mac.send({ ...ready, type: "status", locked }); await until(() => host.computer!.desktop.locked === locked, "the lock state"); };
       const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
-      const expiring = await chat([followThrough({ name: "Book the table once it opens", intervalSeconds: 30, deadline: later(31_000), condition: `${encoded({ nonce: "never", calls: [] })} Never` })]);
+      const expiring = await chat([followThrough({ name: "Book the table once it opens", intervalSeconds: 30, deadline: later(31_000), condition: `${encoded({ nonce: "never", calls: [lookHere] })} Never` })]);
       const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
       const check = encoded({ nonce: "check", calls: [call("observe", { screenshot: false })], when: "done", then: [call("observe", { screenshot: false }), scheduleCall("complete")] });
       const made = await chat([call("observe", { screenshot: false }), followThrough({ condition: `${check} Done`, prompt: `${final} Type it` })], { conversation: main });
@@ -2520,11 +2527,9 @@ test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting,
       await open(main);
       const note = page.getByTestId("follow-note");
       await note.waitFor();
-      expect(await note.getAttribute("data-kind")).toBe("blocked");
+      expect(await note.getAttribute("data-kind")).toBe("unseen");
       expect(await note.locator(".follow-note-name").innerText()).toBe("Send the prompt to the Terminal agent");
-      // Something to put right keeps its lock; what only waits for a free computer shows a clock (QFU-11b).
-      expect(await note.locator(".follow-note-name svg path").first().getAttribute("d")).toStartWith("M7 10V7a5");
-      expect(await note.locator(".follow-note-text").innerText()).toBe(`${hostName} is locked, so I can't carry on yet. I'll continue by myself once it's unlocked, so there's no need to tell me.`);
+      expect(await note.locator(".follow-note-text").innerText()).toBe(`${hostName} is locked, so I can’t see “What the screen shows”. I’ll look again as soon as it’s unlocked.`);
       await card(id).getByTestId("schedule-card-summary").filter({ hasText: "Waiting for the Mac to unlock" }).waitFor();
       if (shots) await page.screenshot({ path: join(shots, "follow-blocked-1280.png"), animations: "disabled" });
       flags.add("done");
@@ -2554,7 +2559,7 @@ test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting,
       if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await mobile.getByTestId("onboarding").waitFor({ state: "hidden" }); }
       const zhNote = mobile.getByTestId("follow-note");
       await zhNote.waitFor();
-      expect(await zhNote.locator(".follow-note-text").innerText()).toBe(`${hostName} 已锁屏，我暂时没法继续。解锁后我会自己接着做，不用再告诉我。`);
+      expect(await zhNote.locator(".follow-note-text").innerText()).toBe(`${hostName} 锁着，我看不到「What the screen shows」。解锁后我会马上再看。`);
       await mobile.locator(`[data-testid="schedule-card"][data-schedule="${id}"]`).getByTestId("schedule-card-summary").filter({ hasText: "已完成" }).waitFor();
       expect(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (shots) await mobile.screenshot({ path: join(shots, "follow-zh-390-dark.png"), animations: "disabled" });
@@ -2567,7 +2572,7 @@ test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting,
 // a wait lapses, and the step the person asked for without the "Run a command" card.
 const askedStep = { app: "Terminal", text: "Next task", key: "Enter" };
 const askedPrompt = "Type Next task into Terminal and press Return";
-const never = () => `${encoded({ nonce: "never", calls: [] })} Never`;
+const never = () => `${encoded({ nonce: "never", calls: [lookHere] })} Never`;
 const day = 24 * 3_600_000;
 const parameters = (body: any, name: string) => JSON.stringify((body.tools as { function: { name: string; parameters: unknown } }[]).find(tool => tool.function.name === name)?.function.parameters);
 
@@ -2586,7 +2591,7 @@ test("Follow-through FU-01/07/08 (decision 0073) a wait with no limit gets 24 ho
     const made = await chat([followThrough({ deadline: undefined, asked: { ...askedStep, app: " Terminal " }, prompt: askedPrompt })]);
     expect(made.prompts).toEqual([]);
     const row = await rowOf(api, parsed(made.results[0]!).id);
-    expect(row.followThrough).toEqual({ blocked: null, computer: false, finishing: false, asked: askedStep });
+    expect(row.followThrough).toEqual({ blocked: null, computer: false, finishing: false, where: { other: "What the screen shows" }, asked: askedStep });
     expect(row.deadline! - Date.now()).toBeGreaterThan(day - 60_000);
     expect(row.deadline! - Date.now()).toBeLessThanOrEqual(day);
     const system = plain(requests[0].messages[0].content);
@@ -2611,7 +2616,7 @@ test("Follow-through FU-01/07/08 (decision 0073) a wait with no limit gets 24 ho
     // FU-08: the follow-through's own step (a turn the Host continues) can't record one.
     flags.add("ready");
     const final = encoded({ nonce: "final-08", calls: [followThrough({ request: "When that's done", asked: askedStep, prompt: askedPrompt })] });
-    const step = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`, prompt: `${final} Set it up` })], { say: "When that's done, carry on." });
+    const step = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] })} Ready`, prompt: `${final} Set it up` })], { say: "When that's done, carry on." });
     await runNow(api, parsed(step.results[0]!).id);
     await poll(() => rowOf(api, parsed(step.results[0]!).id), row => row.state === "completed", "the final step");
     expect(toolResults(requests, final)[0]).toContain("Work that runs by itself can't set up tasks for the user");
@@ -2631,7 +2636,7 @@ test("Follow-through FU-02 (decision 0073) after its first half hour a follow-th
     const [often, seldom] = made.results.map(result => parsed(result).id as string);
     const gap = async (id: string, runs: number) => {
       await runNow(api, id);
-      const row = await poll(() => rowOf(api, id), row => row.runs.length === runs && row.state === "active", `check ${runs}`);
+      const row = await poll(() => rowOf(api, id), row => looksOf(row) === runs && row.state === "active", `check ${runs}`);
       return row.nextFireAt! - row.runs[0]!.at;
     };
     expect(await gap(often!, 1)).toBe(60_000);
@@ -2665,7 +2670,7 @@ test("Follow-through FU-03/04 (decision 0073) a wait that ran out of time can wa
     expect(row.deadline! - Date.now()).toBeGreaterThan(day - 60_000);
     expect(row.nextFireAt!).toBeLessThanOrEqual(Date.now());
     expect((await renew()).status).toBe(409);
-    await poll(() => rowOf(api, id), row => row.runs.length === 2 && row.state === "active", "the check at once");
+    await poll(() => rowOf(api, id), row => looksOf(row) === 2 && row.state === "active", "the check at once");
     // One wait per step: while it waits again, the same step can't be set up a second time.
     const twice = await chat([followThrough({ deadline: undefined, condition: never(), asked: askedStep, prompt: askedPrompt }),
       followThrough({ deadline: undefined, condition: never(), asked: { ...askedStep, text: "Next task ", app: "terminal" }, prompt: askedPrompt }),
@@ -2735,7 +2740,7 @@ test("Follow-through FU-05/06/07 (decision 0073) the step the person asked for r
     /** A follow-through whose step is `steps` in Terminal; every card is approved. Returns the cards' texts and what reached the Mac. `ready` runs before the step. */
     const step = async (steps: Call[], asked = askedStep, ready = () => {}) => {
       const final = encoded({ nonce: `final-${crypto.randomUUID().slice(0, 6)}`, calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false }), ...steps] });
-      const made = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`, prompt: `${final} ${askedPrompt}`, asked })]);
+      const made = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] })} Ready`, prompt: `${final} ${askedPrompt}`, asked })]);
       const id = parsed(made.results[0]!).id as string, before = acts(mac).length, cards: Prompt[] = [];
       ready();
       await runNow(api, id);
@@ -2776,7 +2781,7 @@ test("Follow-through FU-05/06/07 (decision 0073) the step the person asked for r
 
     // Paused during its step, it asks, and the follow-through keeps the step asked for.
     const pausing = encoded({ nonce: "final-pause", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false }), typed("Next task"), press()], waits: { 3: 1_500 } });
-    const paused = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`, prompt: `${pausing} ${askedPrompt}`, asked: askedStep })]);
+    const paused = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] })} Ready`, prompt: `${pausing} ${askedPrompt}`, asked: askedStep })]);
     const pausedID = parsed(paused.results[0]!).id as string, before = acts(mac).length;
     await runNow(api, pausedID);
     await poll(async () => acts(mac).slice(before), sent => sent.some(item => item.text === "Next task"), "the typing");
@@ -2978,34 +2983,34 @@ const terminalReading = (value: string, range: string | undefined = "visible-tai
   ok: true, data: { app: front, window: { title: "Finished" }, elements: [{ ...apps.Terminal!.elements[0], value, terminalText: range }], truncated: false },
 });
 async function tick(api: Fixture["api"], id: string) {
-  const count = (await rowOf(api, id)).runs.length;
+  const count = looksOf(await rowOf(api, id));
   await runNow(api, id);
-  return poll(() => rowOf(api, id), row => row.runs.length > count && row.state !== "running", "a recorded check");
+  return poll(() => rowOf(api, id), row => looksOf(row) > count && row.state !== "running", "a recorded check");
 }
 
-test("FTP-01 the original chat can distinguish unlocking for a check from actually reading Terminal", async () => {
+test("FTP-01 a wait for something in Terminal unlocks a locked Mac to look, locks it again and presses nothing; what it saw is in its record, the screen's text isn't", async () => {
   await fixture(progressGates, async ({ host, api, local, requests, chat, bridge, scripted }) => {
     let mac!: Bridge;
     const screen = lockScreen(() => mac);
     mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? terminalReading("Building fixture 2/7"));
     expect((await local("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
     await until(() => host.computer!.desktop.unlockSaved, "fixture unlock choice");
-    scripted.set(terminalCondition, { calls: [terminalLook, call("act", { action: "press", key: "Enter" })], say: "WORKING" });
+    scripted.set(terminalCondition, { calls: [terminalLook, call("act", { action: "press", key: "Enter" })], say: "NOT YET: Two of seven parts are built." });
     const made = await chat([followThrough({ condition: terminalCondition })]);
     const id = parsed(made.results[0]!).id;
     const checked = await tick(api, id);
     await until(() => screen.locked, "relock after observation");
     expect(unlockOps(mac)).toEqual(["unlock_save", "unlock", "lock"]);
-    expect(checked.followThrough?.terminalCheck).toEqual({ status: "working", range: "visible-tail", unlockedByHost: true, at: expect.any(Number) });
+    expect(checked.runs).toEqual([{ at: expect.any(Number), outcome: "succeeded", result: "not_met", note: "Two of seven parts are built." }]);
     expect(mac.commands.find(c => c.op === "observe")).toMatchObject({ visibleTerminal: true, terminalProgress: true, screenshot: false });
     expect(acts(mac)).toEqual([]);
     expect(toolResults(requests, terminalCondition)[1]).toContain("only looks");
     const listed = await chat([scheduleCall("list")], { conversation: made.id });
-    expect(parsed(listed.results[0]!)[0].terminalCheck).toEqual(checked.followThrough?.terminalCheck);
+    expect(parsed(listed.results[0]!)[0]).toMatchObject({ lastOutcome: "not_met", lastSeen: "Two of seven parts are built." });
     expect(listed.results[0]).not.toContain("Building fixture");
     screen.unlock();
     await until(() => !host.computer!.desktop.locked, "the person's own unlock");
-    expect((await tick(api, id)).followThrough?.terminalCheck?.unlockedByHost).toBe(false);
+    expect((await tick(api, id)).runs[0]).toMatchObject({ result: "not_met" });
     expect(unlockOps(mac)).toEqual(["unlock_save", "unlock", "lock"]);
     expect(said(await viewOf(api, made.id)).map(item => item.followThrough)).toEqual([expect.objectContaining({ kind: "unlocked" })]);
     await chat([terminalLook], { conversation: made.id });
@@ -3013,49 +3018,30 @@ test("FTP-01 the original chat can distinguish unlocking for a check from actual
   });
 }, 60_000);
 
-test("FTP-02/03 a title, missing range, stale app or waiting choice never release an action; notify the correct chat once per episode", async () => {
-  await fixture(progressGates, async ({ api, bridge, chat, scripted, notices }) => {
+test("FTP-02/03 a title, missing range, stale app or waiting choice never releases the line asked for in Terminal; the chat hears once that it can't tell, without the screen's text", async () => {
+  await fixture({ ...progressGates, unseenTold: true }, async ({ api, bridge, chat, requests, scripted, notices }) => {
     const secret = "PRIVATE FIXTURE ANSWER";
     let reading = terminalReading(secret, "unavailable");
     const mac = await bridge(ready, () => reading);
-    const made = await chat([followThrough({ condition: terminalCondition })]);
-    const id = parsed(made.results[0]!).id;
-    const finish = { calls: [terminalLook, scheduleCall("complete")], say: "READY" };
-    scripted.set(terminalCondition, finish);
-    const check = async (status: string) => {
+    const made = await chat([followThrough({ condition: terminalCondition, prompt: askedPrompt, asked: askedStep })]);
+    const id = parsed(made.results[0]!).id, start = notices.length;
+    const look = { calls: [terminalLook, scheduleCall("complete")], say: "CAN'T TELL: The screen doesn't show it." };
+    for (const [name, next, calls] of [["no range", terminalReading(secret, "unavailable")], ["an empty range", terminalReading(secret, "")], ["another app", terminalReading("Ready", "visible", notes)], ["only a footer", terminalReading("──────────────", "visible-tail")],
+      ["a choice", terminalReading(`Which layout? ${secret}\n1. List   2. Cards\nEnter to select · Esc to cancel`)], ["a question", terminalReading("下一步用哪种布局？", "visible")],
+      ["another app opened since", terminalReading("Build complete. Ready for input.", "visible"), [terminalLook, call("open_app", { app: "QA Notes" }), scheduleCall("complete")]]] as [string, Reply, Call[]?][]) {
+      reading = next;
+      scripted.set(terminalCondition, calls ? { ...look, calls } : look);
       const row = await tick(api, id);
-      expect(row.state).toBe("active");
-      expect(row.followThrough?.terminalCheck?.status).toBe(status);
+      expect([name, row.state, row.runs[0]!.result]).toEqual([name, "active", "unknown"]);
+      expect([name, /hasn't been read in this look|No confirmed Terminal condition/.test(toolResults(requests, terminalCondition).at(-1)!)]).toEqual([name, true]);
       expect(JSON.stringify(row)).not.toContain(secret);
-    };
-    const start = notices.length;
-    await check("uncertain");
-    reading = terminalReading(secret, "");
-    await check("uncertain");
-    reading = terminalReading("Ready", "visible", notes);
-    await check("uncertain");
-    reading = terminalReading("──────────────", "visible-tail");
-    await check("uncertain");
-    reading = terminalReading(`Which layout? ${secret}\n1. List   2. Cards\nEnter to select · Esc to cancel`);
-    await check("decision");
-    await check("decision");
-    reading = terminalReading("Still building", "visible");
-    scripted.set(terminalCondition, { calls: [terminalLook], say: "READY" });
-    await check("uncertain");
-    scripted.set(terminalCondition, { calls: [terminalLook], say: "WORKING" });
-    await check("working");
-    reading = terminalReading("下一步用哪种布局？", "visible");
-    scripted.set(terminalCondition, { calls: [terminalLook], say: "DECISION" });
-    await check("decision");
-    scripted.set(terminalCondition, { calls: [terminalLook, call("open_app", { app: "QA Notes" }), scheduleCall("complete")], say: "READY" });
-    await check("uncertain");
+    }
     const updates = said(await viewOf(api, made.id)).map(item => item.followThrough);
-    expect(updates).toEqual(["uncertain", "decision", "uncertain", "decision", "uncertain"].map(reason => expect.objectContaining({ kind: "terminal", reason, schedule: id })));
-    expect(JSON.stringify(updates)).not.toContain(secret);
+    expect(updates).toEqual([expect.objectContaining({ kind: "unseen", reason: "unclear", schedule: id })]);
     const pushed = notices.slice(start);
-    expect(pushed).toHaveLength(5);
-    expect(pushed.every(n => n.url === `/#/c/${made.id}` && !n.body("en").includes(secret))).toBe(true);
-    expect(pushed[1].body("zh-Hans")).toContain("选择");
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0].url).toBe(`/#/c/${made.id}`);
+    for (const text of [JSON.stringify(updates), pushed[0].body("en"), pushed[0].body("zh-Hans")]) expect(text).not.toContain(secret);
     expect(acts(mac)).toEqual([]);
   });
 }, 90_000);
@@ -3064,7 +3050,7 @@ test("FTP-02b direct and quiet progress respect the gate; unrelated waits retain
   for (const enabled of [false, true]) await fixture({ ...progressGates, terminalProgress: enabled }, async ({ api, bridge, chat, scripted }) => {
     const mac = await bridge(ready, () => terminalReading("Cannot read", "unavailable"));
     const condition = enabled ? "The report is published" : terminalCondition;
-    scripted.set(condition, { calls: [scheduleCall("complete")], say: "Done" });
+    scripted.set(condition, { calls: [lookHere, scheduleCall("complete")], say: "Done" });
     const made = await chat([terminalLook, followThrough({ condition, prompt: "Tell me." })]);
     const row = await tick(api, parsed(made.results[1]!).id);
     expect(row.state).toBe("completed");
@@ -3077,7 +3063,7 @@ test("FTP-02c a public terminal arrival does not turn a non-computer wait into a
   await fixture(progressGates, async ({ api, bridge, chat, requests, scripted }) => {
     const mac = await bridge();
     const condition = "The public arrivals page lists the flight at Terminal 3";
-    scripted.set(condition, { calls: [scheduleCall("complete")], say: "Arrived" });
+    scripted.set(condition, { calls: [lookHere, scheduleCall("complete")], say: "Arrived" });
     const made = await chat([followThrough({ condition, prompt: "Tell me the gate number." })]);
     const row = await tick(api, parsed(made.results[0]!).id);
     expect(row.state).toBe("completed");
@@ -3087,43 +3073,39 @@ test("FTP-02c a public terminal arrival does not turn a non-computer wait into a
   });
 }, 60_000);
 
-test("FTP-04b an edited Terminal wait cannot reuse the original check or one-use step", async () => {
+test("FTP-04b an edited Terminal wait cannot reuse the original check, its place or its one-use step", async () => {
   await fixture(progressGates, async ({ api, bridge, chat, scripted }) => {
     await bridge(ready, () => terminalReading("Build in progress"));
-    scripted.set(terminalCondition, { calls: [terminalLook], say: "WORKING" });
+    scripted.set(terminalCondition, { calls: [terminalLook], say: "NOT YET: Building." });
     const made = await chat([followThrough({ condition: terminalCondition, prompt: askedPrompt, asked: askedStep })]);
     const id = parsed(made.results[0]!).id;
     const first = await tick(api, id);
-    expect(first.followThrough).toMatchObject({ terminalCheck: { status: "working" }, asked: askedStep });
+    expect(first.followThrough).toMatchObject({ seen: { text: "Building." }, where: { other: "What the screen shows" }, asked: askedStep });
     const edit = { name: "Changed wait", condition: "Next Terminal task", prompt: "Report only", deadline: first.deadline, recurrence: { type: "interval", seconds: 60 } };
     expect((await api(`/api/schedules/${id}`, "PATCH", edit)).status).toBe(200);
-    const row = await rowOf(api, id);
-    expect(row.followThrough?.terminalCheck).toBeUndefined();
-    expect(row.followThrough?.asked).toBeUndefined();
+    const { followThrough: kept } = await rowOf(api, id) as unknown as { followThrough: Record<string, unknown> };
+    expect([kept.seen, kept.where, kept.asked]).toEqual([undefined, undefined, undefined]);
   });
 }, 60_000);
 
-test("FTP-04 repeated working text is not proof of progress; changed text recovers and a late paused check is ignored", async () => {
+test("FTP-04 a check that is still under way when the wait is paused counts for nothing", async () => {
   await fixture(progressGates, async ({ api, bridge, chat, scripted, notices }) => {
-    let progress = 1;
-    const mac = await bridge(ready, () => terminalReading(`Building ${progress}/5`));
-    scripted.set(terminalCondition, { calls: [terminalLook], say: "WORKING" });
+    const mac = await bridge(ready, () => terminalReading("Building 1/5"));
+    scripted.set(terminalCondition, { calls: [terminalLook], say: "NOT YET: One of five." });
     const made = await chat([followThrough({ condition: terminalCondition })]);
     const id = parsed(made.results[0]!).id, start = notices.length;
-    for (const status of ["working", "working", "unchanged", "unchanged"])
-      expect((await tick(api, id)).followThrough?.terminalCheck?.status).toBe(status);
-    progress++;
-    const before = (await tick(api, id)).followThrough?.terminalCheck;
-    expect(before?.status).toBe("working");
-    scripted.set(terminalCondition, { calls: [terminalLook], waits: { 1: 700 }, say: "DECISION" });
+    const seen = ((await tick(api, id)).followThrough as unknown as { seen: unknown }).seen;
+    expect(seen).toMatchObject({ text: "One of five." });
+    scripted.set(terminalCondition, { calls: [terminalLook, scheduleCall("complete")], waits: { 1: 700 }, say: "It's done." });
     await runNow(api, id);
-    await until(() => mac.commands.filter(c => c.op === "observe").length === 6, "the observation before pause");
+    await until(() => mac.commands.filter(c => c.op === "observe").length === 2, "the observation before pause");
     expect((await api(`/api/schedules/${id}`, "PUT", { enabled: false })).status).toBe(200);
-    const paused = await poll(() => rowOf(api, id), row => row.runs.length === 6, "the paused run to settle");
+    const paused = await poll(() => rowOf(api, id), row => looksOf(row) === 2, "the paused run to settle");
     expect(paused.state).toBe("paused");
-    expect(paused.followThrough?.terminalCheck).toEqual(before);
-    expect(notices.slice(start)).toHaveLength(1);
-    expect(said(await viewOf(api, made.id)).map(item => item.followThrough)).toEqual([expect.objectContaining({ reason: "unchanged" })]);
+    expect(paused.runs[0]!.result).toBeUndefined();
+    expect((paused.followThrough as unknown as { seen: unknown }).seen).toEqual(seen);
+    expect(notices.slice(start)).toEqual([]);
+    expect(said(await viewOf(api, made.id))).toEqual([]);
   });
 }, 60_000);
 
@@ -3952,7 +3934,7 @@ test("FDP-01 only a current direct request can bind its observed desktop app; a 
       expect(parsed(unsafe.results[1]!).id).toBeUndefined();
     }
     const before = mac.commands.length, condition = "A public export is published";
-    scripted.set(condition, { calls: [scheduleCall("complete")], say: "Published." });
+    scripted.set(condition, { calls: [lookHere, scheduleCall("complete")], say: "Published." });
     const ordinary = await chat([followThrough({ condition, prompt: "Report the result." })]);
     expect((await tick(api, parsed(ordinary.results[0]!).id)).state).toBe("completed");
     expect(mac.commands).toHaveLength(before);
@@ -4177,7 +4159,7 @@ for (const desktop of [false, true]) test(`${desktop ? "FDP-06" : "FTP-06"} a de
   const engine = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await answered(process.env.OX_ENGINE === "webkit" ? engine.webkit : engine.chromium).launch({ headless: true });
   try {
-    await fixture({ ...progressGates, desktopProgress: desktop }, async ({ origin, localCookie, api, bridge, scripted }) => {
+    await fixture({ ...progressGates, desktopProgress: desktop }, async ({ host, origin, localCookie, api, bridge, scripted }) => {
       let text = desktop ? "Work in progress" : "";
       await bridge(ready, () => desktop ? exportView(text) : terminalReading(text));
       const made = await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json() as { id: number };
@@ -4188,11 +4170,13 @@ for (const desktop of [false, true]) test(`${desktop ? "FDP-06" : "FTP-06"} a de
       const [row] = (await (await api("/api/schedules")).json() as { schedules: Row[] }).schedules;
       expect(row?.id).toBeString();
       const id = row!.id;
-      scripted.set(desktop ? deskCondition : terminalCondition, { calls: desktop ? [] : [terminalLook], say: "WORKING" });
-      await tick(api, id);
-      text = "Allow this? [Y/n]";
-      if (desktop) scripted.set(deskCondition, { calls: [deskLook], say: "WORKING" });
-      await tick(api, id);
+      if (desktop) {
+        scripted.set(deskCondition, { calls: [], say: "WORKING" });
+        await tick(api, id);
+        text = "Allow this? [Y/n]";
+        scripted.set(deskCondition, { calls: [deskLook], say: "WORKING" });
+        await tick(api, id);
+      } else for (const reason of ["uncertain", "decision"]) await host.profile.postNotice(made.id, { kind: "terminal", reason, schedule: id, name: "Check the build", host: hostName, at: Date.now() });
       expect(said(await viewOf(api, made.id))).toHaveLength(2);
       for (const [width, height, lang, choice, unsure] of [[1280, 840, "en", "choice", "confirm"], [375, 812, "zh-Hans", "选择", "无法确认"]] as const) {
         const context = await browser.newContext({ viewport: { width, height }, colorScheme: width === 375 ? "dark" : "light", serviceWorkers: "block", reducedMotion: "reduce" });
@@ -4365,7 +4349,7 @@ test("Mac unlock MU-04/05/08 a saved password unlocks with no card and locks aga
 }, 120_000);
 
 test("Mac unlock MU-06/07 in a follow-through: the first locked check offers the choice on its line and saving carries on at once; with a saved password a check unlocks, and the Mac locks again when it's done", async () => {
-  await fixture({ rich: true, follow: true, planning: true, unlock: true }, async ({ host, api, local, flags, bridge, chat }) => {
+  await fixture({ rich: true, follow: true, planning: true, unlock: true, unseenTold: true }, async ({ host, api, local, flags, bridge, chat }) => {
     let mac!: Bridge;
     const screen = lockScreen(() => mac), desk = desktop();
     mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
@@ -4376,7 +4360,7 @@ test("Mac unlock MU-06/07 in a follow-through: the first locked check offers the
     const id = parsed(made.results[0]!).id as string;
     await runNow(api, id);
     const line = await poll(() => viewOf(api, made.id), view => said(view).length === 1, "the locked line");
-    expect(said(line)[0]!.followThrough).toMatchObject({ kind: "blocked", reason: "locked" });
+    expect(said(line)[0]!.followThrough).toMatchObject({ kind: "unseen", reason: "locked" });
     // Without a saved password the display stays awake while the follow-through waits (0057).
     expect(awake()).toEqual({ type: "awake", on: true });
     expect(((await (await api("/api/computer/agent")).json()) as { unlock: unknown }).unlock).toEqual({ saved: false, choice: null });
@@ -4385,7 +4369,7 @@ test("Mac unlock MU-06/07 in a follow-through: the first locked check offers the
     await poll(() => rowOf(api, id), row => row.state === "completed", "carrying on once the password is saved");
     expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
     await until(() => unlockOps(mac).at(-1) === "lock", "the Mac locked again");
-    expect(said(await viewOf(api, made.id)).map(item => (item.followThrough as { kind: string }).kind)).toEqual(["blocked", "unlocked"]);
+    expect(said(await viewOf(api, made.id)).map(item => (item.followThrough as { kind: string }).kind)).toEqual(["unseen", "unlocked"]);
     // MU-07: locked again during the next wait; each check unlocks with the saved password and the Mac locks again after it, while the follow-through
     // still waits (never left unlocked between checks). The chat hears "Unlocked" once, and no locked line.
     flags.delete("done");
@@ -4394,7 +4378,7 @@ test("Mac unlock MU-06/07 in a follow-through: the first locked check offers the
     await until(() => screen.locked, "locked");
     for (const runs of [1, 2]) {
       await runNow(api, next);
-      await poll(() => rowOf(api, next), row => row.runs.length === runs && row.state === "active", `check ${runs}`);
+      await poll(() => rowOf(api, next), row => looksOf(row) === runs && row.state === "active", `check ${runs}`);
       await until(() => screen.locked, `locked again after check ${runs}`);
     }
     // With one, only the Mac stays on: its display may sleep, so the person's own auto-lock applies meanwhile.
@@ -4901,7 +4885,7 @@ test("Mac unlock UI MU-09/15/30 the unlock card and its dialogs in the chat, the
   const browser = await answered(chromium).launch({ headless: true, args: ["--host-resolver-rules=MAP openox-lan.test 127.0.0.1"] });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
-    await fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true }, async ({ host, origin, api, localCookie, bridge, chat }) => {
+    await fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, unseenTold: true }, async ({ host, origin, api, localCookie, bridge, chat }) => {
       let mac!: Bridge;
       const screen = lockScreen(() => mac), desk = desktop();
       mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
@@ -4931,7 +4915,7 @@ test("Mac unlock UI MU-09/15/30 the unlock card and its dialogs in the chat, the
         const button = document.querySelector('[data-testid="follow-unlock-here"]')!.getBoundingClientRect();
         return !!document.elementFromPoint(button.left + button.width / 2, button.bottom - 4)?.closest('[data-testid="follow-unlock-here"]');
       })).toBe(true);
-      expect(await line.locator(".follow-note-text").innerText()).toBe(`${hostName} 已锁屏，我暂时没法继续。解锁后我会自己接着做，不用再告诉我。`);
+      expect(await line.locator(".follow-note-text").innerText()).toBe(`${hostName} 锁着，我看不到「What the screen shows」。解锁后我会马上再看。`);
       expect(await line.getByRole("button").allInnerTexts()).toEqual(["在这里解锁", "保存我的 Mac 密码"]);
       expect(await phone.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (shots) await phone.page.screenshot({ path: join(shots, "unlock-line-390-zh-dark.png"), animations: "disabled" });
@@ -5671,7 +5655,7 @@ test("Status UI ST-05/06 (decision 0074) a quiet check's lines stay lines, with 
   const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
-    await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, until: true }, async ({ origin, api, local, localCookie, flags, scripted, bridge }) => {
+    await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, unseenTold: true, until: true }, async ({ origin, api, local, localCookie, flags, scripted, bridge }) => {
       let mac!: Bridge;
       const screen = lockScreen(() => mac), desk = desktop();
       mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
@@ -5718,7 +5702,7 @@ test("Status UI ST-05/06 (decision 0074) a quiet check's lines stay lines, with 
       await poll(() => viewOf(api, main), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("Done is in"), "its reply");
       const view = await viewOf(api, main);
       expect(view.blocks.filter(block => block.kind.run === "continuation")).toHaveLength(1);
-      expect(said(view).map(item => [(item.followThrough as { kind: string }).kind, (item.followThrough as { quiet?: number }).quiet])).toEqual([["blocked", undefined], ["unlocked", 1]]);
+      expect(said(view).map(item => [(item.followThrough as { kind: string }).kind, (item.followThrough as { quiet?: number }).quiet])).toEqual([["unseen", undefined], ["unlocked", 1]]);
       expect(view.blocks.some(block => block.kind.type === "run")).toBe(false);
       await page.getByText("Done is in your notes.").waitFor({ timeout: 15_000 });
       await page.waitForTimeout(500);

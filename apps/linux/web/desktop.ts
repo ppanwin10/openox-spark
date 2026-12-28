@@ -25,7 +25,11 @@ export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; s
 export type DesktopFrame = { data: string; width: number; height: number; display?: number; stamp?: string };
 export type ComputerUseStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean; local: boolean;
   /** Decision 0058: how the Mac gets past its lock screen when the agent needs it. */
-  unlock?: { saved: boolean; choice: "saved" | "manual" | null } };
+  unlock?: { saved: boolean; choice: "saved" | "manual" | null };
+  /** Decision 0300: whether macOS lets OpenOx read Terminal's tabs; missing where the Mac app can't. */
+  terminalTabs?: "allowed" | "ask" | "denied" | "closed" };
+/** macOS asks at the Mac, once; after a no it opens the setting instead. */
+export const askTerminalTabs = () => api("/api/computer/permissions", { method: "POST", json: { terminalTabs: true } });
 type Input = PointerInput | ControlInput;
 type Ended = "stopped" | "off" | "revoked" | "bridge";
 

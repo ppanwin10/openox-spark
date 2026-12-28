@@ -1,5 +1,6 @@
 import { contentRevision, OxError, windowImageAction, type FunctionCall, type PromptAnswer, type PromptRequest, type TransientImage } from "@openox/agent/linux";
 import { localDeviceID } from "../auth";
+import { holdsWords, isTabName, windowText } from "./looks";
 import { awayMs, awayRetryMs, clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
 import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerHealthEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled, taskGrantsEnabled, terminalProgressEnabled, visibleTerminalEnabled, watchPreflightEnabled, windowViewEnabled, windowViewRequested } from "../config";
@@ -12,7 +13,7 @@ import { commitLabel, secretField } from "./browser/session";
 import { Brought, passing, standing } from "./brought";
 import type { ComputerRun, VMFactory } from "./context";
 import { desktopProgressEnabled } from "../config";
-import { blockerOf, desktopView, FollowThroughRuns, noticeBody, sameEnding, terminalView, type Blocker, type FollowNotice } from "./follow-through";
+import { blockerOf, desktopView, FollowThroughRuns, noticeBody, sameEnding, sameTerminal, terminalView, type Blocker, type FollowNotice } from "./follow-through";
 import { gitRuns, remotesOf } from "./git-remotes";
 import { alsoRuns, calledIn, effectOf, leftBy, partsIn, runsProjectCode, type Reading } from "./shell-line";
 import { fromBang, fromHistory, onlyAnswers, risky, weighty } from "./terminal-lines";
@@ -33,7 +34,8 @@ type Interrupted = { stopped: true } | { paused: true };
 type Category = "delete" | "terminal" | "settings" | "install" | "trash";
 type Verdict = "allow" | "ask" | "block" | "outside" | "unknown";
 
-const limits = { elements: 150, label: 200, value: 1_000, terminal: 4_000, outline: 36_000, screenshot: 5_000_000 };
+const limits = { elements: 150, label: 200, value: 1_000, terminal: 4_000, outline: 36_000, screenshot: 5_000_000,
+  /** Decision 0300: a window read behind the person's work, from its start and its end, and a terminal's text with what has scrolled away. */ behind: 300, earlier: 20_000 };
 const quiet = 1_500;
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown, limit: number) => typeof value === "string" ? value.slice(0, limit) : "";
@@ -344,13 +346,13 @@ function stepLine(action: string, subject: Element | undefined, key: string, typ
   }
 }
 
-function elementOf(raw: unknown, app: App | null): Element | undefined {
+function elementOf(raw: unknown, app: App | null, terminal = limits.terminal): Element | undefined {
   if (!isObject(raw) || typeof raw.id !== "string" || !raw.id || raw.id.length > 128) return undefined;
   const label = text(raw.label, limits.label), secure = raw.secure === true || secretField.test(label);
   const terminalText = !secure && terminalTextOf(app, raw);
   const value = !secure && terminalText !== "unavailable" && ["string", "number", "boolean"].includes(typeof raw.value)
     // What a terminal shows last is what counts.
-    ? terminalText ? String(raw.value).slice(-limits.terminal) : String(raw.value).slice(0, limits.value) : "";
+    ? terminalText ? String(raw.value).slice(-terminal) : String(raw.value).slice(0, limits.value) : "";
   return { id: raw.id, role: text(raw.role, 40), label, ...(value ? { value } : {}), ...terminalText ? { terminalText } : {}, ...(raw.secure === true ? { secure: true as const } : {}),
     ...(raw.enabled === false ? { enabled: false as const } : {}), x: fraction(raw.x), y: fraction(raw.y), width: fraction(raw.width), height: fraction(raw.height) };
 }
@@ -930,7 +932,7 @@ export const computerUseModule: VMFactory = context => {
     const named = call.name === "ox.computer.fill";
     const frame = !named && run && computer.guideFrame();
     const follow = follows.get(call.conversationId);
-    const progress = !after && call.name === "ox.computer.observe" && terminalProgressEnabled() && (!follow || !!follow.terminal);
+    const progress = !after && call.name === "ox.computer.observe" && terminalProgressEnabled() && (!follow || !!follow.terminal || !!follow.aimed);
     const terminal = progress ? follow?.terminal : undefined;
     const watchTerminal = progress && watchPreflightEnabled() && !wanted && !call.page &&
       (!!terminal?.scope || !follow && approvals.byPerson(call) && !approvals.liveSpeech(call) && !context.relayOrigin?.(call.conversationId));
@@ -1109,6 +1111,7 @@ export const computerUseModule: VMFactory = context => {
     binned = false;
     log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${observation.windowImage ? " window-image" : screenshot ? " screenshot" : ""}`);
     computer.recordAgent(call.conversationId, observation.app, "observe");
+    follows.saw(call.conversationId, observation.app, observation.window?.title, [...observation.elements.values()]);
     return { observation: observation.id, app: observation.app, window: observation.window, display: displayOf(data.display), elements: [...observation.elements.values()], truncated,
       screenshot: observation.windowImage ? "attached: approved front window only, not display coordinates" : screenshot ? "attached" : !wanted ? "not requested"
         : review ? "not available: the Mac could not verify an unprotected foreground window" : request ? "not available: this chat's model doesn't accept images"
@@ -1188,57 +1191,98 @@ export const computerUseModule: VMFactory = context => {
         return !(await pids()).length;
       } });
   };
-  /** Decision 0296: an app's window read in the background. Nothing is opened, brought forward, clicked or unlocked, and OpenOx's notice doesn't show, so the person can go on working. */
+  /** Decision 0300: Terminal's tabs can be read one by one, also on a locked Mac. */
+  const readsTabs = (computer: Computer, app: string) => computer.readsPlaces && computer.terminalTabs === "allowed" && /^(?:Terminal|com\.apple\.Terminal|终端)$/iu.test(app.trim());
+  /** What keeps an app from being read behind the person's work before it is tried. macOS shows no app's windows while it's locked. */
+  const inTheWay = (computer: Computer | null | undefined, app: string): Blocker | "old" | undefined => {
+    if (!computer) return "bridge";
+    computer.background ??= background;
+    if (!computer.agentEnabled) return "off";
+    const state = computer.desktop;
+    return !state.bridge ? "bridge" : !computer.readsInBackground ? "old" : readsTabs(computer, app) ? undefined : state.locked ? "locked" : state.accessibility ? undefined : "accessibility";
+  };
+  type Read = { app: App | null; window: { title: string } | null; windows: string[]; elements: Omit<Element, "id">[]; truncated: boolean };
+  /** Decision 0296: an app's window read in the background. Nothing is opened, brought forward, clicked or unlocked, and OpenOx's notice doesn't show, so the person can go on working. `place`: the only one that fits (decision 0300). */
+  const readBehind = async (computer: Computer, what: { app: string; window?: string; named?: string; place?: true; earlier?: boolean }, signal?: AbortSignal): Promise<Read | { error: string; message?: string }> => {
+    const most = what.place ? limits.behind : limits.elements;
+    const result = await computer.command("look", { ...what, whole: true, maxElements: most, ...visibleTerminalEnabled() ? { visibleTerminal: true } : {} }, undefined, signal);
+    if (!result.ok) return { error: result.error, message: result.message };
+    const data = isObject(result.data) ? result.data : {}, app = appOf(data.app), name = what.named ?? what.window, all = (Array.isArray(data.elements) ? data.elements : []).slice(0, most + 10).flatMap(raw => {
+      const element = elementOf(raw, app, what.earlier ? limits.earlier : limits.terminal);
+      if (!element) return [];
+      const { id: _id, ...shown } = element;
+      return [{ shown, size: Buffer.byteLength(JSON.stringify(shown)) + 40, kept: !!name && !isTabName(shown) && holdsWords(`${shown.label} ${shown.value ?? ""}`, name) }];
+    });
+    // Decision 0300: a window says last what is newest, so what doesn't fit goes from its middle, but never what names the place.
+    const room = (what.place || what.earlier ? 2 : 1) * limits.outline;
+    let size = 0;
+    const keep = (item: typeof all[number], limit: number) => { if (!item.kept) { if (size + item.size > limit) return false; size += item.size; item.kept = true; } return true; };
+    for (const item of all) if (item.kept) size += item.size;
+    all.toReversed().every(item => keep(item, room * 2 / 3));
+    all.every(item => keep(item, room));
+    const elements = all.filter(item => item.kept).map(item => item.shown), truncated = data.truncated === true || elements.length < all.length;
+    return { app, window: windowOf(data.window), windows: Array.isArray(data.windows) ? data.windows.filter(item => typeof item === "string").slice(0, 20).map(item => String(item).slice(0, 200)) : [], elements, truncated };
+  };
+  /** The text of a terminal's window, where exactly one could be read. */
+  const terminalArea = (elements: Read["elements"]) => { const areas = elements.filter(item => item.terminalText && item.terminalText !== "unavailable"); return areas.length === 1 && areas[0]!.value?.trim() ? areas[0]! : undefined; };
+  /** Decision 0300: the one place a look is aimed at, read by the Host itself before the model is asked. The person's rules for apps hold as they do for the assistant. */
+  follows.read = async (where, run) => {
+    const computer = context.computer?.(), blocker = inTheWay(computer, where.app);
+    if (blocker) return { why: blocker };
+    const seen = await readBehind(computer!, { app: where.app, place: true, ...where.named ? computer!.readsPlaces ? { named: where.named } : { window: where.named } : {} });
+    if ("error" in seen) {
+      const why = ({ not_running: "closed", no_window: "gone", not_shown: "gone", hidden_tab: "hidden", elsewhere: "elsewhere", several: "several", locked: "locked", no_accessibility: "accessibility", bridge: "bridge", own_app: "refused" } as const)[seen.error === "bridge" && computer!.desktop.bridge ? "" : seen.error] ?? "failed";
+      return { why, ...seen.message ? { there: text(seen.message, 1_500) } : {} };
+    }
+    const { app, window, elements } = seen;
+    if (!app || verdict(computer!, app) !== "allow") return { why: "refused" };
+    const area = isTerminal(app) ? terminalArea(elements) : undefined, shown = area?.value ?? windowText(elements.filter(item => !isTabName(item) && !secret(item as Element)), where.named), title = window?.title ?? "";
+    // An older Mac app takes the name for the window's title only.
+    if (where.named && !holdsWords(title, where.named) && !holdsWords(shown, where.named)) return { why: "gone", there: seen.windows.join("; ") };
+    if (isTerminal(app) ? !area : !/[\p{L}\p{N}]/u.test(shown)) return { why: "unread" };
+    if (run?.terminal && area && window) { const at = Date.now(); run.terminal.view = terminalView(app.pid, window.title, area.value!, area.terminalText === "visible" ? "visible" : "visible-tail", () => Date.now() - at < 60_000); }
+    context.logs.info("computer", `look app=${JSON.stringify(app.name)} bundle=${app.bundleID} elements=${elements.length}${seen.truncated ? " truncated" : ""}`);
+    return { app, title, text: shown };
+  };
   const peek = async (call: FunctionCall) => {
     await allowed(call, "observe");
-    const computer = context.computer?.(), name = String(call.args.app).trim(), title = typeof call.args.window === "string" ? call.args.window.trim() : "";
-    if (computer) computer.background ??= background;
-    if (!computer?.agentEnabled) {
-      follows.blocked(call.conversationId, computer ? "off" : "bridge");
-      throw new OxError("unavailable", `Computer use is off on ${host}. Nothing was read.`, "Tell the user to turn on \"Let OpenOx use this Mac\" in Settings › Host and connections on that Mac.");
-    }
-    if (!computer.readsInBackground && computer.desktop.bridge) throw new OxError("not_supported", `OpenOx on ${host} is too old to read a window in the background.`, "Observe the app in front instead, or ask the user to update OpenOx on that Mac.");
-    const state = computer.desktop, blocker: Blocker | undefined = !state.bridge ? "bridge" : state.locked && !(macUnlockEnabled() && state.unlockSaved) ? "locked" : state.accessibility ? undefined : "accessibility";
-    if (blocker) { follows.blocked(call.conversationId, blocker); throw problem(blocker === "accessibility" ? "no_accessibility" : blocker, "observe"); }
-    // macOS shows other apps no windows while it's locked.
-    if (state.locked) throw new OxError("unavailable", `${host} is locked, so no window can be read in the background.`,
+    const computer = context.computer?.(), name = String(call.args.app).trim(), title = typeof call.args.window === "string" ? call.args.window.trim() : "", blocker = inTheWay(computer, name), run = follows.get(call.conversationId);
+    // With a saved password Ox gets past the lock itself, so that isn't what stops it.
+    const unlocks = blocker === "locked" && macUnlockEnabled() && computer?.desktop.unlockSaved === true;
+    if (blocker && blocker !== "old" && !unlocks) follows.blocked(call.conversationId, blocker);
+    if (blocker === "off" || !computer) throw new OxError("unavailable", `Computer use is off on ${host}. Nothing was read.`, "Tell the user to turn on \"Let OpenOx use this Mac\" in Settings › Host and connections on that Mac.");
+    if (blocker === "old") throw new OxError("not_supported", `OpenOx on ${host} is too old to read a window in the background.`, "Observe the app in front instead, or ask the user to update OpenOx on that Mac.");
+    if (unlocks) throw new OxError("unavailable", `${host} is locked, so no window can be read in the background.`,
       "Bring the app forward with ox.computer.open_app, then observe with screenshot false: Ox unlocks this Mac by itself once nobody is using it, and locks it again afterwards.");
-    const result = await call.untimed(() => computer.command("look", { app: name, ...title ? { window: title } : {}, maxElements: limits.elements,
-      ...visibleTerminalEnabled() ? { visibleTerminal: true } : {} }, undefined, call.signal));
-    if (!result.ok) {
-      log(call, "look", null, ` error=${result.error}`);
-      if (result.error === "not_running") throw new OxError("not_found", `${name} isn't running on ${host}.`, "Say so, or open it only if the task needs it.");
-      if (result.error === "no_window") throw new OxError("not_found", `${name} has no window that can be read in the background${title ? ` called "${title}"` : ""}${result.message ? `. Its windows: ${result.message}` : ""}.`,
+    if (blocker) throw problem(blocker === "accessibility" ? "no_accessibility" : blocker, "observe");
+    const seen = await call.untimed(() => readBehind(computer, { app: name, ...title ? { window: title } : {}, ...call.args.earlier === true ? { earlier: true } : {} }, call.signal));
+    if ("error" in seen) {
+      log(call, "look", null, ` error=${seen.error}`);
+      if (seen.error === "not_running") throw new OxError("not_found", `${name} isn't running on ${host}.`, "Say so, or open it only if the task needs it.");
+      if (seen.error === "hidden_tab") throw new OxError("not_found", `${title ? `"${title}"` : "It"} is in a tab of ${name} that isn't shown, so it can't be read in the background.`, `In a quiet look, bring ${name} forward and observe with tab 1, then 2 and so on. With the user's permission (Settings › Host and connections on ${host}) every tab can be read where it is.`);
+      if (seen.error === "no_window" || seen.error === "elsewhere") throw new OxError("not_found", `${name} has no window that can be read in the background${title ? ` called "${title}"` : ""}${seen.error === "elsewhere" ? ": it's on another desktop" : ""}${seen.message ? `. Its windows: ${seen.message}` : "."}`,
         "Name one of its windows. If none can be read, bring the app forward with ox.computer.open_app and observe.");
-      throw failure(call, result.error, "observe", result.message);
+      throw failure(call, seen.error, "observe", seen.message);
     }
-    const data = isObject(result.data) ? result.data : {}, app = appOf(data.app), window = windowOf(data.window);
+    const { app, window, windows, elements, truncated } = seen;
     if (await enforce(call, computer, [app])) throw new OxError("permission_denied", `${app?.name ?? name} is set to Ask on ${host}, so it isn't read in the background.`, "Ask the user, or observe it in front with their approval.");
-    const elements: Omit<Element, "id">[] = [];
-    let truncated = data.truncated === true, size = 0;
-    for (const raw of Array.isArray(data.elements) ? data.elements : []) {
-      const element = elementOf(raw, app);
-      if (!element) continue;
-      const { id: _id, ...shown } = element;
-      size += Buffer.byteLength(JSON.stringify(shown)) + 40;
-      if (elements.length >= limits.elements || size > limits.outline) { truncated = true; break; }
-      elements.push(shown);
-    }
-    const run = follows.get(call.conversationId), area = elements.filter(item => item.terminalText && item.terminalText !== "unavailable");
+    // Decision 0300: a look that takes whichever window happens to be in use for the one it means would report on the wrong one.
+    if (run?.phase === "check" && !title && windows.length > 1) throw new OxError("invalid_argument", `${app?.name ?? name} has several windows or tabs, so say which in window: ${windows.join("; ")}`, "Copy words from the title of the one you look for.");
+    const area = terminalArea(elements);
     // One that was refused the front and then read this way has looked. The step someone asked for by its words is still to be done.
     if (run && !run.asked && !run.stepRefused) run.inUse = undefined;
-    if (run?.terminal && app?.bundleID === "com.apple.Terminal" && window && area.length === 1 && area[0]!.value?.trim()) {
+    if (run?.terminal && app?.bundleID === "com.apple.Terminal" && window && area) {
       const at = Date.now();
-      run.terminal.view = terminalView(app.pid, window.title, area[0]!.value, area[0]!.terminalText === "visible" ? "visible" : "visible-tail", () => Date.now() - at < 60_000);
+      run.terminal.view = terminalView(app.pid, window.title, area.value!, area.terminalText === "visible" ? "visible" : "visible-tail", () => Date.now() - at < 60_000);
     }
+    follows.saw(call.conversationId, app, window?.title, elements);
     // A check does nothing at the computer, and its chat is gone afterwards. What it saw is in its own record.
     if (run?.phase !== "check") {
       const summary = await call.profile.summary(call.conversationId);
       computer.recordAgent(call.conversationId, app, "look", summary.mainChat ? { chat: "Main chat", mainChat: true } : { chat: summary.title, mainChat: false });
     }
     log(call, "look", app, ` elements=${elements.length}${truncated ? " truncated" : ""}`);
-    return { background: true, app, window, windows: Array.isArray(data.windows) ? data.windows.filter(item => typeof item === "string").slice(0, 20).map(item => String(item).slice(0, 200)) : [], elements, truncated,
-      screenshot: "not taken: read in the background" };
+    return { background: true, app, window, windows, elements, truncated, screenshot: "not taken: read in the background" };
   };
   /** Decision 0296: a terminal shows one of its tabs, and only that one can be read. Another is shown, read, and left again at once (`back`), unless a last step is to be typed there. */
   const otherTab = async (call: FunctionCall, computer: Computer, task: AgentTask, tabs: number, back: boolean) => {
@@ -1323,6 +1367,7 @@ export const computerUseModule: VMFactory = context => {
       real = undefined;
       cardAnswered = false;
       log(call, "open_app", app);
+      follows.opened(call.conversationId, name, app);
       follows.acted(call.conversationId);
       computer.recordAgent(call.conversationId, app, "open_app");
       return { app, ...await state(call) };
@@ -1363,7 +1408,7 @@ export const computerUseModule: VMFactory = context => {
           throw new OxError("invalid_state", "The approved Terminal step is unavailable or already used. Do not retry.");
         if (!terminal?.expected || terminal.sent) return;
         const view = terminal.view;
-        if (!terminalProgressEnabled() || terminal.uncertainInput || !view?.current() || view.decision || view.target !== terminal.expected.target ||
+        if (!terminalProgressEnabled() || terminal.uncertainInput || !view?.current() || view.decision || !sameTerminal(view, terminal.expected) ||
           follow?.typed === undefined && !sameEnding(view.ending, terminal.expected.ending))
           throw new OxError("invalid_state", "The original Terminal prompt could not be verified. No input sent.", "Do not repeat this step. Report the changed or missing target.");
       };

@@ -1,6 +1,62 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "look.not-met": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not yet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有"
+          }
+        }
+      }
+    },
+    "It happened": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等到了"
+          }
+        }
+      }
+    },
+    "Couldn’t see it": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没看到"
+          }
+        }
+      }
+    },
+    "%lld looks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看了 %lld 次"
+          }
+        }
+      }
+    },
+    "I couldn’t see it before the deadline, so I don’t know whether it happened. I’ve stopped waiting.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到截止时间我还是看不到，不知道有没有等到。我已经停止等待。"
+          }
+        }
+      }
+    },
     "Someone used the computer in the middle of the last step, so I stopped. Part of it may be done. Please check.": {
       "localizations": {
         "zh-Hans": {

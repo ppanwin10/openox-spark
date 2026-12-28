@@ -20,7 +20,7 @@ import { searchSummary, webSearchSettings } from "./web-search";
 import { avatar, connectRepositoryForm, importServiceFile, keepFocus, openSkillsSheet, repositoryRow, serviceRow, skillsContent, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
 import { openTailscaleGuide, pairQR, phoneGuide, phoneRoute, type PhoneSetup } from "./phone-guide";
-import { removeMacPassword, saveMacPassword, setComputerUse, setRemoteControl, type ComputerUseStatus, type DesktopStatus } from "./desktop";
+import { askTerminalTabs, removeMacPassword, saveMacPassword, setComputerUse, setRemoteControl, type ComputerUseStatus, type DesktopStatus } from "./desktop";
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
 import { mountDataControls, type ArchivedChats } from "./data-controls";
@@ -1501,7 +1501,8 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
           void setRemoteControl(!value.computer!.enabled).then(status => { if (status && valid()) renderBody(); });
         }) : value.computer.enabled ? button(t("connRemoteOpen"), "connection-remote-open", () => { closeSettings(); location.hash = "#/desktop"; }) : null }) : null,
       value.agent ? agentRow(value.agent, () => { if (valid()) renderBody(); }) : null,
-      value.agent?.unlock ? unlockRow(value.agent, () => { if (valid()) renderBody(); }) : null),
+      value.agent?.unlock ? unlockRow(value.agent, () => { if (valid()) renderBody(); }) : null,
+      value.agent?.enabled && value.agent.terminalTabs ? tabsRow(value.agent) : null),
     group(t("connOtherComputers"), ...document.documentElement.hasAttribute("data-native-app")
       ? [row({ title: t("connAppSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "native-hosts", () => nativeShell()?.showHosts()) }),
         // Decision 0083 (part 3a): the iPhone app with This iPhone can leave this computer; it asks first.
@@ -1529,6 +1530,14 @@ function unlockRow(agent: ComputerUseStatus, changed: () => void) {
     description: t(unlock.saved ? "unlockRowSaved" : "unlockRowAsk"),
     control: unlock.saved ? button(t("unlockRemove"), "connection-unlock-remove", () => { void removeMacPassword(agent.name).then(done => { if (done) changed(); }); })
       : button(t("unlockSavePassword"), "connection-unlock-save", () => { void saveMacPassword(agent.name).then(done => { if (done) changed(); }); }) });
+}
+
+/** Decision 0300: Terminal's tabs read where they are. macOS keeps the switch, so this only says how it stands and, at the Mac, asks for it. */
+function tabsRow(agent: ComputerUseStatus) {
+  const state = agent.terminalTabs!, allowed = state === "allowed";
+  return row({ title: t("tabsRowTitle"), testID: "connection-terminal-tabs",
+    description: t(allowed ? "tabsRowAllowed" : !agent.local ? "tabsRowRemote" : state === "denied" ? "tabsRowDenied" : "tabsRowAsk", { name: agent.name }),
+    control: allowed || !agent.local ? null : button(t(state === "denied" ? "desktopOpenSettings" : "tabsAllow"), "connection-terminal-tabs-allow", () => { void askTerminalTabs().catch(failed); }) });
 }
 
 export function agentRow(agent: ComputerUseStatus, changed: () => void) {

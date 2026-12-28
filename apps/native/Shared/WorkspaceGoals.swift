@@ -188,6 +188,8 @@ extension WorkspaceClient {
             let outcome: String
             let asleepAt: Double?
             var note: String?
+            var result, because, becauseZh: String?
+            var times: Int?
         }
     }
 
@@ -211,7 +213,14 @@ extension WorkspaceClient {
 
     /// Decision 0296: what the agent keeps an eye on by itself. It isn't a task; its record is in History.
     nonisolated struct FollowUp: Decodable, Identifiable, Equatable, Sendable {
-        struct Look: Decodable, Equatable, Sendable { let at: Double; let outcome: String; let note: String? }
+        /// Decision 0300: `result`: met, not_met or unknown, and why nobody could see it, from the Host in both languages. Looks in a row that saw nothing for the same reason are one, from `since`.
+        struct Look: Decodable, Equatable, Sendable {
+            let at: Double
+            let outcome: String
+            let note, result, because, becauseZh: String?
+            let since: Double?
+            let times: Int?
+        }
         let id, name, lookFor: String
         let watching: Bool
         let startedAt: Double

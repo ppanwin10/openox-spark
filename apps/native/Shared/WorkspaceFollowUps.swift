@@ -1,14 +1,9 @@
 import SwiftUI
 
-private extension WorkspaceClient.FollowUp {
-    static func moment(_ at: Double, _ ui: WorkspaceStrings) -> String {
-        let date = Date(timeIntervalSince1970: at / 1000)
-        return date.formatted(Date.FormatStyle(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened, locale: ui.formatLocale))
-    }
-
+extension WorkspaceClient.FollowUp {
     func standing(_ ui: WorkspaceStrings) -> String {
-        guard watching else { return ui("Ended \(Self.moment(endedAt ?? startedAt, ui))") }
-        return lastLookAt.map { ui("Following · last looked \(Self.moment($0, ui))") } ?? ui("Following")
+        guard watching else { return ui("Ended \(ui.lately(endedAt ?? startedAt))") }
+        return lastLookAt.map { ui("Following · last looked \(ui.lately($0))") } ?? ui("Following")
     }
 }
 
@@ -47,7 +42,22 @@ struct WorkspaceFollowUps: View {
     }
 }
 
-private struct WorkspaceFollowUpDetail: View {
+extension WorkspaceClient.FollowUp.Look {
+    /// What it came to, and what was seen or why nothing was.
+    func words(_ ui: WorkspaceStrings) -> (label: String?, text: String) {
+        let details = ui.seen(because: because, becauseZh: becauseZh, note: note)
+        guard let label = ui.look(result) else { return (nil, details ?? (outcome == "failed" ? ui("Failed") : ui("Nothing new."))) }
+        return details.map { (label + (ui.code == "zh-Hans" ? "：" : ": "), $0) } ?? (label, "")
+    }
+    func time(_ ui: WorkspaceStrings) -> String {
+        let last = ui.lately(at)
+        guard let times, times > 1 else { return last }
+        let first = since.map { ui.lately($0) } ?? last
+        return "\(ui("\(times) looks")) · \(first == last ? last : first + " – " + last)"
+    }
+}
+
+struct WorkspaceFollowUpDetail: View {
     @Environment(\.workspaceStrings) private var ui
     let row: WorkspaceClient.FollowUp
     let session: WorkspaceSession
@@ -69,7 +79,7 @@ private struct WorkspaceFollowUpDetail: View {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: row.name).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                        Text(verbatim: row.watching ? row.until.map { ui("Until \(WorkspaceClient.FollowUp.moment($0, ui)) at the latest") } ?? row.standing(ui) : row.standing(ui))
+                        Text(verbatim: row.watching ? row.until.map { ui("Until \(ui.lately($0)) at the latest") } ?? row.standing(ui) : row.standing(ui))
                             .foregroundStyle(Theme.secondaryText)
                     }
                     VStack(alignment: .leading, spacing: 6) {
@@ -80,8 +90,9 @@ private struct WorkspaceFollowUpDetail: View {
                     if row.looks.isEmpty { Text(ui("It hasn’t looked yet.")).foregroundStyle(Theme.secondaryText) }
                     ForEach(Array(row.looks.enumerated()), id: \.offset) { _, look in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: look.note.map(ui.catalog) ?? (look.outcome == "failed" ? ui("Failed") : ui("Nothing new."))).font(.callout).fixedSize(horizontal: false, vertical: true)
-                            Text(verbatim: WorkspaceClient.FollowUp.moment(look.at, ui)).font(.caption).foregroundStyle(Theme.secondaryText)
+                            let words = look.words(ui)
+                            (Text(verbatim: words.label ?? "").fontWeight(.semibold) + Text(verbatim: words.text)).font(.callout).fixedSize(horizontal: false, vertical: true)
+                            Text(verbatim: look.time(ui)).font(.caption).foregroundStyle(Theme.secondaryText)
                         }.accessibilityElement(children: .combine)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)

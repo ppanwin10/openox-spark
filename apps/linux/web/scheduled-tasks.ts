@@ -2,8 +2,8 @@
 import { api, ask, failed, sheet, toast } from "./client";
 import { asleepRunText, runsOn } from "./always-on";
 import { h, icon } from "./dom";
-import { hostText, region, t } from "./i18n";
-import { followUpRecord, type FollowUp } from "./follow-ups";
+import { hostText, locale, region, t } from "./i18n";
+import { followUpRecord, lookWords, type FollowUp, type Look } from "./follow-ups";
 import { editSchedule, recurrenceText, taskAuthorization, taskHistory, taskLife, taskPastText, taskPhase, taskStanding, type ScheduleRow } from "./capabilities";
 
 export type ReminderTodo = { id: string; title: string; revision: number; dueAt: string | null; timeZone: string | null; reminder: string | null;
@@ -63,11 +63,11 @@ const status = (task: ScheduledTask) => task.kind === "schedule" ? taskStanding(
 /** Under the title: when it runs and, while it's live, until when. */
 const rule = (task: ScheduledTask) => task.kind === "schedule" && taskPhase(task.schedule) === "live" ? taskLife(task.schedule, taskWhen(task))
   : task.kind === "schedule" && taskPhase(task.schedule) === "ended" ? taskPastText(task.schedule) : taskWhen(task);
-function runs(task: ScheduledTask): { at: number; outcome: string; asleepAt?: number; note?: string }[] {
+function runs(task: ScheduledTask): (Look & { asleepAt?: number })[] {
   if (task.kind === "reminder") { const at = millis(task.todo.reminderQueuedAt); return at === null ? [] : [{ at, outcome: "succeeded" }]; }
   const list = (task.schedule.runs ?? []).flatMap(run => {
     const at = millis(run.at), asleepAt = millis(run.asleepAt);
-    return at === null ? [] : [{ at, outcome: run.outcome, note: run.note, ...asleepAt === null ? {} : { asleepAt } }];
+    return at === null ? [] : [{ at, outcome: run.outcome, note: run.note, result: run.result, because: run.because, becauseZh: run.becauseZh, times: run.times, ...asleepAt === null ? {} : { asleepAt } }];
   });
   if (list.length) return list;
   const last = millis(task.schedule.lastRunAt), outcome = task.schedule.lastOutcome;
@@ -78,6 +78,7 @@ const runTime = (at: number) => {
   const week = Date.now() - at < 6 * 86_400_000;
   return today ? clock(at) : week ? `${date.toLocaleDateString(region(), { weekday: "short" })} ${clock(at)}` : `${day(at)} ${clock(at)}`;
 };
+const runWords = (run: Look) => { const words = lookWords(run); return words && [[words.label, words.text].filter(Boolean).join(locale === "zh-Hans" ? "：" : ": "), (run.times ?? 1) > 1 ? t("lookTimes", { count: run.times! }) : ""].filter(Boolean).join(" · "); };
 const outcomeLabel = (outcome: string) => t(outcome === "failed" ? "outcomeFailed" : outcome === "cancelled" ? "outcomeCancelled" : "outcomeSucceeded");
 
 /** Decision 0080 (W4): where scheduled work runs; "Make it always on" opens the Computer tab's Always-on card. */
@@ -96,10 +97,10 @@ export function openTaskDialog(task: ScheduledTask, changed: () => void) {
   const list = h("div", { className: "task-runs", "data-testid": "task-runs", hidden: true });
   const drawRuns = () => {
     if (!history.length) { list.replaceChildren(h("p", { className: "task-none" }, t("taskNotRun"))); return; }
-    list.replaceChildren(...history.slice(0, shown).map(run => h("div", { className: `task-run ${run.outcome}`, ...run.asleepAt === undefined ? {} : { "data-asleep": "" } },
+    list.replaceChildren(...history.slice(0, shown).map(run => h("div", { className: `task-run ${run.result ?? run.outcome}`, ...run.asleepAt === undefined ? {} : { "data-asleep": "" } },
       h("span", { className: "task-run-dot", "aria-hidden": "true" }),
       // Decision 0080: a run that fell due while the Mac slept says so.
-      h("span", {}, run.note ? hostText(run.note) : run.asleepAt === undefined ? `${outcomeLabel(run.outcome)} · ${t("taskTrigger")}` : `${outcomeLabel(run.outcome)} · ${asleepRunText(run.at, run.asleepAt)}`),
+      h("span", {}, runWords(run) ?? (run.note ? hostText(run.note) : run.asleepAt === undefined ? `${outcomeLabel(run.outcome)} · ${t("taskTrigger")}` : `${outcomeLabel(run.outcome)} · ${asleepRunText(run.at, run.asleepAt)}`)),
       h("time", { datetime: new Date(run.at).toISOString() }, runTime(run.at)))));
     if (shown < history.length) list.append(h("button", { type: "button", className: "task-more", "data-testid": "task-runs-more", onclick: () => { shown += 10; drawRuns(); } }, t("taskSeeMore")));
   };

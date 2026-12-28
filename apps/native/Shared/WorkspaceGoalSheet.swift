@@ -214,9 +214,29 @@ private struct GoalDetail: View {
     }
 }
 
+extension WorkspaceStrings {
+    /// Decision 0300: what a look came to.
+    func look(_ result: String?) -> String? {
+        switch result {
+        case "met": self("It happened")
+        // "Not yet" is also what someone answers who keeps the Mac a little longer, which is another word in Chinese.
+        case "not_met": self(LocalizedStringResource("look.not-met", defaultValue: "Not yet"))
+        case "unknown": self("Couldn’t see it")
+        default: nil
+        }
+    }
+    /// Why nobody could see it, then what was seen.
+    func seen(because: String?, becauseZh: String?, note: String?) -> String? {
+        let parts = [code == "zh-Hans" ? becauseZh ?? because : because, note.map(catalog)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: code == "zh-Hans" ? "" : " ")
+    }
+}
+
 extension WorkspaceClient.ScheduledTask.Run {
+    func details(_ ui: WorkspaceStrings) -> String? { ui.seen(because: because, becauseZh: becauseZh, note: note) }
     func label(_ ui: WorkspaceStrings) -> String {
-        switch outcome {
+        if let look = ui.look(result) { return (times ?? 1) > 1 ? "\(look) · \(ui("\(times ?? 1) looks"))" : look }
+        return switch outcome {
         case "failed": ui("Failed")
         case "cancelled": ui("Cancelled")
         case "succeeded": ui("Completed")

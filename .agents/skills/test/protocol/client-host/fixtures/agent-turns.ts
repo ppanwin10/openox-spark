@@ -78,8 +78,13 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
   const contents = (place: Place, limit: number, earlier = false) => { const text = `${earlier ? `${place.before ?? ""}\n` : ""}${place.text ?? ""}`.trim(); return place.app === "Terminal"
     ? [{ id: "t1", role: "AXTextArea", label: "", value: text.slice(-limit), terminalText: text.length > limit ? "visible-tail" : "visible", x: 0, y: 0, width: 1, height: 1 }]
     : [...(place.rows ?? []).map(label => ["AXRow", label]), ...(place.says ?? []).map(label => ["AXStaticText", label])].map(([role, label], index) => ({ id: `w${index}`, role, label, x: 0, y: index / 100, width: 0.5, height: 0.01 })); };
+  /** What Accessibility gives of a terminal's window besides its text: the name of each tab, also of those that aren't shown. */
+  const bar = (place: Place) => place.app !== "Terminal" || mac.places!.filter(other => other.app === "Terminal" && !other.desk).length < 2 ? []
+    : mac.places!.filter(other => other.app === "Terminal" && !other.desk).map((other, index) => ({ id: `r${index}`, role: "AXRadioButton", label: other.title, x: index / 10, y: 0, width: 0.1, height: 0.02 }));
   /** The window or tab in front: of the app in front, the one that is shown. */
   const shown = () => mac.places?.find(place => place.app === mac.app.name && !place.tab && !place.desk);
+  /** A terminal's window has more in its title than the tab has: what runs in it and its size. */
+  const windowTitle = (place: Place) => place.app === "Terminal" ? `${place.title} — zsh — 80×24` : place.title;
   /** What the Mac app answers when it is asked for one place (`place`) or, by the assistant, for a window it names. */
   const lookAt = (command: Command): Reply => {
     const app = apps.find(item => [item.name, item.bundleID].includes(command.app!) && mac.places!.some(place => place.app === item.name)), titles = (list: Place[]) => list.map(place => place.title).join("; ");
@@ -88,7 +93,7 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     const open = own.filter(place => scripted || !isLocked && !place.tab && !place.desk), titled = words ? open.filter(place => has(place.title, words)) : open;
     const fits = titled.length || !command.named ? titled : open.filter(place => has(holds(place), words!));
     if (command.place && fits.length > 1) return { ok: false, error: "several", message: titles(fits) };
-    if (fits[0]) return { ok: true, data: { app, window: { title: fits[0].title }, windows: open.map(place => place.title), elements: contents(fits[0], command.earlier ? 20_000 : 4_000, command.earlier), truncated: false } };
+    if (fits[0]) return { ok: true, data: { app, window: { title: scripted ? fits[0].title : windowTitle(fits[0]) }, windows: open.map(place => place.title), elements: [...scripted ? [] : bar(fits[0]), ...contents(fits[0], command.earlier ? 20_000 : 4_000, command.earlier)], truncated: false } };
     const away = own.filter(place => !open.includes(place)), meant = away.filter(place => !words || has(place.title, words));
     if (isLocked) return { ok: false, error: "locked" };
     if (meant.some(place => place.tab)) return { ok: false, error: "hidden_tab", message: titles(meant) };
@@ -101,12 +106,12 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
   const answer = (command: Command): Reply => {
     if (command.op === "idle") return { ok: true, data: { seconds: mac.idle } };
     if (mac.places && command.op === "look") return lookAt(command);
-    if (mac.places && command.op === "observe") { const place = shown(); return { ok: true, data: { app: mac.app, window: { title: place?.title ?? "" }, display: { width: 1440, height: 900 }, elements: place ? contents(place, 500) : [], truncated: false } }; }
+    if (mac.places && command.op === "observe") { const place = shown(); return { ok: true, data: { app: mac.app, window: { title: place ? windowTitle(place) : "" }, display: { width: 1440, height: 900 }, elements: place ? [...bar(place), ...contents(place, 500)] : [], truncated: false } }; }
     if (mac.places && command.op === "act" && mac.app === terminal) {
       const tabs = mac.places.filter(place => place.app === "Terminal" && !place.desk), at = tabs.findIndex(place => !place.tab), step = /^ControlOrMeta\+Shift\+([[\]])$/.exec(command.key ?? "")?.[1];
       if (step) tabs.forEach((place, index) => { place.tab = index !== (at + (step === "]" ? 1 : tabs.length - 1)) % tabs.length; });
       else if (command.action === "type") tabs[at]!.text += command.text!;
-      return { ok: true, data: { app: mac.app, window: { title: shown()?.title ?? "" }, changed: true } };
+      return { ok: true, data: { app: mac.app, window: { title: shown() ? windowTitle(shown()!) : "" }, changed: true } };
     }
     const other = command.op === "look" && apps.find(app => app !== terminal && [app.name, app.bundleID].includes(command.app!));
     if (other) return { ok: true, data: { app: other, window: { title: "Ann" }, windows: ["Ann"], elements: [{ id: "m1", role: "AXTextArea", label: "Message", value: mac.draft, x: 0, y: 0.8, width: 0.8, height: 0.1 }, ...mac.shows.map((label, index) => ({ id: `s${index}`, role: "AXStaticText", label, x: 0, y: 0.1, width: 0.8, height: 0.1 }))], truncated: false } };

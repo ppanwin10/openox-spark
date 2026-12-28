@@ -416,7 +416,7 @@ struct WorkspaceUpdate: View {
         let name = note.name ?? ""
         VStack(alignment: .leading, spacing: 6) {
             Label(finished ? ui("Finished: \(name)") : note.isWait ? name : ui("Update · \(name)"),
-                  systemImage: finished ? "checkmark.circle" : ["terminal", "desktop", "failed", "interrupted"].contains(note.kind) ? "exclamationmark.triangle" : note.kind == "blocked" && note.reason == "locked" ? "lock" : "clock")
+                  systemImage: finished ? "checkmark.circle" : ["terminal", "desktop", "failed", "interrupted"].contains(note.kind) ? "exclamationmark.triangle" : note.kind == "blocked" && note.reason == "locked" ? "lock" : note.kind == "unseen" ? "eye.slash" : "clock")
                 .font(.callout.weight(.medium))
             // Decision 0295: a task's result reads as a reply does.
             if finished, let text = note.text, !text.isEmpty { WorkspaceText(text: text, markdown: true).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
@@ -437,6 +437,10 @@ struct WorkspaceUpdate: View {
                 .buttonStyle(WorkspacePress()).disabled(session.sending)
                 .accessibilityIdentifier("workspace.finished-chat.\(chat)")
             }
+            #if os(macOS)
+            // Decision 0300: macOS asks at the Mac whose Terminal it is.
+            if note.kind == "unseen", note.reason == "hidden", let label = note.press(ui), HostAddress.isLoopback(session.host.origin) { TerminalTabsButton(label: label) }
+            #endif
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))

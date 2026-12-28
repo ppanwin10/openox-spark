@@ -1,10 +1,19 @@
 /** Decision 0296: what the agent keeps an eye on by itself isn't a task. Its record is at the end of History, for whoever goes looking, with a way to stop it. */
 import { api, failed, sheet } from "./client";
 import { h, icon } from "./dom";
-import { hostText, region, t } from "./i18n";
+import { hostText, locale, region, t } from "./i18n";
+
+/** Decision 0300: what a look came to. `because`: why nobody could see it, from the Host in both languages; looks in a row that saw nothing for the same reason are one entry, from `since`. */
+export type Look = { at: number; outcome: string; note?: string; result?: "met" | "not_met" | "unknown"; because?: string; becauseZh?: string; since?: number; times?: number };
+const lookLabel = { met: "outcomeMet", not_met: "outcomeNot_met", unknown: "outcomeUnknown" } as const;
+export function lookWords(look: Omit<Look, "at" | "outcome">): { label: string; text: string } | null {
+  if (!look.result) return null;
+  const because = locale === "zh-Hans" ? look.becauseZh : look.because;
+  return { label: t(lookLabel[look.result]), text: [look.result === "unknown" ? because : undefined, look.note && hostText(look.note)].filter(Boolean).join(locale === "zh-Hans" ? "" : " ") };
+}
 
 export type FollowUp = { id: string; name: string; lookFor: string; watching: boolean; startedAt: number; until: number | null; endedAt: number | null; lastLookAt: number | null;
-  looks: { at: number; outcome: string; note?: string }[]; conversationId: number | null };
+  looks: Look[]; conversationId: number | null };
 
 const moment = (at: number) => new Date(at).toLocaleString(region(), new Date(at).toDateString() === new Date().toDateString() ? { hour: "numeric", minute: "2-digit" }
   : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -30,9 +39,13 @@ export function openFollowUp(row: FollowUp, changed: () => void) {
     h("p", { className: "task-when" }, row.watching && row.until !== null ? t("followUpUntil", { time: moment(row.until) }) : standing(row)),
     h("section", { className: "task-authorization" }, h("h3", {}, t("followUpLooksFor")), h("p", { dir: "auto" }, row.lookFor)),
     h("h3", { className: "follow-up-heading" }, t("followUpFound")),
-    row.looks.length ? h("ul", { className: "follow-up-looks", "data-testid": "follow-up-looks" }, ...row.looks.map(look => h("li", { className: look.outcome },
-      h("p", { dir: "auto" }, look.note ? hostText(look.note) : t(look.outcome === "failed" ? "outcomeFailed" : look.outcome === "cancelled" ? "taskEndStopped" : "followUpNothing")),
-      h("time", { datetime: new Date(look.at).toISOString() }, moment(look.at))))) : h("p", { className: "task-none" }, t("followUpNotYet")),
+    row.looks.length ? h("ul", { className: "follow-up-looks", "data-testid": "follow-up-looks" }, ...row.looks.map(look => {
+      const words = lookWords(look), many = (look.times ?? 1) > 1;
+      return h("li", { className: look.result ?? look.outcome },
+        words ? h("p", { dir: "auto" }, h("strong", {}, words.text ? `${words.label}${locale === "zh-Hans" ? "：" : ":"}` : words.label), words.text ? locale === "zh-Hans" ? words.text : ` ${words.text}` : "")
+          : h("p", { dir: "auto" }, look.note ? hostText(look.note) : t(look.outcome === "failed" ? "outcomeFailed" : look.outcome === "cancelled" ? "taskEndStopped" : "followUpNothing")),
+        h("time", { datetime: new Date(look.at).toISOString() }, [many ? t("lookTimes", { count: look.times! }) : "", many && look.since && moment(look.since) !== moment(look.at) ? t("lookSpan", { from: moment(look.since), to: moment(look.at) }) : moment(look.at)].filter(Boolean).join(" · ")));
+    })) : h("p", { className: "task-none" }, t("followUpNotYet")),
     ...row.watching || chat ? [h("div", { className: `task-actions${row.watching && chat ? "" : " single"}` }, ...row.watching ? [stop] : [], ...chat ? [chat] : [])] : []);
   return view;
 }

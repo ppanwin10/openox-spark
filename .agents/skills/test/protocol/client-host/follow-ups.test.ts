@@ -6,7 +6,7 @@ import { ROOT } from "../../../../lib.ts";
 import { taskBinding } from "../../../../../apps/linux/src/vm/task-authorization";
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, textOf, useModel, view, type Model, type Wire } from "./fixtures/held-model";
-import { ask, lastUser, macApp, notices, parsed, say, sinceUser, terminal, turn, words, type Step } from "./fixtures/agent-turns";
+import { ask, lastUser, macApp, notices, parsed, say, sinceUser, terminal, turn, words, type Place, type Step } from "./fixtures/agent-turns";
 import { background, desk, finish, finishing, gates, lists, looked, looking, looks, ownOf, run, script, start, type Own } from "./fixtures/looks";
 import { items, lines } from "./fixtures/limits";
 
@@ -81,7 +81,7 @@ test("QFU-14 what the agent wrote in a chat is not the person's words: its own l
     };
     const refused = "aren't in the user's messages";
     // Its own last step quotes what a window or page said.
-    const own = parsed((await ask(f, model, chat, [start()]))[0]!).id as string;
+    const own = parsed((await ask(f, model, chat, [start({ where: { other: "The to-dos" } })]))[0]!).id as string;
     looks(model, [look, finish(true, told)], "Done.");
     const quiet = model.plan!;
     model.plan = request => finishing(request) ? attempt(request) : quiet(request);
@@ -114,19 +114,20 @@ test("QFU-14 what the agent wrote in a chat is not the person's words: its own l
 test("QFU-03 a look reads the app's window in the background while the person works: nothing opens, moves, unlocks or shows", async () => {
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f), mac = await macApp(f), pushed = notices(f);
-    const id = parsed((await ask(f, model, chat, [start()]))[0]!).id as string, seen = looks(model, [background]);
-    mac.idle = 0; mac.text = `${older}Exporting 3 of 5`;
+    const id = parsed((await ask(f, model, chat, [start()]))[0]!).id as string, seen = looks(model, []);
+    mac.idle = 0; mac.commands.length = 0; mac.text = `${older}Exporting 3 of 5`;
     const row = await looked(f, id, 1);
-    expect(row).toMatchObject({ watching: true, looks: [{ outcome: "succeeded", note: "Still exporting." }] });
-    expect(parsed(seen.results[0]!)).toMatchObject({ background: true, app: terminal, window: { title: "Export" }, elements: [{ value: expect.stringMatching(/An older line[^]*Exporting 3 of 5$/) }] });
-    expect(mac.commands.map(command => [command.op, command.app, command.window])).toEqual([["look", "Terminal", "Export"]]);
+    expect(row).toMatchObject({ watching: true, looks: [{ result: "not_met", note: "Still exporting." }] });
+    // Ox reads it before the model is asked, and gives it to the model.
+    expect(lastUser(model.requests.findLast(looking)!)).toMatch(/Terminal, "Export"[^]*An older line[^]*Exporting 3 of 5\n>>>/);
+    expect([seen.looks, mac.commands.map(command => [command.op, command.app, command.window])]).toEqual([1, [["look", "Terminal", "Export"]]]);
     expect(mac.messages.filter(message => ["agent", "awake"].includes(message.type) && message.on)).toEqual([]);
     expect(lines(await view(f, chat))).toEqual([]);
     expect(pushed).toEqual([]);
     // Nor is it among what was done at the computer, which the Agent tab shows. A look the person asks for is.
     const actions = () => (f.host.computer as unknown as { actions: { action: string; conversation: number }[] }).actions.map(item => [item.action, item.conversation]);
     expect(actions()).toEqual([]);
-    await ask(f, model, chat, [background]);
+    expect(parsed((await ask(f, model, chat, [background]))[0]!)).toMatchObject({ background: true, app: terminal, window: { title: "Export" }, elements: [{ value: expect.stringMatching(/An older line[^]*Exporting 3 of 5$/) }] });
     expect(actions()).toEqual([["look", chat]]);
   }, desk, alone);
 }, 60_000);
@@ -138,18 +139,19 @@ test("QFU-03b a locked Mac shows no windows: with a saved password it unlocks on
     const seen = looks(model, [background, { name: "ox_computer_open_app", args: { app: "Terminal" } }, { name: "ox_computer_observe", args: { screenshot: false } }]);
     mac.idle = 0;
     await run(f, id);
-    await f.until(async () => seen.looks === 1 && (await ownOf(f, id)).state === "active", value => value);
-    expect(seen.results[0]).toContain("is locked");
+    expect(await f.until(() => ownOf(f, id), row => row.looks.length > 0 && row.state === "active")).toMatchObject({ looks: [{ result: "unknown", why: "locked" }] });
+    // The model couldn't have seen anything, so it isn't asked.
+    expect(seen.looks).toBe(0);
     expect(mac.did("look", "unlock", "open_app", "observe", "lock")).toEqual([]);
     mac.idle = 600;
-    expect(await looked(f, id, 1)).toMatchObject({ watching: true, looks: [{ outcome: "succeeded" }] });
+    expect(await looked(f, id, 2)).toMatchObject({ watching: true, looks: [{ result: "not_met" }, { result: "unknown" }] });
+    expect(seen.results[0]).toContain("is locked");
     expect(mac.did("unlock", "open_app", "observe").map(command => command.op)).toEqual(["unlock", "open_app", "observe"]);
     expect(await f.until(async () => mac.did("lock").length, value => value > 0)).toBe(1);
     // Without a saved password the lock is its owner's; the record says why nothing was seen, and nobody is told.
     mac.status(true, false);
     await f.until(async () => !f.host.computer!.desktop.unlockSaved, value => value);
-    const again = await looked(f, id, 2);
-    expect(again.looks[0]!.note).toBe("The computer was locked.");
+    expect((await looked(f, id, 3)).looks[0]).toMatchObject({ result: "unknown", why: "locked" });
     expect(mac.did("unlock", "open_app")).toHaveLength(2);
     expect([lines(await view(f, chat)), pushed]).toEqual([[], []]);
   }, desk, alone);
@@ -162,18 +164,15 @@ test("QFU-04 a look that needs the computer itself waits until nobody has used i
     const seen = looks(model, () => mac.idle < 1 ? [background, { name: "ox_computer_open_app", args: { app: "Terminal" } }] : [background, { name: "ox_computer_open_app", args: { app: "Terminal" } }, { name: "ox_computer_observe", args: { screenshot: false } }]);
     mac.readable = false; mac.idle = 0;
     await run(f, id);
-    await f.until(async () => seen.looks === 1 && (await ownOf(f, id)).state === "active", value => value);
-    expect(seen.results.at(-1)).toContain("Someone is using");
-    expect(mac.did("open_app", "observe", "act", "unlock")).toEqual([]);
-    expect(await ownOf(f, id)).toMatchObject({ watching: true, looks: [] });
-    // Still in use at the next look: not even the model is asked.
+    expect(await f.until(() => ownOf(f, id), row => row.looks.length > 0 && row.state === "active")).toMatchObject({ watching: true, looks: [{ result: "unknown", why: "gone" }] });
+    // Still in use at the next look: the model isn't asked at either.
     await run(f, id);
-    await f.until(async () => mac.did("idle").length, value => value > 1);
-    await Bun.sleep(300);
-    expect(seen.looks).toBe(1);
+    expect(await f.until(() => ownOf(f, id), row => row.looks[0]?.times === 2 && row.state === "active")).toMatchObject({ watching: true, looks: [{ times: 2 }] });
+    expect(seen.looks).toBe(0);
+    expect(mac.did("act", "unlock")).toEqual([]);
     expect(mac.did("open_app", "observe")).toEqual([]);
     mac.idle = 600;
-    const row = await looked(f, id, 1);
+    const row = await looked(f, id, 2);
     expect(row.watching).toBe(true);
     expect(mac.did("open_app", "observe").map(command => command.op)).toEqual(["open_app", "observe"]);
     expect(lines(await view(f, chat))).toEqual([]);
@@ -201,13 +200,13 @@ test("QFU-05 the person's first touch stops it at once: the step is cancelled, t
     const count = mac.did("open_app", "observe", "act").length;
     await Bun.sleep(400);
     expect(mac.did("open_app", "observe", "act")).toHaveLength(count);
-    expect(await ownOf(f, id)).toMatchObject({ watching: true, looks: [] });
+    expect(await ownOf(f, id)).toMatchObject({ watching: true, looks: [{ result: "unknown" }] });
     const shown = await view(f, chat);
     expect(shown.pendingPrompt ?? null).toBeNull();
     expect(lines(shown)).toEqual([]);
     expect(pushed).toEqual([]);
     mac.hold = ""; mac.idle = 600;
-    expect((await looked(f, id, 1)).watching).toBe(true);
+    expect(await looked(f, id, 2)).toMatchObject({ watching: true, looks: [{ result: "not_met" }, { result: "unknown" }] });
     expect(seen.looks).toBe(2);
     // Its own work never keeps the Mac from sleeping or locking.
     expect(mac.messages.filter(message => message.type === "awake" && message.on)).toEqual([]);
@@ -225,7 +224,8 @@ test("QFU-05b a touch between two steps, or a device that has just let go of the
     await f.until(async () => seen.results.length === 2 && (await ownOf(f, id)).state === "active", value => value);
     expect(seen.results[1]).toMatch(/Someone (?:is using|came back)/);
     expect(mac.did("open_app", "observe").map(command => command.op)).toEqual(["open_app"]);
-    expect(await ownOf(f, id)).toMatchObject({ watching: true, looks: [] });
+    // Ox had read the window behind their work before that, so the look still tells something.
+    expect(await ownOf(f, id)).toMatchObject({ watching: true, looks: [{ result: "not_met" }] });
     // Someone who controlled it from a phone a moment ago isn't gone yet, and what they did there isn't in the Mac's own count.
     mac.idle = 600;
     await f.host.updateSettings({ remoteControl: true });
@@ -244,7 +244,7 @@ test("QFU-06 it speaks once when the person needs to know, says nothing when the
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f), mac = await macApp(f), pushed = notices(f);
     const said = async () => items(await view(f, chat)).map(item => item.text).filter(text => typeof text === "string" && text.includes("export is ready"));
-    const [quiet, told] = (await ask(f, model, chat, [start({ name: "Seen already" }), start({ name: "Needed", lookFor: "In the Terminal window Export, the export asks for nothing more" })])).map(result => parsed(result).id as string);
+    const [quiet, told] = (await ask(f, model, chat, [start({ name: "Seen already", where: { other: "The exports" } }), start({ name: "Needed", lookFor: "In the Terminal window Export, the export asks for nothing more" })])).map(result => parsed(result).id as string);
     // Saying it's over without having looked is a guess.
     const guess = looks(model, [finish(true, "It must be done by now.")]);
     expect((await looked(f, quiet!, 1)).watching).toBe(true);
@@ -253,7 +253,7 @@ test("QFU-06 it speaks once when the person needs to know, says nothing when the
     const before = (await view(f, chat)).blocks.length;
     looks(model, [background, finish(false, "The person has opened the export already.")]);
     const over = await looked(f, quiet!, 2);
-    expect(over).toMatchObject({ watching: false, state: "completed", lastOutcome: "succeeded" });
+    expect(over).toMatchObject({ watching: false, state: "completed", lastOutcome: "met" });
     expect(over.looks[0]!.note).toBe("The person has opened the export already.");
     expect((await view(f, chat)).blocks).toHaveLength(before);
     expect(pushed).toEqual([]);
@@ -271,24 +271,19 @@ test("QFU-06 it speaks once when the person needs to know, says nothing when the
   }, desk, alone);
 }, 90_000);
 
-test("QFU-07 its own troubles stay in its record; only one the person counts on says it can't be finished", async () => {
+test("QFU-07 a look that fails doesn't end it: it goes on, and says once that it couldn't look, unless the person doesn't know of it", async () => {
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f), mac = await macApp(f), pushed = notices(f);
-    const [silent, promised] = (await ask(f, model, chat, [start({ name: "On its own" }), start({ name: "Promised", lookFor: "In the Terminal window Export, the last file is written", promised: true })])).map(result => parsed(result).id as string);
-    // Locked, and not OpenOx's to unlock.
-    mac.status(true, false);
-    await f.until(async () => f.host.computer!.desktop.locked, value => value);
-    looks(model, [background]);
-    expect((await looked(f, silent!, 1)).watching).toBe(true);
-    expect([lines(await view(f, chat)), pushed]).toEqual([[], []]);
+    const [silent, known] = (await ask(f, model, chat, [start({ name: "On its own", promised: false }), start({ name: "Known", lookFor: "In the Terminal window Export, the last file is written" })])).map(result => parsed(result).id as string);
+    mac.idle = 0;
     model.plan = request => looking(request) ? Response.json({ error: { message: "bad request", type: "invalid_request_error" } }, { status: 400 }) : undefined;
-    for (const [id, from] of [[silent!, 1], [promised!, 0]] as const) {
-      for (let count = 1; count <= 3; count++) expect((await looked(f, id, from + count)).watching).toBe(count < 3);
-    }
+    for (const id of [silent!, known!]) for (let count = 1; count <= 4; count++) { await run(f, id); expect(await f.until(() => ownOf(f, id), row => (row.looks[0]?.times ?? row.looks.length) >= count && row.state === "active")).toMatchObject({ watching: true, looks: [{ result: "unknown", why: "failed" }] }); }
     const told = await f.until(async () => lines(await view(f, chat)), value => value.length > 0);
-    expect(told.map(line => [line.kind, line.name])).toEqual([["failed", "Promised"]]);
-    expect((await lists(f)).followUps.filter(row => row.watching)).toEqual([]);
-  }, desk, alone);
+    expect([told.map(line => [line.kind, line.reason, line.name]), pushed.length]).toEqual([[["unseen", "failed", "Known"]], 1]);
+    // It works again: nothing was lost.
+    looks(model, []);
+    for (const id of [silent!, known!]) { await run(f, id); expect(await f.until(() => ownOf(f, id), row => row.looks[0]?.result === "not_met")).toMatchObject({ watching: true }); }
+  }, { ...desk, OPENOX_UNSEEN_TELL_MS: "0" }, alone);
 }, 90_000);
 
 test("QFU-08 a look only reads: it can't add, send, start or change anything, and it stops to say so when it would need the person's approval", async () => {
@@ -348,7 +343,7 @@ test("QFU-10 the last step the person asked for waits for a free computer, says 
         : checking(request) ? [background, { name: "execute", args: { source: "return await ox.schedule.complete({ purpose: \"Condition met\" });" } }] : acting(request) ? final : [];
       return steps[done] ? callTool(steps[done]!.name, { purpose: "Do it", ...steps[done]!.args }) : acting(request) ? say("Sent step two.") : checking(request) ? say("READY") : looking(request) ? say("Done.") : undefined;
     };
-    for (const made of [start({ then: step, promised: true, asked }), { name: "ox_schedule_create", args: { name: "The export", prompt: step, request: said, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", asked } }]) {
+    for (const made of [start({ then: step, promised: true, asked }), { name: "ox_schedule_create", args: { name: "The export", prompt: step, request: said, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", where: { app: "Terminal", named: "Export" }, asked } }]) {
       mac.text = `${older}Step one is done.`;
       const chat = await newChat(f), before = mac.commands.length, acts = () => mac.commands.slice(before).filter(command => ["open_app", "observe", "act"].includes(command.op));
       mac.idle = 0;
@@ -408,7 +403,7 @@ test("QFU-11 the record is there for whoever looks: in the Agent tab's closed Hi
     const model = await useModel(f);
     for (const look of [{ name: "desktop-en", width: 1280, phone: false, options: {} }, { name: "phone-zh", width: 390, phone: true, options: { language: "zh", dark: true, touch: true } as const }]) {
       const chat = await newChat(f), zh = look.options.language === "zh";
-      const id = parsed((await ask(f, model, chat, [start({ name: `The export ${look.name}` })]))[0]!).id as string;
+      const id = parsed((await ask(f, model, chat, [start({ name: `The export ${look.name}`, where: { other: "The to-dos" } })]))[0]!).id as string;
       looks(model, [{ name: "ox_todo_list", args: {} }], "Still exporting, 3 of 5.");
       await looked(f, id, 1);
       const page = await f.open(look.phone ? f.phone : f.mac, look.width, { ...look.options, hash: `#/c/${chat}` });
@@ -470,7 +465,7 @@ test.if(process.platform === "darwin")("QFU-12 the Mac app counts how long nobod
   try {
     const tool = join(work, "check");
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor", "-module-cache-path", join(work, "modules"),
-      join(ROOT, "apps/native/macOS/DesktopOutline.swift"), join(ROOT, "apps/native/macOS/PersonInput.swift"), join(import.meta.dir, "fixtures/person-input.swift"), "-o", tool], { stderr: "inherit" });
+      join(ROOT, "apps/native/macOS/DesktopOutline.swift"), join(ROOT, "apps/native/macOS/LookPlace.swift"), join(ROOT, "apps/native/macOS/PersonInput.swift"), join(import.meta.dir, "fixtures/person-input.swift"), "-o", tool], { stderr: "inherit" });
     expect(await compile.exited).toBe(0);
     const child = Bun.spawn([tool], { stdout: "pipe", stderr: "inherit" });
     expect(await new Response(child.stdout).json()).toEqual({ idle: [100, 160, 5, 30], picks: [2, 1, 0, 0, -1, -1] });
@@ -481,7 +476,7 @@ test.if(process.platform === "darwin")("QFU-12 the Mac app counts how long nobod
 test("QFU-15 a last step that runs by itself is word for word what the person wrote, and a scrap of their message doesn't make a task", async () => {
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f), line = "carry on with the release", asked = { app: "Terminal", text: line, key: "Enter" };
-    const task = (args: Record<string, unknown>): Step => ({ name: "ox_schedule_create", args: { name: "Export", prompt: `In Terminal, type: ${line}`, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", ...args } });
+    const task = (args: Record<string, unknown>): Step => ({ name: "ox_schedule_create", args: { name: "Export", prompt: `In Terminal, type: ${line}`, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", where: { app: "Terminal", named: "Export" }, ...args } });
     // Such as a page it has read might ask for. A task shows them a line for Terminal once (QFU-18); no other app has that card.
     const [own, theirs, scrap, word] = await ask(f, model, chat, [start({ then: `In Terminal, type: ${line}`, asked }), task({ request: words, asked: { ...asked, app: "Warp" } }), task({ request: "a" }), task({ request: "set" })]);
     for (const refused of [own, theirs]) expect(refused).toContain("isn't in the user's messages");
@@ -511,7 +506,7 @@ test("QFU-16 a look that has read something private opens only the pages the fol
     await macApp(f);
     for (const path of ["/news", "/log?seen=secret", "/export"]) f.on(site + path, () => { opened.push(path); return new Response("The export has finished.", { headers: { "content-type": "text/plain" } }); });
     const page = (url: string) => script(`return await ox.web.fetch({ purpose: "Read", url: ${JSON.stringify(url)} }).then(answer => answer.text, error => "refused: " + error.message);`);
-    const id = parsed((await ask(f, model, chat, [start({ lookFor: `The export has finished, in the Terminal window Export or on ${site}/export` })]))[0]!).id as string;
+    const id = parsed((await ask(f, model, chat, [start({ where: { page: `${site}/export` }, lookFor: `The export has finished, in the Terminal window Export or on ${site}/export` })]))[0]!).id as string;
     const seen = looks(model, [page(`${site}/news`), background, page(`${site}/log?seen=secret`), script(`return await ox.web.search({ purpose: "Search", query: "secret" }).then(() => "searched", error => "refused: " + error.message);`), page(`${site}/export`)]);
     await looked(f, id, 1);
     expect(seen.results[0]).toContain("finished");
@@ -538,7 +533,7 @@ test("QFU-17 a restart while a last step only waits for a free computer loses no
     expect(await ownOf(f, id)).toMatchObject({ watching: true });
     expect(lines(await view(f, chat)).map(item => item.kind)).toEqual(["blocked"]);
     // It looks at once, finds OpenOx not open yet, and looks again later.
-    expect((await f.until(() => ownOf(f, id), row => row.looks.length > 0 && row.state === "active")).looks[0]!.note).toBe("OpenOx wasn't open on the computer.");
+    expect((await f.until(() => ownOf(f, id), row => row.looks.length > 0 && row.state === "active")).looks[0]).toMatchObject({ result: "unknown", why: "bridge" });
     const mac = await macApp(f);
     // It still waits, which its chat has heard before the restart.
     mac.idle = 0;
@@ -547,7 +542,7 @@ test("QFU-17 a restart while a last step only waits for a free computer loses no
     await Bun.sleep(2_500);
     expect(lines(await view(f, chat)).map(item => item.kind)).toEqual(["blocked"]);
     mac.idle = 600;
-    expect(await f.until(() => ownOf(f, id), row => row.state === "completed")).toMatchObject({ watching: false, lastOutcome: "succeeded" });
+    expect(await f.until(() => ownOf(f, id), row => row.state === "completed")).toMatchObject({ watching: false, lastOutcome: "met" });
     expect([...before.did("act"), ...mac.did("act")].map(command => [command.action, command.text ?? command.key])).toEqual([["type", line], ["press", "Enter"]]);
   }, desk, alone);
 }, 90_000);
@@ -557,7 +552,7 @@ test("QFU-18 a line the assistant wrote is shown once, as the person asks for it
     const model = await useModel(f), chat = await newChat(f), mac = await macApp(f), said = `${words}: wait until step one is done, then send the prompt.`, line = "Continue with step two, then run the tests.";
     const asked = (text: string) => ({ app: "Terminal", text, key: "Enter" }), cards: { prompt: string; options: string[] }[] = [];
     const wait = (text: string, args: Record<string, unknown> = {}): Step => ({ name: "ox_schedule_create", args: { name: "The export", prompt: `In Terminal, type: ${text}`, request: said, frequency: "interval", intervalSeconds: 60, conversation: "current",
-      condition: "In the Terminal window Export, step one is done", asked: asked(text), ...args } });
+      condition: "In the Terminal window Export, step one is done", where: { app: "Terminal", named: "Export" }, asked: asked(text), ...args } });
     model.plan = request => {
       const text = lastUser(request), done = sinceUser(request).length, checking = text.includes("quiet follow-through check"), acting = text.includes("Follow-through: do this now for the user");
       const typed = /In Terminal, type: ([^\n"]+)/.exec(text)?.[1] ?? "", steps: Step[] = checking ? [background, script("return await ox.schedule.complete({ purpose: \"Condition met\" });")]
@@ -620,7 +615,7 @@ test("QFU-19 what happened is told once, even when the last step wanted the scre
     mac.idle = 0;
     const id = parsed((await ask(f, model, chat, [start()]))[0]!).id as string, seen = happened(model, [{ name: "ox_computer_observe", args: { screenshot: false } }, background], news);
     await run(f, id);
-    expect(await f.until(() => ownOf(f, id), row => !row.watching && row.lastOutcome !== null)).toMatchObject({ watching: false, lastOutcome: "succeeded" });
+    expect(await f.until(() => ownOf(f, id), row => !row.watching && row.lastOutcome !== null)).toMatchObject({ watching: false, lastOutcome: "met" });
     expect(seen.results[0]).toContain("using");
     expect([seen.looks, seen.finals]).toEqual([1, 1]);
     expect(JSON.stringify((await view(f, chat)).messages).split(news)).toHaveLength(2);
@@ -628,7 +623,7 @@ test("QFU-19 what happened is told once, even when the last step wanted the scre
     // A step of its own that was refused isn't tried again either: it has said what is left, and they can tell it to go on.
     const other = await newChat(f), next = parsed((await ask(f, model, other, [start({ name: "Another export" })]))[0]!).id as string, again = happened(model, [{ name: "ox_computer_open_app", args: { app: "Terminal" } }], news);
     await run(f, next);
-    expect(await f.until(() => ownOf(f, next), row => !row.watching && row.lastOutcome !== null)).toMatchObject({ watching: false, lastOutcome: "succeeded" });
+    expect(await f.until(() => ownOf(f, next), row => !row.watching && row.lastOutcome !== null)).toMatchObject({ watching: false, lastOutcome: "met" });
     mac.idle = 600;
     await Bun.sleep(1_500);
     expect([again.results[0]!.includes("using"), again.finals, mac.did("open_app").length]).toEqual([true, 1, 0]);
@@ -677,7 +672,7 @@ test("QFU-21 once it has happened, its time doesn't run out while the last step 
     expect([(await ownOf(f, id)).watching, mac.did("act").length]).toEqual([true, 0]);
     mac.hold = ""; mac.idle = 600;
     await run(f, id).catch(() => {});
-    expect(await f.until(() => ownOf(f, id), row => !row.watching && row.lastOutcome !== null)).toMatchObject({ lastOutcome: "succeeded" });
+    expect(await f.until(() => ownOf(f, id), row => !row.watching && row.lastOutcome !== null)).toMatchObject({ lastOutcome: "met" });
     expect(mac.did("act").map(command => command.text ?? command.key)).toEqual([line, "Enter"]);
     expect(lines(await view(f, chat)).map(item => item.reason)).toEqual(["inUse"]);
   }, desk, alone);
@@ -689,7 +684,7 @@ test("QFU-22 a last step nobody is there for sets up no task of the person's, st
     mac.idle = 600;
     const daily: Step = { name: "ox_schedule_create", args: { name: "Every day", prompt: "Say the plan.", frequency: "daily", hour: 8, minute: 0, timeZone: "America/Los_Angeles", request: words } };
     const theirs = parsed((await ask(f, model, chat, [{ ...daily, args: { ...daily.args, name: "Theirs" } }]))[0]!).id as string;
-    const id = parsed((await ask(f, model, chat, [start({ lookFor: "The export has finished" })]))[0]!).id as string;
+    const id = parsed((await ask(f, model, chat, [start({ where: { other: "The to-dos" }, lookFor: "The export has finished" })]))[0]!).id as string;
     const seen = { results: [] as string[] };
     model.plan = request => {
       const done = sinceUser(request), steps: Step[] = looking(request) ? [{ name: "ox_todo_list", args: {} }, finish(true, "It finished.")] : finishing(request) ? [daily, script(`return await ox.schedule.run({ purpose: "Run", id: ${JSON.stringify(theirs)} }).then(() => "ran", error => error.message);`), script("return await ox.computer.unlock({ purpose: \"Unlock\" }).then(() => \"open\", error => error.message);")] : [];
@@ -706,35 +701,35 @@ test("QFU-22 a last step nobody is there for sets up no task of the person's, st
 
 test("QFU-23 a wait the person asked for reads behind their work; what needs the front waits without a word until they leave", async () => {
   await fixture(async f => {
-    const model = await useModel(f), chat = await newChat(f), mac = await macApp(f), front: Step = { name: "ox_computer_observe", args: { screenshot: false } };
+    const model = await useModel(f), chat = await newChat(f), mac = await macApp(f), front: Step[] = [{ name: "ox_computer_open_app", args: { app: "Terminal" } }, { name: "ox_computer_observe", args: { screenshot: false } }];
     mac.idle = 0;
-    const id = parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name: "The export", prompt: "Tell the user it's ready.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished" } }]))[0]!).id as string;
-    const row = async () => (await lists(f) as unknown as { schedules: Own[] }).schedules.find(item => item.id === id)!, checking = (request: { messages: Wire[] }) => lastUser(request).includes("quiet follow-through check"), told: string[] = [];
-    let steps: Step[] = [front], ending = "UNCERTAIN", checks = 0;
+    const id = parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name: "The export", prompt: "Tell the user it's ready.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", where: { app: "Terminal", named: "Export" } } }]))[0]!).id as string;
+    type Task = { id: string; state: string; lastOutcome: string; runs: { result?: string; note?: string; times?: number }[] };
+    const row = async () => (await lists(f) as unknown as { schedules: Task[] }).schedules.find(item => item.id === id)!, checking = (request: { messages: Wire[] }) => lastUser(request).includes("quiet follow-through check");
+    let steps: Step[] = [], ending = "NOT YET: Exporting.", checks = 0;
     model.plan = request => {
       if (!checking(request)) return lastUser(request).includes("Follow-through: do this now for the user") ? say("It's ready.") : undefined;
       const done = sinceUser(request);
-      if (!done.length) { checks++; told.push(lastUser(request)); }
+      if (!done.length) checks++;
       return steps[done.length] ? callTool(steps[done.length]!.name, { purpose: "Look", ...steps[done.length]!.args }) : say(ending);
     };
-    await run(f, id);
-    await f.until(async () => [checks, (await row()).state], value => value[0] === 1 && value[1] === "active");
-    expect(told[0]).toContain("works in the background");
-    await Bun.sleep(1_500);
-    // Refused the front: no word of it, no outcome, and no other look while they are there.
-    expect([lines(await view(f, chat)), checks, mac.did("open_app", "observe").length]).toEqual([[], 1, 0]);
+    const checked = async (count: number) => { await run(f, id); const total = (task: Task) => task.runs.reduce((sum, item) => sum + (item.times ?? 1), 0), task = await f.until(row, value => value.state === "active" && total(value) >= count); expect(total(task)).toBe(count); return task; };
+    // Its window can't be read behind their work: no word of it, and nothing is touched while they are there.
+    mac.readable = false;
+    expect(await checked(1)).toMatchObject({ lastOutcome: "unknown", runs: [{ result: "unknown" }] });
+    await Bun.sleep(500);
+    expect([lines(await view(f, chat)), checks, mac.did("open_app", "observe").length]).toEqual([[], 0, 0]);
     // Once they have left, it looks in front.
-    const checked = async (count: number) => { await run(f, id); expect(await f.until(async () => [checks, (await row()).state], value => value[0] === count && value[1] === "active")).toEqual([count, "active"]); return await row(); };
-    steps = [front]; ending = "WORKING"; mac.idle = 600;
-    expect((await checked(2)).lastOutcome).toBe("succeeded");
-    expect(mac.did("observe")).toHaveLength(1);
-    // Refused while they work and then read behind it, that is a look like any other: the next one doesn't wait for them to leave.
-    mac.idle = 0;
-    for (const [index, first] of [front, { name: "ox_computer_open_app", args: { app: "Terminal" } }].entries()) { steps = [first, background]; mac.text = `Exporting ${3 + index} of 5`; await checked(3 + index); }
-    steps = [background, script("return await ox.schedule.complete({ purpose: \"Condition met\" });")]; ending = "READY"; mac.text = "The export has finished.";
+    steps = front; mac.idle = 600;
+    expect(await checked(2)).toMatchObject({ lastOutcome: "not_met", runs: [{ result: "not_met", note: "Exporting." }, { result: "unknown" }] });
+    expect(mac.did("open_app", "observe").map(command => command.op)).toEqual(["open_app", "observe"]);
+    // Read behind their work, a look tells something also when it is refused the front it wants besides.
+    mac.idle = 0; mac.readable = true;
+    for (const [index, more] of [[], front].entries()) { steps = more; mac.text = `Exporting ${3 + index} of 5`; expect(await checked(3 + index)).toMatchObject({ lastOutcome: "not_met" }); }
+    steps = [script("return await ox.schedule.complete({ purpose: \"Condition met\" });")]; ending = "The export has finished."; mac.text = "The export has finished.";
     await run(f, id);
-    expect(await f.until(async () => (await row()).state, value => value === "completed")).toBe("completed");
-    expect(mac.did("open_app", "observe")).toHaveLength(1);
+    expect(await f.until(row, value => value.state === "completed")).toMatchObject({ lastOutcome: "met", runs: [{ result: "met", note: "The export has finished." }, {}, {}, {}, {}] });
+    expect(mac.did("open_app", "observe")).toHaveLength(2);
     expect(lines(await view(f, chat))).toEqual([]);
   }, desk, alone);
 }, 90_000);
@@ -765,7 +760,7 @@ test("QFU-25 a last step stopped in the chat isn't tried again by itself: the pe
       if (final(request) && !done) model.hold();
       return steps[done] ? callTool(steps[done]!.name, { purpose: "Do it", ...steps[done]!.args }) : say(final(request) ? "Later." : "READY");
     };
-    for (const made of [{ name: "ox_schedule_create", args: { name: "The export", prompt: step, request: said, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", asked } }, start({ then: step, promised: true, asked })]) {
+    for (const made of [{ name: "ox_schedule_create", args: { name: "The export", prompt: step, request: said, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", where: { app: "Terminal", named: "Export" }, asked } }, start({ then: step, promised: true, asked })]) {
       const chat = await newChat(f), from = mac.commands.length, state = async () => { const all = await lists(f); return [...all.followUps, ...all.schedules as unknown as Own[]].find(row => row.id === id)?.state; };
       mac.idle = 600; mac.text = "Step one is done.\nann@mac ~ % ";
       mac.before = () => { if (mac.commands.at(-1)!.op === "open_app") { mac.idle = 0; setTimeout(() => mac.send({ type: "local-input" }), 20); } };
@@ -798,7 +793,7 @@ test("QFU-26 a last step nobody named word for word doesn't take the Mac from so
       return steps[done.length] ? callTool(steps[done.length]!.name, { purpose: "Do it", ...steps[done.length]!.args }) : say(final(request) ? away ? "I told Ann." : news : "READY");
     };
     mac.idle = 0; mac.text = "The export has finished.";
-    const id = parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name: "The export", prompt: "Tell Ann in Messages that the export is done.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished" } }]))[0]!).id as string;
+    const id = parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name: "The export", prompt: "Tell Ann in Messages that the export is done.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", where: { app: "Terminal", named: "Export" } } }]))[0]!).id as string;
     await run(f, id);
     const told = async () => JSON.stringify((await view(f, chat)).messages).split(news).length - 1;
     expect(await f.until(told, count => count > 0)).toBe(1);
@@ -830,7 +825,7 @@ test("QFU-27 a last step nobody named word for word: a refused step is still to 
   await fixture(async f => {
     const model = await useModel(f), mac = await macApp(f), final = (request: { messages: Wire[] }) => lastUser(request).includes("Follow-through: do this now for the user");
     const front: Step = { name: "ox_computer_observe", args: { screenshot: false } }, open: Step = { name: "ox_computer_open_app", args: { app: "Messages" } }, type: Step = { name: "ox_computer_act", args: { action: "type", text: "The export is done" } };
-    const made = async (chat: number) => parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name: "The export", prompt: "Tell Ann in Messages that the export is done.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished" } }]))[0]!).id as string;
+    const made = async (chat: number) => parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name: "The export", prompt: "Tell Ann in Messages that the export is done.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", where: { app: "Terminal", named: "Export" } } }]))[0]!).id as string;
     let last: Step[] = [], finals = 0;
     model.plan = request => {
       const done = sinceUser(request), steps = lastUser(request).includes("quiet follow-through check") ? [background, script("return await ox.schedule.complete({ purpose: \"Condition met\" });")] : final(request) ? last : undefined;
@@ -864,8 +859,9 @@ test("QFU-27 a last step nobody named word for word: a refused step is still to 
     mac.before = undefined; mac.idle = 600;
     await Bun.sleep(1_500);
     expect([await state(part.id), finals, mac.did("act").filter(command => command.action === "click").length, mac.draft]).toEqual(["completed", 1, 1, ""]);
-    // The Mac locks as they leave, right after it was seen. They unlock it for themselves while its card waits: the step lets them have it.
-    mac.before = () => { if (mac.commands.at(-1)!.op === "look") setTimeout(() => mac.status(true, false), 20); };
+    // The Mac locks as they leave, right after it was seen (the first look is the one as the wait is set up). They unlock it for themselves while its card waits: the step lets them have it.
+    let seen = 0;
+    mac.before = () => { if (mac.commands.at(-1)!.op === "look" && ++seen === 2) setTimeout(() => mac.status(true, false), 20); };
     const opened = mac.did("open_app").length, locked = await tried([open], 600);
     expect((await f.until(() => view(f, locked.chat), value => !!value.pendingPrompt)).pendingPrompt?.prompt).toContain("Unlock");
     mac.before = undefined;
@@ -890,58 +886,47 @@ test("QFU-27 a last step nobody named word for word: a refused step is still to 
 
 test("QFU-28 a session in another tab of the terminal is seen once nobody is using the computer, and the tab they had comes back; a last step is typed where it belongs", async () => {
   await fixture(async f => {
-    const model = await useModel(f), chat = await newChat(f), mac = await macApp(f), line = "carry on with step two", away: Step = { name: "ox_computer_open_app", args: { app: "Terminal" } };
-    // Two sessions as tabs of one window. Only the one shown can be read.
-    const tabs = [{ title: "Notes", text: "Writing notes.\nann@mac ~ % " }, { title: "Build", text: "Step one is done.\nann@mac ~ % " }];
-    let shown = 0, touched = false;
-    const show = (index: number) => { tabs[shown]!.text = mac.text; shown = index; mac.text = tabs[index]!.text; mac.window = tabs[index]!.title; };
-    mac.text = tabs[0]!.text; mac.window = "Notes";
-    mac.before = () => {
-      const command = mac.commands.at(-1)!;
-      if (command.op !== "act" || !/^ControlOrMeta\+Shift\+[[\]]$/.test(command.key ?? "")) return;
-      show((shown + (command.key!.endsWith("]") ? 1 : tabs.length - 1)) % tabs.length);
-      if (touched) setTimeout(() => { mac.idle = 0; mac.send({ type: "local-input" }); }, 60);
-    };
-    const keys = () => mac.did("act").map(command => command.text ?? command.key), tab = (at: number): Step => ({ name: "ox_computer_observe", args: { screenshot: false, tab: at } });
-    const id = parsed((await turn(f, model, chat, [start({ lookFor: "In the Terminal tab Build, step one is done", then: `In Terminal, type: ${line}`, asked: { app: "Terminal", text: line, key: "Enter" } })], [], `${words}: once step one is done, type “${line}”.`)).results[0]!).id as string;
-    // While they work, the tab they have in front is all it reads, and nothing is pressed.
+    const model = await useModel(f), chat = await newChat(f), line = "carry on with step two", away: Step = { name: "ox_computer_open_app", args: { app: "Terminal" } }, finished = "Step one is done.\nann@mac ~ % ";
+    // Two sessions as tabs of one window, and macOS hasn't been asked whether OpenOx may read the one that isn't shown.
+    const places: Place[] = [{ app: "Terminal", title: "Notes", text: "Writing notes.\nann@mac ~ % " }, { app: "Terminal", title: "Build", text: finished, tab: true }], mac = await macApp(f, { places, tabs: "ask" });
+    let touched = false;
+    mac.before = () => { if (touched && /^ControlOrMeta\+Shift\+[[\]]$/.test(mac.commands.at(-1)!.key ?? "")) setTimeout(() => { mac.idle = 0; mac.send({ type: "local-input" }); }, 60); };
+    const keys = () => mac.did("act").map(command => command.text ?? command.key), tab = (at: number): Step => ({ name: "ox_computer_observe", args: { screenshot: false, tab: at } }), hidden = () => places.map(place => !!place.tab), build = { app: "Terminal", named: "Build" };
+    const id = parsed((await turn(f, model, chat, [start({ where: build, lookFor: "In the Terminal tab Build, step one is done", then: `In Terminal, type: ${line}`, asked: { app: "Terminal", text: line, key: "Enter" } })], [], `${words}: once step one is done, type “${line}”.`)).results[0]!).id as string;
+    // While they work, nothing is pressed, and the tab they have in front is not taken for the other one.
     mac.idle = 0;
-    const seen = looks(model, [{ name: "ox_computer_observe", args: { app: "Terminal" } }, away, tab(1)]);
+    const seen = looks(model, [away, tab(1)]);
     await run(f, id);
-    await f.until(async () => seen.results.length, value => value === 3);
-    expect(parsed(seen.results[0]!).window.title).toBe("Notes");
-    expect([seen.results.slice(1).every(result => /using/.test(result)), mac.did("open_app", "observe", "act")]).toEqual([true, []]);
-    await f.until(() => ownOf(f, id), row => row.state !== "running");
+    expect(await f.until(() => ownOf(f, id), row => row.looks.length > 0 && row.state === "active")).toMatchObject({ looks: [{ result: "unknown", why: "hidden" }] });
+    expect([seen.looks, mac.did("open_app", "observe", "act")]).toEqual([0, []]);
     // Someone comes as the other tab is shown: not one more key.
     mac.idle = 600; touched = true;
-    seen.results = [];
     await run(f, id);
-    await f.until(async () => seen.results.length, value => value === 3);
-    expect([/came back/.test(seen.results[2]!), keys()]).toEqual([true, ["ControlOrMeta+Shift+]"]]);
+    await f.until(async () => seen.results.length, value => value === 2);
+    expect([/came back/.test(seen.results[1]!), keys()]).toEqual([true, ["ControlOrMeta+Shift+]"]]);
     await f.until(() => ownOf(f, id), row => row.state !== "running");
+    const show = (index: number) => places.forEach((place, at) => { place.tab = at !== index; });
     touched = false; show(0); mac.idle = 600;
     // They have left: it reads the other tab and goes back to theirs at once. Then the line is typed in the tab it is for. The same for a task of theirs.
     const task = parsed((await ask(f, model, await newChat(f), [{ name: "ox_schedule_create", args: { name: "Step two", prompt: `In Terminal, type: ${words}`, request: words, frequency: "interval", intervalSeconds: 60, conversation: "current",
-      condition: "In the Terminal tab Build, step one is done", asked: { app: "Terminal", text: words, key: "Enter" } } }]))[0]!).id as string;
+      condition: "In the Terminal tab Build, step one is done", where: build, asked: { app: "Terminal", text: words, key: "Enter" } } }]))[0]!).id as string;
     for (const [kind, text, state] of [[id, line, async () => { const row = await ownOf(f, id); return !row.watching && row.lastOutcome; }],
       [task, words, async () => (await lists(f) as unknown as { schedules: Own[] }).schedules.find(row => row.id === task)!.state]] as const) {
       show(0);
-      tabs[1]!.text = "Step one is done.\nann@mac ~ % ";
+      places[1]!.text = finished;
       const before = keys().length, check = (request: { messages: Wire[] }) => looking(request) || lastUser(request).includes("quiet follow-through check"), last = (request: { messages: Wire[] }) => finishing(request) || lastUser(request).includes("Follow-through: do this now");
       const met = kind === id ? finish(true, "Step one is done.") : script("return await ox.schedule.complete({ purpose: \"Condition met\" });");
       let read = "", after: unknown[] = [];
       model.plan = request => {
         const done = sinceUser(request), steps = check(request) ? [away, tab(1), met] : last(request) ? [away, { name: "ox_computer_observe", args: { screenshot: false } }, tab(1), ...typing(text).slice(2)] : undefined;
         if (!steps) return undefined;
-        if (check(request) && done.length === 2) { read = textOf(done[1]!.content); after = [shown, keys().slice(before)]; }
+        if (check(request) && done.length === 2) { read = textOf(done[1]!.content); after = [hidden(), keys().slice(before)]; }
         return steps[done.length] ? callTool(steps[done.length]!.name, { purpose: "Do it", ...steps[done.length]!.args }) : say(check(request) ? "READY" : "Done.");
       };
       await run(f, kind);
-      expect(["succeeded", "completed"]).toContain(await f.until(state, value => value === "succeeded" || value === "completed") as string);
-      expect([after, parsed(read).window.title, parsed(read).elements[0].value.includes("Step one is done.")]).toEqual([[0, ["ControlOrMeta+Shift+]", "ControlOrMeta+Shift+["]], "Build", true]);
-      const at = shown;
-      show(at);
-      expect([keys().slice(before + 2), at, tabs[1]!.text.includes(text), tabs[0]!.text.includes(text)]).toEqual([["ControlOrMeta+Shift+]", text, "Enter"], 1, true, false]);
+      expect(["met", "completed"]).toContain(await f.until(state, value => value === "met" || value === "completed") as string);
+      expect([after, parsed(read).window.title, parsed(read).elements.some((item: { value?: string }) => item.value?.includes("Step one is done."))]).toEqual([[[false, true], ["ControlOrMeta+Shift+]", "ControlOrMeta+Shift+["]], "Build — zsh — 80×24", true]);
+      expect([keys().slice(before + 2), hidden(), places[1]!.text!.includes(text), places[0]!.text!.includes(text)]).toEqual([["ControlOrMeta+Shift+]", text, "Enter"], [true, false], true, false]);
     }
     expect((await view(f, chat)).pendingPrompt ?? null).toBeNull();
     // What the person asks for directly shows a tab with its key, and an app without tabs has none to show.

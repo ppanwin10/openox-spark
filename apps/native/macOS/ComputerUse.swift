@@ -89,7 +89,7 @@ final class DesktopAgent {
     func run(_ message: [String: Any], locked: Bool, stopped: () -> Bool) async -> [String: Any] {
         switch message["op"] as? String {
         case "idle": return ["ok": true, "data": ["seconds": PersonInput.idleSeconds().rounded(), "watching": PersonInput.frontKeepsDisplayOn()] as [String: Any]]
-        case "look": return locked ? Self.failure("locked") : stopped() ? Self.failure("stopped") : await look(message)
+        case "look": return stopped() ? Self.failure("stopped") : await look(message, locked: locked)
         default: break
         }
         let pending = reviewed
@@ -117,31 +117,113 @@ final class DesktopAgent {
 
     /// Decision 0296: an app's window read where it is, in the background. Nothing opens, comes forward, is clicked or typed, and what the person has in front keeps the keyboard.
     /// Read away from the main actor, so an app that is slow to answer never holds up OpenOx.
-    private func look(_ message: [String: Any]) async -> [String: Any] {
-        guard AXIsProcessTrusted() else { return Self.failure("no_accessibility") }
-        let name = (message["app"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let app = NSWorkspace.shared.runningApplications.first(where: {
-            $0.activationPolicy == .regular && ($0.bundleIdentifier == name || $0.localizedName?.localizedCaseInsensitiveCompare(name) == .orderedSame)
-        }) else { return Self.failure("not_running") }
+    /// Decision 0300: with `place` it is the one window or tab that `named` tells from the others, or none. Terminal's tabs come from Terminal itself where macOS lets OpenOx ask, so that works on a locked Mac too.
+    private func look(_ message: [String: Any], locked: Bool) async -> [String: Any] {
+        let name = (message["app"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), open = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        func called(_ app: NSRunningApplication, _ value: String?) -> Bool { value?.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        // An app is also found by the name of its file, which stays the same in every language.
+        guard let app = open.first(where: { $0.bundleIdentifier == name || called($0, $0.localizedName) || called($0, $0.bundleURL?.deletingPathExtension().lastPathComponent) }) else {
+            return Self.failure("not_running", open.compactMap(\.localizedName).prefix(30).joined(separator: "; "))
+        }
         guard app.bundleIdentifier != Bundle.main.bundleIdentifier, app.bundleIdentifier != "com.openox.agent" else { return Self.failure("own_app") }
-        let pid = app.processIdentifier, title = message["window"] as? String, visibleTerminal = message["visibleTerminal"] as? Bool == true
-        let limit = min(max((message["maxElements"] as? NSNumber)?.intValue ?? 200, 1), 500)
-        let reading = await Task.detached(priority: .userInitiated) { BackgroundReading(pid: pid, title: title, limit: limit, visibleTerminal: visibleTerminal) }.value
-        guard var data = reading.data else { return Self.failure("no_window", reading.titles.joined(separator: "; ")) }
-        data["windows"] = reading.titles
-        return ["ok": true, "data": data]
+        let request = LookRequest(pid: app.processIdentifier, title: message["window"] as? String, named: message["named"] as? String, place: message["place"] as? Bool == true, whole: message["whole"] as? Bool == true, earlier: message["earlier"] as? Bool == true,
+                                  limit: min(max((message["maxElements"] as? NSNumber)?.intValue ?? 200, 1), 500), visibleTerminal: message["visibleTerminal"] as? Bool == true)
+        // A window that isn't named is the one in use, which only Accessibility tells.
+        if app.bundleIdentifier == TerminalTabs.bundleID, request.place || request.title != nil {
+            let answer = await Task.detached(priority: .userInitiated) { TerminalTabs.access() == .allowed ? LookRequest.tab(request) : nil }.value
+            if let answer { return answer.reply(DesktopOutline.describe(app)) }
+        }
+        if locked { return Self.failure("locked") }
+        guard AXIsProcessTrusted() else { return Self.failure("no_accessibility") }
+        return await Task.detached(priority: .userInitiated) { LookRequest.window(request) }.value.reply(DesktopOutline.describe(app))
     }
 
-    private nonisolated struct BackgroundReading: @unchecked Sendable {
-        var data: [String: Any]?
-        var titles: [String] = []
+    private nonisolated struct LookRequest: Sendable {
+        let pid: pid_t
+        let title, named: String?
+        let place, whole, earlier: Bool
+        let limit: Int
+        let visibleTerminal: Bool
 
-        init(pid: pid_t, title: String?, limit: Int, visibleTerminal: Bool) {
-            guard let app = NSRunningApplication(processIdentifier: pid) else { return }
-            let windows = DesktopOutline.windows(of: app), names = windows.map(\.title)
-            titles = Array(names.filter { !$0.isEmpty }.prefix(20))
-            guard let index = DesktopOutline.pick(title, from: names) else { return }
-            data = DesktopOutline.read(app, limit: limit, visibleTerminal: visibleTerminal, behind: windows[index].window).json
+        struct Answer: @unchecked Sendable {
+            var data: [String: Any]?
+            var titles: [String] = []
+            var error = "no_window"
+
+            @MainActor func reply(_ app: [String: Any]) -> [String: Any] {
+                guard var data else { return DesktopAgent.failure(error, titles.joined(separator: "; ")) }
+                data["app"] = app
+                data["windows"] = titles
+                return ["ok": true, "data": data]
+            }
+        }
+
+        /// One tab of Terminal, by its title or by what it shows. Nothing where Terminal doesn't answer, so that no tab is said to be gone then.
+        static func tab(_ request: LookRequest) -> Answer? {
+            guard let tabs = TerminalTabs.all(), !tabs.isEmpty else { return nil }
+            var answer = Answer(titles: Array(tabs.map(\.title).prefix(20)))
+            let index: Int
+            if request.place {
+                switch LookPlace.choose(request.named, titles: tabs.map { "\($0.title)\n\($0.whole)" }, contents: { $0 < 12 ? TerminalTabs.text(of: tabs[$0]) ?? "" : "" }) {
+                case .one(let found): index = found
+                case .several(let all): return Answer(titles: all.map { tabs[$0].title }, error: "several")
+                case .none: answer.error = "not_shown"; return answer
+                }
+            } else {
+                guard let found = DesktopOutline.pick(request.title, from: tabs.map(\.title)) ?? DesktopOutline.pick(request.title, from: tabs.map(\.whole)) else { return answer }
+                index = found
+            }
+            let tab = tabs[index], limit = request.earlier ? 20_000 : 4_000
+            guard let text = TerminalTabs.text(of: tab, earlier: request.earlier) else { return nil }
+            let sample = DesktopOutline.terminalExcerpt(text, clipped: false, limit: limit, compact: true)
+            let named = request.named.map { !LookPlace.holds(tab.title, $0) && LookPlace.holds(tab.whole, $0) } ?? false
+            answer.data = ["window": ["title": named ? tab.whole : tab.title], "truncated": false,
+                           "elements": [["id": "t1", "role": kAXTextAreaRole, "label": "", "value": sample.text ?? "", "terminalText": sample.status, "x": 0, "y": 0, "width": 1, "height": 1] as [String: Any]]]
+            return answer
+        }
+
+        /// A window on the desktop in use, through Accessibility.
+        static func window(_ request: LookRequest) -> Answer {
+            guard let app = NSRunningApplication(processIdentifier: request.pid) else { return Answer() }
+            let windows = DesktopOutline.windows(of: app), hidden = app.bundleIdentifier == TerminalTabs.bundleID ? windows.flatMap { LookPlace.hiddenTabs(in: $0.window) } : []
+            // A tab that isn't shown is there as well, so the one that is shown can't be taken for it.
+            let titles = windows.map(\.title) + hidden
+            var answer = Answer(titles: Array(titles.filter { !$0.isEmpty }.prefix(20)))
+            var read: [Int: DesktopOutline] = [:]
+            let end = ContinuousClock.now + .seconds(6)
+            func outline(_ index: Int) -> DesktopOutline {
+                if let known = read[index] { return known }
+                let fresh = DesktopOutline.read(app, limit: request.limit, visibleTerminal: request.visibleTerminal, behind: windows[index].window, whole: request.whole, named: request.named)
+                read[index] = fresh
+                return fresh
+            }
+            let index: Int?
+            if request.place {
+                // Only the first few windows are searched for words that no title has.
+                switch LookPlace.choose(request.named, titles: titles, contents: { $0 < min(windows.count, 6) && ContinuousClock.now < end ? outline($0).words : "" }) {
+                case .one(let found) where found >= windows.count: return Answer(titles: [titles[found]], error: "hidden_tab")
+                case .one(let found): index = found
+                case .several(let all): return Answer(titles: all.map { titles[$0] }, error: "several")
+                case .none: index = nil
+                }
+            } else {
+                index = DesktopOutline.pick(request.title, from: windows.map(\.title))
+                if index == nil, let found = DesktopOutline.pick(request.title, from: hidden) { return Answer(titles: [hidden[found]], error: "hidden_tab") }
+            }
+            guard let index else {
+                let words = request.named ?? request.title
+                func meant(_ title: String) -> Bool { words.map { LookPlace.holds(title, $0) } ?? true }
+                if request.place, words != nil, let tab = read.values.lazy.flatMap(\.tabs).first(where: meant) { return Answer(titles: [tab], error: "hidden_tab") }
+                let away = LookPlace.elsewhere(request.pid)
+                if !away.isEmpty, windows.isEmpty || away.contains(where: meant) { return Answer(titles: Array(away.prefix(20)), error: "elsewhere") }
+                if request.place, !windows.isEmpty {
+                    answer.error = "not_shown"
+                    answer.titles += read.values.flatMap(\.rows).prefix(20)
+                }
+                return answer
+            }
+            answer.data = outline(index).json
+            return answer
         }
     }
 

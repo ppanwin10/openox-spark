@@ -108,15 +108,20 @@ nonisolated struct WorkspaceClient: Sendable {
                 /// Decision 0299: what the Host says about its computer, in both languages, and its one button while that can still be pressed.
                 let id, summaryZh, button, buttonZh: String?
                 let busy: Bool?
+                /// Decision 0300: when something that can't be seen now was seen last. The words leave the time open, for each device to write in its own way.
+                let seenAt: Double?
                 let chat: Int?
-                private static let waits = ["blocked", "expired", "failed", "stopped", "interrupted"]
+                private static let waits = ["blocked", "expired", "failed", "stopped", "interrupted", "unseen"]
                 var isUpdate: Bool { kind == "initiative" || kind == "finished" || kind == "terminal" || kind == "desktop" || kind == "health" || Self.waits.contains(kind) }
                 var isWait: Bool { Self.waits.contains(kind) }
                 /// What it offers (unlocking the Mac, waiting again) is in the full workspace.
-                var offersMore: Bool { kind == "blocked" && reason == "locked" || kind == "expired" }
+                var offersMore: Bool { ["blocked", "unseen"].contains(kind) && reason == "locked" || kind == "expired" }
                 func press(_ ui: WorkspaceStrings) -> String? { ui.code == "zh-Hans" ? buttonZh : button }
                 func updateText(_ ui: WorkspaceStrings) -> String? {
                     if kind == "health" { return ui.code == "zh-Hans" ? summaryZh ?? summary : summary }
+                    if let summaryZh {
+                        return (ui.code == "zh-Hans" ? summaryZh : summary)?.replacingOccurrences(of: "{time}", with: seenAt.map { ui.lately($0) } ?? "")
+                    }
                     if kind == "desktop" {
                         switch reason {
                         case "decision": return ui("The app may be waiting for your choice. I haven’t answered.")
@@ -136,7 +141,8 @@ nonisolated struct WorkspaceClient: Sendable {
                         case "inUse": return ui("It happened. I’ll do the last step once nobody is using \(host).")
                         default: return ui("\(host) is locked, so I can’t carry on yet. I’ll continue by myself once it’s unlocked, so there’s no need to tell me.")
                         }
-                    case "expired": return ui("It didn’t happen before the deadline, so I’ve stopped waiting.")
+                    case "expired": return reason == "unseen" ? ui("I couldn’t see it before the deadline, so I don’t know whether it happened. I’ve stopped waiting.")
+                        : ui("It didn’t happen before the deadline, so I’ve stopped waiting.")
                     case "failed":
                         switch reason {
                         case "approval": return ui("The next step needs your approval, which I can’t ask for in the background. Tell me to go on and I’ll ask you here.")

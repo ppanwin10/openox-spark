@@ -25,16 +25,28 @@ nonisolated struct DesktopOutline {
     var elements: [Element] = []
     var truncated = false
     var protectedContent = false
+    /// All that a window says, also what is left out of a long one.
+    var words = ""
+    /// The names of its tabs and options, also of tabs that aren't shown. They tell that something is there, not what is in it.
+    var tabs: [String] = []
+    var rows: [String] { elements.filter { $0.role == kAXRowRole && !$0.label.isEmpty }.map(\.label) }
 
     private static let roles: Set<String> = ["AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXTextField", "AXTextArea",
                                              "AXComboBox", "AXSlider", "AXLink", "AXStaticText", "AXMenuItem", "AXCell", "AXImage", "AXIncrementor", "AXDisclosureTriangle"]
 
+    /// Decision 0300: a window read for what it says has the rows of its lists as well, where many apps keep the state of what is in them.
+    static func takes(_ role: String, checked: Bool, whole: Bool) -> Bool { roles.contains(role) || (checked || whole) && role == kAXRowRole }
+
+    /// Whether an element's words are part of what the window says.
+    static func says(_ role: String) -> Bool { role != kAXRadioButtonRole }
+
     /// Walks the focused window of `app`: at most `limit` elements and a bounded number of visits, so a huge window can't stall the bridge.
     /// IDs carry `prefix`, unique per observation, so the Host can tell an ID from an older observation.
     /// `behind`: this window of the app, read where it is (decision 0296), so nothing about it depends on what is in front. An app that answers slowly is read for a few seconds at most.
+    /// `whole`: read for what it says (decision 0300). Of a long one its start and its end are kept, and what holds `named`: what a chat or a log says last comes last.
     static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e", checked: Bool = false,
                      visibleTerminal: Bool = false, reviewWindow: Bool = false, terminalProgress: Bool = false, watchWindow: Bool = false,
-                     behind: AXUIElement? = nil) -> DesktopOutline {
+                     behind: AXUIElement? = nil, whole: Bool = false, named: String? = nil) -> DesktopOutline {
         var outline = DesktopOutline(app: app)
         guard let app else { return outline }
         let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -66,13 +78,20 @@ nonisolated struct DesktopOutline {
             guard role != kAXApplicationRole else { return }
             visits += 1
             if let entry = describe(node, display: display, id: "\(prefix)\(outline.elements.count + 1)", checked: checked,
-                                    terminal: terminal, terminalProgress: terminalProgress, behind: behind != nil) {
-                guard outline.elements.count < limit else { outline.truncated = true; return }
+                                    terminal: terminal, terminalProgress: terminalProgress, behind: behind != nil, whole: whole) {
+                guard whole || outline.elements.count < limit else { outline.truncated = true; return }
                 outline.elements.append(entry)
             }
             for child in attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(child, depth: depth + 1) }
         }
         walk(window, depth: 0)
+        if whole {
+            outline.words = outline.elements.filter { !$0.secure && says($0.role) }.map { "\($0.label) \($0.value ?? "")" }.joined(separator: "\n")
+            outline.tabs = outline.elements.filter { !says($0.role) && !$0.label.isEmpty }.map(\.label)
+            let kept = LookPlace.keep(outline.elements, limit: limit) { element in named.map { says(element.role) && LookPlace.holds("\(element.label) \(element.value ?? "")", $0) } ?? false }
+            outline.elements = kept.items
+            if kept.cut { outline.truncated = true }
+        }
         if visits >= 4000 { outline.truncated = true }
         return outline
     }
@@ -93,8 +112,8 @@ nonisolated struct DesktopOutline {
         return titles.firstIndex { $0.localizedCaseInsensitiveCompare(title) == .orderedSame } ?? titles.firstIndex { $0.localizedCaseInsensitiveContains(title) }
     }
 
-    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool, terminal: Bool, terminalProgress: Bool, behind: Bool) -> Element? {
-        guard let role = string(node, kAXRoleAttribute), roles.contains(role) || (checked && role == kAXRowRole),
+    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool, terminal: Bool, terminalProgress: Bool, behind: Bool, whole: Bool) -> Element? {
+        guard let role = string(node, kAXRoleAttribute), takes(role, checked: checked, whole: whole),
               let frame = frame(of: node), frame.width > 1, frame.height > 1 else { return nil }
         let secure = string(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
         let sample = terminal && role == kAXTextAreaRole && !secure ? terminalSample(node, limit: behind ? 4_000 : 500, compact: terminalProgress || behind, behind: behind) : nil
@@ -201,7 +220,7 @@ nonisolated struct DesktopOutline {
         return terminalExcerpt(text, clipped: first.length > length, limit: limit, compact: compact)
     }
 
-    private static func terminalExcerpt(_ text: String, clipped: Bool, limit: Int, compact: Bool) -> (text: String?, status: String) {
+    static func terminalExcerpt(_ text: String, clipped: Bool, limit: Int, compact: Bool) -> (text: String?, status: String) {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let partial = clipped || trimmed.utf16.count > limit
         if compact && partial {

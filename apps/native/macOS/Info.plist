@@ -81,6 +81,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>OpenOx reads the text in Terminal's tabs, so that your assistant can tell you when work there is done. It doesn't type or change anything this way.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>OpenOx uses the camera to scan a Host's pairing QR code, and your agent can use it when you ask.</string>
 	<key>NSDesktopFolderUsageDescription</key>
