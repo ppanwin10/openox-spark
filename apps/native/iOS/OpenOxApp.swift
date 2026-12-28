@@ -15,6 +15,7 @@ struct OpenOxApp: App {
         // Before anything (the model, WebKit) starts JavaScriptCore.
         PhoneCore.runLikeAnIPhone()
         _model = State(initialValue: AppModel.shared)
+        UsedKeyboard.watch()
         // Decision 0083 (part 2b): This iPhone's core is read-only while it's put away, from its first request on.
         if PhoneCore.enabled {
             PhoneCore.shared.setReadOnly(AppModel.shared.store.thisIPhone?.putAway)

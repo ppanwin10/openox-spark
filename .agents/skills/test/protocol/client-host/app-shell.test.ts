@@ -2370,6 +2370,35 @@ test("App shell AS-18/19 the message box and tab bar float over the chat; the ne
 }, 180_000);
 
 
+test("App shell AS-21b on iOS 27 the page itself gets shorter for the keyboard: the tab bar makes room all the same, and is back afterwards", async () => {
+  await fixture(true, async ({ open }) => {
+    const page = await open(390, { hash: "#/main", touch: true });
+    await page.getByTestId("composer-input").waitFor();
+    const full = page.viewportSize()!, shown = () => page.evaluate(() => ({ keyboard: document.documentElement.hasAttribute("data-keyboard"),
+      tabs: Number(getComputedStyle(document.querySelector(".app-tabbar")!).opacity), below: Math.round(innerHeight - document.querySelector(".composer")!.getBoundingClientRect().bottom) }));
+    const before = await shown();
+    expect([before.keyboard, before.tabs]).toEqual([false, 1]);
+    await page.getByTestId("composer-input").tap();
+    await page.setViewportSize({ width: full.width, height: full.height - 329 });
+    await page.locator("html[data-keyboard]").waitFor({ timeout: 3000 });
+    await page.waitForTimeout(400);
+    const typing = await shown();
+    expect([typing.tabs, typing.below]).toEqual([0, 8]);
+    await page.getByTestId("composer-input").blur();
+    await page.setViewportSize(full);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute("data-keyboard"), null, { timeout: 3000 });
+    await page.waitForTimeout(400);
+    expect(await shown()).toEqual(before);
+    // A page that is just short has no keyboard.
+    await page.waitForTimeout(400);
+    await page.setViewportSize({ width: full.width, height: full.height - 200 });
+    await page.getByTestId("composer-input").tap();
+    await page.waitForTimeout(400);
+    expect((await shown()).keyboard).toBe(false);
+    await page.context().close();
+  });
+}, 60_000);
+
 test("App shell AS-22 the agent sheet on a phone: a tap on the dimmed page only closes it, a quick flick of the handle closes it, and so does a drag the browser cancels; it slides away from where it is", async () => {
   await fixture(true, async ({ open }) => {
     const page = await open(390, { hash: "#/main" });

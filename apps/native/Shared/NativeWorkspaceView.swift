@@ -879,6 +879,8 @@ private struct WorkspaceChat: View {
     @State private var voice: WorkspaceVoiceMode?
     @State private var choosingVoice = false
     @State private var voiceSettings = false
+    @State private var spoken = WorkspaceDictation(dictation: Dictation(engines: .apple))
+    private var hears: Bool { WorkspaceRecognition.offered && session.index?.localSpeech == true }
     @State private var fileTarget: WorkspaceSession.Destination?
     #if os(iOS)
     @Binding var plus: WorkspacePlusAction?
@@ -1091,6 +1093,7 @@ private struct WorkspaceChat: View {
         }
         .onChange(of: session.chatFiles) { _, _ in choosingChatFile = false }
         .onChange(of: phase) { _, next in if next != .active { choosingChatFile = false; session.reader.stop() } }
+        .modifier(WorkspaceDictating(spoken: spoken, session: session, offered: hears, covered: chatCovered))
     }
 
     private func leaveSource() {
@@ -1502,6 +1505,19 @@ private struct WorkspaceChat: View {
             } else if let notice = session.notice {
                 Text(ui(notice)).font(.callout).textSelection(.enabled)
             }
+            if let trouble = spoken.trouble {
+                let why = WorkspaceRecognition.explain(trouble, ui)
+                HStack(spacing: 12) {
+                    Text(verbatim: why.text).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.dictation-note")
+                    if let speech = why.settings {
+                        Button { SpeechSettings.open(speech) } label: {
+                            Text(ui("Open Settings")).fontWeight(.medium).lineLimit(1).fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(WorkspacePress()).foregroundStyle(Theme.workspaceAccent).accessibilityIdentifier("workspace.dictation-settings")
+                    }
+                }
+                .font(.callout)
+            }
             if session.recoveryText != nil && !session.sending {
                 HStack(spacing: 18) {
                     if let pending = session.pendingRerun {
@@ -1560,6 +1576,7 @@ private struct WorkspaceChat: View {
     }
 
     private var messagePrompt: String {
+        if spoken.active { return ui("Listening…") }
         guard matchedBox, let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") ??
             Bundle.main.object(forInfoDictionaryKey: "CFBundleName")) as? String, !name.isEmpty else {
             return ui("Message")
@@ -1597,19 +1614,29 @@ private struct WorkspaceChat: View {
             #if os(iOS)
             phoneEditor(card: card).disabled(disabled)
             #else
-            if tools && desktop && !stacked { attachmentAction }
+            if desktop && !stacked {
+                if spoken.active { spokenCancel } else if tools { attachmentAction }
+            }
             macEditor(target: target, review: review).disabled(disabled)
             #endif
             HStack(spacing: actionSpacing) {
-                #if os(macOS)
-                if tools && (!desktop || stacked) { attachmentAction }
-                #endif
-                if session.index?.voiceInput == true && tools { voiceMenu }
-                #if os(iOS)
-                if send { primaryAction(target).transition(.scale(scale: 0.4).combined(with: .opacity)) }
-                #else
-                primaryAction(target)
-                #endif
+                if spoken.active {
+                    #if os(macOS)
+                    if !desktop || stacked { spokenCancel }
+                    #endif
+                    WorkspaceWaveform(spoken: spoken).frame(width: narrow ? 72 : 120).padding(.trailing, 4)
+                    spokenDone
+                } else {
+                    #if os(macOS)
+                    if tools && (!desktop || stacked) { attachmentAction }
+                    #endif
+                    if session.index?.voiceInput == true && tools { voiceMenu }
+                    #if os(iOS)
+                    if send { primaryAction(target).transition(.scale(scale: 0.4).combined(with: .opacity)) }
+                    #else
+                    primaryAction(target)
+                    #endif
+                }
             }
             #if os(iOS)
             .frame(minHeight: Theme.buttonHeight)
@@ -1618,7 +1645,10 @@ private struct WorkspaceChat: View {
             .fixedSize(horizontal: true, vertical: false)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .onKeyPress(.escape) { editing && !chatCovered ? services.dismiss(in: session) : .ignored }
+        .onKeyPress(.escape) {
+            if spoken.active { spoken.cancel(); return .handled }
+            return editing && !chatCovered ? services.dismiss(in: session) : .ignored
+        }
         .onKeyPress(.upArrow) { editing && !chatCovered ? services.move(-1, in: session) : .ignored }
         .onKeyPress(.downArrow) { editing && !chatCovered ? services.move(1, in: session) : .ignored }
         .onKeyPress(.tab) {
@@ -1627,7 +1657,7 @@ private struct WorkspaceChat: View {
         #if os(iOS)
         return VStack(spacing: 0) {
             replyPreview.padding(.leading, 9).padding(.trailing, 8)
-            row.overlay(alignment: .bottomLeading) { if tools { attachmentAction } }
+            row.overlay(alignment: .bottomLeading) { if spoken.active { spokenCancel } else if tools { attachmentAction } }
                 .padding(.leading, 4).padding(.trailing, 8)
         }
         .background {
@@ -1656,7 +1686,7 @@ private struct WorkspaceChat: View {
     #if os(macOS)
     private func macEditor(target: String?, review: Bool) -> some View {
         let visibleLines = desktop || review && !editing && typeSize < .xxLarge ? 10 : 6
-        let prompt = desktop ? Text(verbatim: messagePrompt).foregroundColor(Theme.workspaceSecondary) : nil
+        let prompt = desktop || spoken.active ? Text(verbatim: messagePrompt).foregroundColor(Theme.workspaceSecondary) : nil
         return TextField(ui("Message"), text: $session.text, prompt: prompt, axis: .vertical)
             .textFieldStyle(.plain)
             .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : visibleLines))
@@ -1672,6 +1702,7 @@ private struct WorkspaceChat: View {
             .accessibilityIdentifier("workspace.message")
             .onSubmit {
                 guard !chatCovered else { return }
+                if spoken.active { spoken.finish(); return }
                 if services.accept(in: session, resume: { editing = true }) { return }
                 Task { await session.submit(target: target) }
             }
@@ -1754,13 +1785,15 @@ private struct WorkspaceChat: View {
         }
     }
 
-    private func disc(stop: Bool) -> some View {
+    private func disc(stop: Bool) -> some View { disc { Image(stop ? "ChatStop" : "ChatSend") } }
+
+    private func disc(@ViewBuilder _ mark: () -> some View) -> some View {
         #if os(iOS)
         let size: CGFloat = 36
         #else
         let size: CGFloat = 32
         #endif
-        return Image(stop ? "ChatStop" : "ChatSend")
+        return mark()
             .frame(width: size, height: size)
             .foregroundStyle(session.palette.ink)
             .background(session.palette.fill, in: Circle())
@@ -1887,7 +1920,85 @@ private struct WorkspaceChat: View {
     }
     #endif
 
+    // Decision 0301: a tap on the microphone and this box listens. ✓ keeps the words, × puts the draft back.
+    private func speak() {
+        guard let client = session.client, session.uses(client), !chatCovered, !session.sending else { return }
+        session.reader.stop()
+        UsedKeyboard.settle()
+        let place = session.selection, chat = session.chatID, known = spoken.engine
+        spoken.start(.init(read: { session.selection == place ? session.text : nil }, write: { session.text = $0 }),
+                     engine: { if let known { known } else { try await client.voiceEngine(in: chat) } }, open: WorkspaceDictation.microphone)
+    }
+
+    private var spokenCancel: some View {
+        WorkspaceAction(title: ui("Cancel"), icon: "xmark", id: "dictation-cancel", size: 34) { spoken.cancel() }
+            .keyboardShortcut(.cancelAction)
+            #if os(macOS)
+            .frame(width: matchedBox ? 34 : 44)
+            #else
+            .frame(width: 44, height: 44)
+            #endif
+    }
+
+    private var spokenDone: some View {
+        Button { spoken.finish() } label: {
+            let mark = Group {
+                if spoken.finishing { ProgressView().controlSize(.small).tint(session.palette.ink) }
+                else { Image(systemName: "checkmark").font(.system(size: 16, weight: .semibold)) }
+            }
+            #if os(macOS)
+            if desktop { disc { mark } } else {
+                mark.frame(width: 36, height: 36).foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Circle())
+                    .frame(width: 44, height: 44).contentShape(Circle())
+            }
+            #else
+            disc { mark }
+            #endif
+        }
+        .buttonStyle(WorkspacePress()).disabled(spoken.finishing).keyboardShortcut(.defaultAction)
+        .help(ui("Done")).accessibilityLabel(ui("Done")).accessibilityIdentifier("workspace.dictation-done")
+    }
+
+    @ViewBuilder private var spokenChoices: some View {
+        if let languages = spoken.languages, !languages.all.isEmpty {
+            Picker(ui("Spoken language"), selection: Binding(get: { languages.choice }, set: { spoken.choose($0) })) {
+                Text(ui("Automatic")).tag("")
+                ForEach(languages.mine, id: \.self) { tag in Text(verbatim: WorkspaceRecognition.name(tag, ui)).tag(tag) }
+            }
+            .pickerStyle(.inline)
+        }
+        if offersTalk { Button(ui("Talk"), systemImage: "bubble.left") { voice = .talk }.accessibilityIdentifier("workspace.talk") }
+        Button(ui("More languages and settings"), systemImage: "gearshape") { voiceSettings = true }.accessibilityIdentifier("workspace.voice-settings")
+    }
+
+    private var offersTalk: Bool {
+        session.index?.talk == true && session.stagedServices.isEmpty && !session.needsServiceCheck &&
+            (!matchedBox || session.chat?.pendingPrompt == nil && (session.chatID != nil || session.index?.localSpeech == true))
+    }
+
+    /// Held down, or with the other mouse button, it offers the languages.
+    private var microphone: some View {
+        let mark = Group {
+            if matchedBox { Image("ChatMic") } else { Image(systemName: "mic").font(.system(size: 18)) }
+        }
+        .foregroundStyle(Theme.text)
+        #if os(macOS)
+        return Button(action: speak) {
+            mark.frame(width: 36, height: 36).background(voiceHovered ? Color.primary.opacity(0.06) : .clear, in: Circle()).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).contextMenu { spokenChoices }.onHover { voiceHovered = $0 }.help(ui("Speech to text"))
+        #else
+        return Menu { spokenChoices } label: { mark.frame(width: 44, height: 44).contentShape(Rectangle()) } primaryAction: { speak() }.menuOrder(.fixed)
+        #endif
+    }
+
     @ViewBuilder private var voiceMenu: some View {
+        if hears {
+            microphone.disabled(chatCovered || session.sending).accessibilityLabel(ui("Speech to text")).accessibilityIdentifier("workspace.dictate")
+        } else { voiceModes }
+    }
+
+    @ViewBuilder private var voiceModes: some View {
         #if os(macOS)
         Button { choosingVoice = true } label: { voiceLabel }
             .buttonStyle(WorkspacePress())
@@ -1947,8 +2058,7 @@ private struct WorkspaceChat: View {
     @ViewBuilder private var voiceChoices: some View {
         voiceChoice(ui("Speech to text"), matchedBox ? "pencil" : "text.cursor", "dictation",
                     hint: ui("Add words to your draft.")) { voice = .dictation }
-        if session.index?.talk == true && session.stagedServices.isEmpty && !session.needsServiceCheck &&
-            (!matchedBox || session.chat?.pendingPrompt == nil && (session.chatID != nil || session.index?.localSpeech == true)) {
+        if offersTalk {
             voiceChoice(ui("Talk"), matchedBox ? "bubble.left" : "waveform", "talk",
                         hint: session.chat?.busy == true ? ui("Review a change to the current task.") :
                             ui("Review and send an instruction.")) { voice = .talk }

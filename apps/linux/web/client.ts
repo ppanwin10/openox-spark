@@ -287,6 +287,10 @@ export async function nativeUpload<T>(id: string, path: string, progress: (fract
   } finally { removeEventListener("openox-native-upload", listener); }
 }
 
+/** What a note said is no longer so: it goes at once. */
+export function clearToast(message: string) {
+  for (const element of document.querySelectorAll<HTMLElement>(".toast")) if (element.dataset.message === message) { clearTimeout(lingering.get(element)); element.remove(); }
+}
 function dismissToast(element: HTMLElement) {
   element.classList.add("leaving");
   setTimeout(() => element.remove(), 300);
@@ -843,7 +847,8 @@ export async function openHostConsole() {
 /** A file the iPhone app's picker copied into its own storage, to upload from disk. */
 export type NativeFile = { id: string; name: string; size: number; type: string };
 export type NativeSpeech = (request: { action: "status"; language: string; mode?: "mixed" } | { action: "start"; language: string; id: string; mode?: "mixed" }
-  | { action: "audio"; id: string; audio: string } | { action: "finish" | "cancel"; id: string }) => Promise<string>;
+  | { action: "audio"; id: string; audio: string } | { action: "finish" | "cancel"; id: string }
+  | { action: "languages" } | { action: "choose"; language: string } | { action: "listen"; id: string } | { action: "settings"; pane: "microphone" | "speech" }) => Promise<string>;
 export type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
   previewWorkspace?(): void;
   workspaceLanguage?: boolean;
@@ -853,6 +858,9 @@ export type NativeShell = { platform: "ios" | "macos"; version: string; showHost
   signOutReady?(): Promise<boolean>;
   savedChat?: boolean;
   speech?: NativeSpeech;
+  /** Decision 0301 (iPhone build 35, Mac build 69): the app recognizes every language of Apple's, follows the keyboard, asks for the permission itself and opens the system's settings. Its
+   * answers to "languages", "listen", "audio" and "finish" are JSON. */
+  speechAll?: boolean;
   haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void;
   /** Decision 0063 (the Mac app): whether the app itself may zoom (a trackpad pinch, smart zoom, View › Zoom). */
   appZoom?(on: boolean): void;

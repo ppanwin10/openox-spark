@@ -11,7 +11,7 @@ import { finishedTasks, routineGroup, routinesNow, type RoutineScope } from "./r
 import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./model-status";
 import { connectionKey, connectionName, matches, selectable, unavailableName } from "./model-selection";
 import { modelLabel } from "./model-picker";
-import { automaticSpeech } from "./local-speech";
+import { automaticSpeech, chooseSpeechLanguage, speechLanguageName, speechLanguages } from "./local-speech";
 import { previewVoice, stopVoicePreview } from "./voice";
 import { voiceExample } from "../src/speech-text";
 import { foldersSettings } from "./folders";
@@ -964,10 +964,10 @@ async function museVoiceInput(target: HTMLElement, settings: Settings, live: () 
     await voiceSave;
     if (!live()) return;
   }
-  const [view, automatic] = await Promise.all([
+  const [view, automatic, spoken] = await Promise.all([
     api<VoiceInput>("/api/voice-input", { live: checked }),
-    local ? automaticSpeech().then(plan => plan.kind === "service" ? `${plan.message} ${t("speechAskFirst")}` : plan.message,
-      () => t("speechCheckFailed")) : undefined,
+    local ? automaticSpeech().then(plan => plan.message, () => t("speechCheckFailed")) : undefined,
+    local ? speechLanguages().catch(() => undefined) : undefined,
   ]);
   if (!live()) return;
   if (checked && !checkedVoiceInput(view)) throw new Error(t("speechCheckFailed"));
@@ -977,9 +977,9 @@ async function museVoiceInput(target: HTMLElement, settings: Settings, live: () 
       void api("/api/voice-input", { method: "PUT", json: { engine } }).then(() => { toast(t("saved")); renderBody(); }, failed);
       return;
     }
-    group.setAttribute("aria-busy", "true");
-    group.after(progress());
-    for (const input of group.querySelectorAll("input")) {
+    engines.setAttribute("aria-busy", "true");
+    engines.after(progress());
+    for (const input of engines.querySelectorAll("input")) {
       input.checked = input.value === view.engine;
       input.disabled = true;
     }
@@ -1002,14 +1002,17 @@ async function museVoiceInput(target: HTMLElement, settings: Settings, live: () 
     const status = id === "media" ? t(ready ? "voiceInputMediaReady" : "voiceInputMediaMissing") : t(ready ? "searchProviderReady" : "searchProviderMissing", { name: id === "gemini" ? "Gemini" : "OpenAI" });
     return local ? `${t("voiceDictationOnly")} · ${status}` : status;
   };
-  const choice = (id: string, ready: boolean) => h("label", { className: `permission-row search-choice${ready ? "" : " disabled"}`, "data-testid": `voice-input-${id}` },
+  const option = (id: string, ready: boolean) => h("label", { className: `permission-row search-choice${ready ? "" : " disabled"}`, "data-testid": `voice-input-${id}` },
     h("input", { type: "radio", name: "voice-input-engine", value: id, checked: view.engine === id, disabled: !ready && view.engine !== id, onchange: () => save(id) }),
     h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, voiceEngineName(id)), h("small", {}, detail(id, ready))));
-  const group = h("div", { className: "permission-card", role: "radiogroup", "aria-label": t("voiceInput") },
-    choice("auto", true), ...view.engines.map(engine => choice(engine.id, engine.ready)));
-  const hint = local && settings.features?.voiceSteer ? (checked ? "voiceTurnHint" : "voiceModes") : "voiceInputBody";
+  const engines = h("div", { className: "permission-card", role: "radiogroup", "aria-label": t("voiceInput") },
+    option("auto", true), ...view.engines.map(engine => option(engine.id, engine.ready)));
+  // Decision 0301: every language there is here, by name.
+  const language = spoken ? group(null, row({ title: t("speechLanguage"), description: t(spoken.follows === "keyboard" ? "speechKeyboard" : "speechSystem"),
+    control: choice([["", t("speechAutomatic")], ...spoken.all.map((tag): [string, string] => [tag, speechLanguageName(tag)]).sort((a, b) => a[1].localeCompare(b[1], locale))],
+      spoken.choice, t("speechLanguage"), "voice-language", value => void chooseSpeechLanguage(value).then(() => { if (live()) void renderBody(); }, failed)) })) : null;
   swap(target, h("div", { className: "web-search-settings voice-input-settings", "data-testid": "voice-input-settings" },
-    h("p", { className: "settings-intro" }, t(hint)), h("section", { className: "permission-page permission-section skills-section" }, group)));
+    h("p", { className: "settings-intro" }, t(local ? "speechIntro" : "voiceInputBody")), language, h("section", { className: "permission-page permission-section skills-section" }, engines)));
 }
 
 function currentVoiceReview(review: VoiceReview) {

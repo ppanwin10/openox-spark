@@ -95,6 +95,8 @@
 	<string>OpenOx connects to your Hosts on your local network, and lets your phone reach the Host on this Mac.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>OpenOx uses the microphone when you talk to your agent.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>OpenOx writes what you say into your message.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticTermination</key>

@@ -70,6 +70,16 @@
           }
         }
       }
+    },
+    "NSSpeechRecognitionUsageDescription": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenOx 会把你说的话变成文字，放进输入框。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

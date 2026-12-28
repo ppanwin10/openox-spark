@@ -7,6 +7,7 @@ import type { Page, Request as BrowserRequest } from "../../../../../apps/linux/
 import { ROOT } from "../../../../lib.ts";
 import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
 import { fixture, latestRelease, noSideScroll, shot, shots, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
+import { holdMicrophone } from "./fixtures/speaking";
 import { fullHistory } from "./fixtures/full-lists";
 import { completions, native } from "./fixtures/provider-fakes";
 import { weakNetwork, type Weather } from "./fixtures/weak-network";
@@ -1040,7 +1041,7 @@ for (const compact of [false, true]) test(`NXW-438/439 an unconfirmed voice choi
       const data = await f.json("/api/voice-input");
       return route.fulfill({ json: { ...data, engines: [...data.engines, data.engines[0]] } });
     });
-    await page.getByTestId("dictate").click();
+    await holdMicrophone(page, compact);
     await page.getByTestId("voice-settings").click();
     const automatic = page.getByTestId("voice-input-auto").locator("input");
     const browser = page.getByTestId("voice-input-browser").locator("input");
@@ -1087,7 +1088,7 @@ test("NXW-438a reopening Voice input waits for the same save and reads the actua
       if (route.request().method() === "PUT") { writes++; await release.promise; }
       await route.continue();
     });
-    await page.getByTestId("dictate").tap();
+    await holdMicrophone(page, true);
     await page.getByTestId("voice-settings").tap();
     const choice = page.getByTestId("voice-input-browser").locator("input");
     await choice.tap();
@@ -1111,7 +1112,7 @@ test("NXW-438b a late Settings refresh cannot dismiss Check result after a lost 
   let writes = 0;
   try {
     await simulatedSpeech(page);
-    await page.getByTestId("dictate").click();
+    await holdMicrophone(page, false);
     await page.getByTestId("voice-settings").click();
     const browser = page.getByTestId("voice-input-browser").locator("input");
     await browser.waitFor();

@@ -24,6 +24,89 @@ import Foundation
         func cancel() { cancelled = true }
     }
 
+    /// The native message box, with a microphone that hands over what the test gives it.
+    static func native() async throws -> [String: Any] {
+        final class Count: SpokenCapture {
+            var heard = 0
+            func append(_ piece: Data) throws -> String {
+                if heard == 0 || !Self.dumb { heard += 1 }
+                return "heard \(heard)"
+            }
+            static var dumb = false
+            func finish() async throws -> String { "heard \(heard)." }
+            func cancel() {}
+        }
+        var text = "", hold = false, permission: SpeechProblem?, refused = false, engine = "auto"
+        var sound: AsyncThrowingStream<Data, any Error>.Continuation?, stopped = 0
+        let engines = SpeechEngines(supported: { known }, installed: { _ in true }, device: { first, _ in
+            while hold { await Task.yield() }
+            return permission == nil ? (Count(), [first]) : nil
+        }, permission: { permission }, online: { _ in .failure(.failed) })
+        let spoken = WorkspaceDictation(dictation: Dictation(engines: engines, defaults: UserDefaults(suiteName: "native-\(UUID().uuidString)")!, keyboard: { "de" }, keyboards: { [] }, system: { [] }), patience: .milliseconds(1500))
+        func start() {
+            spoken.start(.init(read: { text }, write: { text = $0 }), engine: { engine }, open: {
+                if refused { throw WorkspaceDictation.NoMicrophone(refused: true) }
+                let made = AsyncThrowingStream<Data, any Error>.makeStream()
+                sound = made.continuation
+                return .init(pieces: made.stream, stop: { stopped += 1; made.continuation.finish() })
+            })
+        }
+        func until(_ done: () -> Bool) async -> Bool {
+            for _ in 0..<400 { if done() { return true }; try? await Task.sleep(for: .milliseconds(5)) }
+            return false
+        }
+        func ending() -> String {
+            if case let .problem(problem, language) = spoken.trouble { return "\(text) \(problem.rawValue) \(language ?? "")" }
+            return "\(text) \(spoken.trouble.map { "\($0)" } ?? "none")"
+        }
+        func give(_ pieces: Int) { for _ in 0..<pieces { sound?.yield(piece(1)) } }
+        var result: [String: Any] = [:]
+        // What is said before the recognizer is ready is in it. ✓.
+        text = "Draft."; hold = true; start()
+        let opened = await until { sound != nil }
+        give(3); try await Task.sleep(for: .milliseconds(30))
+        let early = [spoken.active, text == "Draft.", spoken.levels.max() ?? 0 > 0.3]
+        hold = false
+        let live = await until { text == "Draft. heard 3" }
+        spoken.finish()
+        result["keep"] = [opened, early[0], early[1], early[2], live, await until { !spoken.active }, text, stopped, spoken.trouble == nil] as [Any]
+        // ×.
+        sound = nil; start(); _ = await until { sound != nil }; give(1); _ = await until { text.hasSuffix("heard 1") }
+        spoken.cancel()
+        result["undo"] = [spoken.active, text, stopped] as [Any]
+        // Someone types meanwhile.
+        sound = nil; start(); _ = await until { sound != nil }; give(1); _ = await until { text.hasSuffix("heard 1") }
+        text += "!"; give(2)
+        result["typed"] = [await until { !spoken.active }, text] as [Any]
+        // The microphone is taken away; it is refused; speech recognition is; another service is chosen.
+        text = ""; sound = nil; start(); _ = await until { sound != nil }; give(2); _ = await until { text == "heard 2" }
+        sound?.finish()
+        var troubles: [String] = []
+        _ = await until { !spoken.active }; troubles.append(ending())
+        // It is still there, but nothing comes from it any more.
+        text = ""; sound = nil; start(); _ = await until { sound != nil }; give(3); _ = await until { text == "heard 3" }
+        _ = await until { !spoken.active }; troubles.append(ending())
+        text = "Draft."
+        for change in [{ refused = true }, { refused = false; permission = .denied }, { permission = nil; engine = "gemini" }] {
+            change(); sound = nil; start(); _ = await until { !spoken.active }
+            troubles.append(ending())
+        }
+        result["troubles"] = troubles
+        // Five minutes are the most. A minute without a new word is the end too.
+        engine = "auto"
+        var ends: [String] = []
+        for silent in [false, true] {
+            Count.dumb = silent
+            text = ""; sound = nil; start(); _ = await until { sound != nil }
+            give(silent ? 470 : 2390); try await Task.sleep(for: .milliseconds(300))
+            let before = spoken.active
+            give(20); _ = await until { !spoken.active }
+            ends.append("\(before) \(ending())")
+        }
+        result["ends"] = ends
+        return result
+    }
+
     /// An eighth of a second of sound, loud or quiet, that carries its number.
     static func piece(_ number: Int, loud: Bool = true) -> Data {
         var samples = [Int16](repeating: loud ? 9_000 : 3, count: 2_000)
@@ -45,7 +128,8 @@ import Foundation
             wanted("ja-JP", "zh-Hans", ["en-US"]), wanted("tlh", "de-DE", []), wanted(nil, nil, []),
         ]
         result["mine"] = [SpokenLanguages.mine(keyboards: ["en-US", "zh-Hans", "emoji", "en-GB"], system: ["zh-Hans-US", "en-US", "fr-FR"], choice: nil, in: known), SpokenLanguages.mine(keyboards: [], system: ["en-US"], choice: "ja-JP", in: known)]
-        result["joined"] = [("Buy milk", "and bread"), ("买牛奶", "和面包"), ("打开", "Settings"), ("One.", "Two"), ("Line\n", "next"), ("", "word"), ("word", "")].map { SpokenLanguages.join($0.0, $0.1) }
+        result["few"] = SpokenLanguages.mine(keyboards: ["en-US", "zh-Hans", "en-GB", "fr-FR", "de-DE", "ja-JP"], system: ["pt-BR"], choice: "de-DE", in: known)
+        result["joined"] = [("Buy milk", "and bread"), ("买牛奶", "和面包"), ("打开", "Settings"), ("好的，", "OK"), ("One.", "Two"), ("Line\n", "next"), ("", "word"), ("word", "")].map { SpokenLanguages.join($0.0, $0.1) }
 
         // A text that starts over after a pause, with and without a sign; one that is only corrected; one that goes on after the sign.
         func said(_ steps: [(String, Bool)]) -> String { var words = Utterances(); for step in steps { words.hear(step.0, over: step.1) }; return words.text }
@@ -131,18 +215,51 @@ import Foundation
             result["finishing"] = [text, turns[1].cancelled] as [Any]
         }
 
-        // Two languages at once, 120 words: all of them, not the last few. Where both heard something, the surer one.
+        // Two languages at once, 120 words: all of them, not the last few.
         do {
-            var pair = SpokenPair()
+            var pair = SpokenPair(leansFirst: true)
             for index in 0..<60 {
                 let at = Double(index)
                 pair.hear([.init(text: " word\(index)", start: at, end: at + 0.4, confidence: 0.9)], final: true, first: true)
                 pair.hear([.init(text: "字", start: at + 0.5, end: at + 0.9, confidence: 0.9)], final: true, first: false)
             }
-            pair.hear([.init(text: " Settings", start: 61, end: 61.6, confidence: 0.9)], final: false, first: true)
-            pair.hear([.init(text: "赛听", start: 61, end: 61.6, confidence: 0.2)], final: false, first: false)
             let text = pair.text
-            result["pair"] = [text.hasPrefix("word0 字 word1 字"), text.components(separatedBy: "word").count - 1, text.hasSuffix("word59 字 Settings"), pair.confirmed.hasSuffix("word59 字")] as [Any]
+            result["pair"] = [text.hasPrefix("word0 字 word1 字"), text.components(separatedBy: "word").count - 1, text.hasSuffix("word59 字")] as [Any]
+        }
+        // Words that may still change carry no confidence. Until both are done, the language spoken lately is shown, at first the keyboard's, and the other one's guess never flashes up.
+        do {
+            var pair = SpokenPair(leansFirst: false), shown: [String] = []
+            func hear(_ words: [(String, Double, Double, Double?)], final: Bool, first: Bool) {
+                pair.hear(words.map { SpokenPair.Word(text: $0.0, start: $0.1, end: $0.2, confidence: $0.3) }, final: final, first: first)
+                shown.append(pair.text)
+            }
+            hear([(" Me and tell", 0, 1, nil)], final: false, first: true)
+            hear([("明天", 0, 1, nil)], final: false, first: false)
+            hear([(" Me", 0, 0.5, 0.4), (" and", 0.5, 1, 0.3), (" tell", 1, 2, 0.5)], final: true, first: true)
+            hear([("明天早上", 0, 2, nil)], final: false, first: false)
+            hear([("明天", 0, 1, 0.9), ("早上", 1, 2, 0.9)], final: true, first: false)
+            // A sentence in the other language is put right once both are done, and the next one starts in it.
+            hear([(" Call Daniel", 13, 26, nil)], final: false, first: true)
+            hear([("考丹尼", 13, 26, nil)], final: false, first: false)
+            hear([(" Call", 13, 18, 0.9), (" Daniel", 18, 26, 0.9)], final: true, first: true)
+            hear([("考", 13, 18, 0.3), ("丹尼", 18, 26, 0.2)], final: true, first: false)
+            hear([("俺德", 27, 28, nil)], final: false, first: false)
+            hear([(" and Sam", 27, 28, nil)], final: false, first: true)
+            result["leaning"] = shown
+            // Lately: what was spoken before the last few sentences doesn't count, and neither does what a recognizer isn't sure of yet.
+            var long = SpokenPair(leansFirst: true)
+            for index in 0..<42 {
+                let at = Double(index), first = index < 30
+                long.hear([.init(text: " word", start: at, end: at + 0.9, confidence: first ? 0.9 : 0.1)], final: true, first: true)
+                long.hear([.init(text: "字", start: at, end: at + 0.9, confidence: first ? 0.1 : 0.9)], final: true, first: false)
+            }
+            long.hear([.init(text: " guess", start: 42, end: 43, confidence: nil)], final: false, first: true)
+            long.hear([.init(text: "猜", start: 42, end: 43, confidence: nil)], final: false, first: false)
+            var unsure = SpokenPair(leansFirst: true)
+            unsure.hear([.init(text: "是", start: 0, end: 5, confidence: 0.9), .init(text: "的", start: 5, end: 6, confidence: 0.9)], final: true, first: false)
+            unsure.hear([.init(text: "吗", start: 6, end: 7, confidence: nil)], final: false, first: false)
+            unsure.hear([.init(text: " maybe", start: 0, end: 5, confidence: nil), .init(text: " ma", start: 6, end: 7, confidence: nil)], final: false, first: true)
+            result["lately"] = [String(long.text.suffix(3)), unsure.text]
         }
 
         // Which recognizer: on the device if it can, else Apple's, for which iOS asks once; the reason when none can.
@@ -177,8 +294,49 @@ import Foundation
             one.choose("ja-JP"); answers.append(await answer(one))
             let info = await one.languages()
             one.choose(""); answers.append(await answer(one))
+            // × while it is still being prepared, or while iOS asks: nobody listens then.
+            var left: [[Any]] = []
+            for device in [true, false] {
+                var waiting = true, made: [Capture] = []
+                let slow = SpeechEngines(supported: { known }, installed: { _ in device }, device: { first, _ in
+                    guard device else { return nil }
+                    while waiting { await Task.yield() }
+                    made.append(Capture("Device"))
+                    return (made[0], [first])
+                }, permission: {
+                    while waiting { await Task.yield() }
+                    return nil
+                }, online: { _ in made.append(Capture("Online")); return .success(made[0]) })
+                let one = dictation(slow), id = UUID()
+                let state = Task { await one.listen(id).state }
+                for _ in 0..<20 { await Task.yield() }
+                one.cancel(id); waiting = false
+                left.append([await state.value, made.map(\.cancelled), (try? one.append(piece(0), to: id)) ?? "nobody"])
+            }
+            result["left"] = left
+            // A page gets what was heard together with the reason why it ended.
+            final class Failing: SpokenCapture {
+                var pieces = 0
+                func append(_ piece: Data) throws -> String {
+                    pieces += 1
+                    if pieces > 2 { throw SpeechProblem.offline }
+                    return "So far"
+                }
+                func finish() async throws -> String { "" }
+                func cancel() {}
+            }
+            let page = dictation(SpeechEngines(supported: { known }, installed: { _ in true }, device: { first, _ in (Failing(), [first]) }, permission: { nil }, online: { _ in .failure(.failed) }))
+            let name = UUID().uuidString, sound = Data(count: 320).base64EncodedString()
+            _ = await page.answer(["action": "listen", "id": name])
+            var replies: [Any] = []
+            for _ in 0..<4 {
+                let reply = await page.answer(["action": "audio", "id": name, "audio": sound])
+                replies.append(try reply.map { try JSONSerialization.jsonObject(with: Data($0.utf8)) } ?? "nobody")
+            }
+            result["replies"] = replies
             result["engines"] = ["answers": answers, "asked": [quiet, asked], "tried": tried, "words": [words, done, stranger], "info": [info.choice, info.mine, info.all.count, info.device] as [Any]] as [String: Any]
         }
+        result["native"] = try await native()
         print(String(data: try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]), encoding: .utf8)!)
     }
 }

@@ -13,16 +13,23 @@ struct Popup: Identifiable {
     let coordinator: WorkspaceCoordinator
 }
 
-@available(macOS 26, iOS 26, *)
 @MainActor
 private final class SpeechBridge: NSObject, WKScriptMessageHandlerWithReply {
-    let speech = AppleSpeech()
+    private let dictation = Dictation(engines: .apple)
+    /// For a page from before decision 0301.
+    private var older: AnyObject?
     let host: HostRecord
     weak var view: WKWebView?
 
     init(host: HostRecord, view: WKWebView) {
         self.host = host
         self.view = view
+        if #available(macOS 26, iOS 26, *) { older = AppleSpeech() }
+    }
+
+    func cancel() {
+        dictation.cancel()
+        if #available(macOS 26, iOS 26, *) { (older as? AppleSpeech)?.cancel() }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
@@ -37,9 +44,28 @@ private final class SpeechBridge: NSObject, WKScriptMessageHandlerWithReply {
               AppModel.shared.webView === view, AppModel.shared.store.selectedID == host.id,
               let body = message.body as? [String: String] else { replyHandler(nil, "refused"); return }
         Task { @MainActor in
-            do { replyHandler(try await speech.handle(body), nil) }
+            if body["action"] == "settings" { SpeechSettings.open(body["pane"] == "speech"); replyHandler("", nil); return }
+            if let answer = await dictation.answer(body) { replyHandler(answer, nil); return }
+            guard #available(macOS 26, iOS 26, *), let older = older as? AppleSpeech else {
+                if body["action"] == "status" { replyHandler("unsupported", nil) } else { replyHandler(nil, "speech unavailable") }
+                return
+            }
+            do { replyHandler(try await older.handle(body), nil) }
             catch { replyHandler(nil, "speech unavailable") }
         }
+    }
+}
+
+/// The page of the system's settings where a refused permission is given.
+enum SpeechSettings {
+    static func open(_ speech: Bool) {
+        #if os(iOS)
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+        #else
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(speech ? "Privacy_SpeechRecognition" : "Privacy_Microphone")") else { return }
+        NSWorkspace.shared.open(url)
+        #endif
     }
 }
 
@@ -157,11 +183,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             self.probe = probe
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
             view.configuration.userContentController.addScriptMessageHandler(probe, contentWorld: .page, name: NativeProbe.handlerName)
-            if #available(macOS 26, iOS 26, *), !offline, host.kind == .thisMac || host.kind == .remote,
+            if !offline, host.kind == .thisMac || host.kind == .remote,
                host.origin.scheme == "https" || HostAddress.isLoopback(host.origin),
                (Bundle.main.object(forInfoDictionaryKey: "OXLocalSpeech") as? String)?.uppercased() == "YES" {
                 let bridge = SpeechBridge(host: host, view: view)
-                cancelSpeech = bridge.speech.cancel
+                cancelSpeech = bridge.cancel
                 view.configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: Self.speechName)
             }
             // Decision 0107 (2d-2): a computer's page shows a Space page it keeps in the app's own viewer.
@@ -678,7 +704,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             \(WorkspacePaint.enabled && host.kind == .remote && !isPopup && !offline ? "update() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage('update'); }," : "")
             ...(\(leave) ? { leave() { handler.postMessage({ action: "leave" }); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeProbe ? { probe() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage({}); } } : {}),
-            ...(window.webkit.messageHandlers.\(Self.speechName) ? { speech(input) { return window.webkit.messageHandlers.\(Self.speechName).postMessage(input); } } : {}),
+            ...(window.webkit.messageHandlers.\(Self.speechName) ? { speechAll: true, speech(input) { return window.webkit.messageHandlers.\(Self.speechName).postMessage(input); } } : {}),
             ...(window.webkit.messageHandlers.\(NativeKept.handlerName) ? { keptViewer: Object.freeze((() => {
               const ask = (action, extra) => window.webkit.messageHandlers.\(NativeKept.handlerName).postMessage(Object.assign({ action }, extra || {}));
               return { \(NativeKept.portable(host) ? "portable: true, portableVersion: 2, portableVersions: Object.freeze([2, 3]), discard(id) { return ask('discard', { id: String(id) }); }," : "")

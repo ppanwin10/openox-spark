@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { duplex, fixture, hear, shot, simulatedSpeech, tracks, type Fixture } from "./fixtures/model-browser";
 import { callTool, lastUser, newChat, useModel, view, working, type Model } from "./fixtures/held-model";
+import { holdMicrophone } from "./fixtures/speaking";
 
 // Decision 0120 (SR-P1): the chat's composer while the run is the person's own, on the Mac browser and a paired phone, at 1280 and 390, English light and Chinese dark, with a fake provider as
 // the scripted model: Send goes to the run, "Send after it finishes" waits as in 0098, the bubble reads "Sent to the run" with Cancel and turns into the person's message when the run reads it.
@@ -25,9 +26,17 @@ const speech = { ...on, OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX
 const automatic = { ...speech, OPENOX_LOCAL_SPEECH: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
 const liveGates = { ...automatic, OPENOX_NATIVE_APPS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_LIVE_TALK: "1" };
 
+/** Talk, from where it is without holding the microphone: + on a phone, the header of a wide window. */
+const openTalk = async (page: Page) => {
+  if (page.viewportSize()!.width >= 900) { await page.getByTestId("chat-talk").click(); return; }
+  await page.getByTestId("attach").click();
+  await page.getByTestId("plus-talk").click();
+};
+/** The words are in the message box while they are spoken (decision 0301). */
+const spoken = (page: Page, text: string) => page.waitForFunction(value => document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')!.value === value, text, { timeout: 5000 });
+const keepWords = async (page: Page) => { await page.getByTestId("dictation-done").click(); await page.getByTestId("dictation-cancel").waitFor({ state: "detached" }); };
 const openLive = async (page: Page) => {
-  await page.getByTestId("dictate").click();
-  await page.getByTestId("voice-talk").click();
+  await openTalk(page);
   await page.getByTestId("talk-start").waitFor();
   expect(await page.getByTestId("talk-handsfree").count()).toBe(1);
   expect(await tracks(page)).toBe(0);
@@ -136,6 +145,8 @@ test("VT-18b/19b a working call mutes on typing, End preserves accepted work, St
       expect(done.busy).toBe(false);
       expect(JSON.stringify(model.requests.at(-1))).toContain("Use blue instead.");
       expect(await box(page).inputValue()).toBe("From the keyboard");
+      // The page has seen the end too.
+      await page.waitForFunction(() => /Answer \d/.test(document.querySelector('[data-testid="transcript"]')!.textContent!) && !document.querySelector('[data-testid="working"]')?.getClientRects().length);
       await openLive(page);
       await page.getByTestId("talk-handsfree").click();
       await page.getByTestId("talk-mute").waitFor();
@@ -383,7 +394,7 @@ const nativeSpeech = async (page: Page, available = true, mixed = false) => {
   }, { ready: available, mixed });
 };
 
-test("VT-45/47 Automatic reviews Mandarin and English together without a language switch or audio fallback", async () => {
+test("VT-45/47 an app that listens for two languages at once does so in Talk and in the message box, without a language switch, a second recognizer or an upload", async () => {
   await fixture(async f => {
     const model = await useModel(f);
     for (const phone of [true, false]) {
@@ -397,13 +408,14 @@ test("VT-45/47 Automatic reviews Mandarin and English together without a languag
         await nativeSpeech(page, true, true);
         await box(page).fill("Draft.");
         const voice = async (action: string) => {
-          await page.getByTestId("dictate").click();
+          await holdMicrophone(page, phone);
           await page.getByTestId(`voice-${action}`).click();
         };
         await voice("talk");
         const strip = page.getByTestId("talk-strip");
         await page.getByTestId("talk-start").waitFor();
-        expect(await strip.innerText()).toMatch(phone ? /Mandarin and English/ : /普通话.*英语/);
+        expect(await strip.innerText()).toMatch(phone ? /stays on it/ : /不会离开/);
+        expect(await strip.innerText()).not.toMatch(/Mandarin|English|普通话|英语/);
         expect(await page.evaluate(() => Reflect.get(window, "__local").requests)).toBe(0);
         await shot(page, `vt45-ready-${phone ? "phone" : "mac"}`);
         await page.getByTestId("talk-start").click();
@@ -424,34 +436,37 @@ test("VT-45/47 Automatic reviews Mandarin and English together without a languag
         expect(lastUser(model.requests.at(-1)!)).toBe(edited);
         await page.getByTestId("talk-close").click();
         expect(await box(page).inputValue()).toBe("Draft.");
-        for (const silent of [false, true]) {
-          await page.evaluate(value => { Reflect.get(window, "__local").silent = value; }, silent);
-          await voice("dictate");
-          await page.getByTestId("recording-heard").filter({ hasText: "Unconfirmed words" }).waitFor();
-          await page.getByTestId("dictation-stop").click();
-          await page.getByTestId("recording").waitFor({ state: "detached" });
-          expect(await box(page).inputValue()).toBe("Draft. " + final);
-        }
+        await page.getByTestId("dictate").click();
+        await spoken(page, "Draft. Unconfirmed words");
+        await keepWords(page);
+        expect(await box(page).inputValue()).toBe("Draft. " + final);
+        // A recognizer that has nothing to say at the end doesn't take back what it said.
+        await page.evaluate(() => { Reflect.get(window, "__local").silent = true; });
+        await page.getByTestId("dictate").click();
+        await spoken(page, "Draft. " + final + "Unconfirmed words");
+        await keepWords(page);
+        expect(await box(page).inputValue()).toBe("Draft. " + final + "Unconfirmed words");
         await page.evaluate(() => { Reflect.get(window, "__local").rejectStart = true; });
-        await voice("dictate");
-        await page.waitForFunction(() => Reflect.get(window, "__local").cancels > 0);
+        await page.getByTestId("dictate").click();
+        await page.locator(".toast").waitFor();
+        await page.getByTestId("dictation-cancel").waitFor({ state: "detached" });
         expect(await page.evaluate(() => {
           const local = Reflect.get(window, "__local");
           return [local.starts, local.requests, local.stream.active, Reflect.get(window, "__speech").starts];
-        })).toEqual([["mixed", "mixed", "mixed", "mixed"], 3, false, 0]);
+        })).toEqual([["mixed", "mixed", "mixed", "mixed"], 4, false, 0]);
         expect(uploads).toEqual([]);
         expect(model.requests).toHaveLength(before + 1);
         await voice("settings");
         const choice = page.getByTestId("voice-input-auto");
         await choice.waitFor();
-        expect(await choice.innerText()).toMatch(phone ? /Mandarin and English/ : /普通话.*英语/);
+        expect(await choice.innerText()).toMatch(phone ? /stays on it/ : /不会离开/);
         await shot(page, `vt45-settings-${phone ? "phone" : "mac"}`);
       } finally { await page.context().close(); }
     }
   }, automatic);
 }, 100_000);
 
-test("VT-27/31 Voice opens by keyboard without listening, uses installed speech and writes only the reviewed words", async () => {
+test("VT-27/31 the microphone's menu opens Talk without listening; it uses installed speech and writes only the reviewed words", async () => {
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f);
     const page = await open(f, f.mac, 1280, chat);
@@ -466,23 +481,19 @@ test("VT-27/31 Voice opens by keyboard without listening, uses installed speech 
         await box(page).fill(draft);
         expect(await voice.evaluate(el => {
           const mic = el.querySelector("svg")!.getBoundingClientRect(), button = el.getBoundingClientRect();
-          const label = document.createRange();
-          label.selectNodeContents(el.lastChild!);
-          return { desktop: document.documentElement.hasAttribute("data-desktop-shell"), glyph: mic.width >= 16,
-            padded: mic.left - button.left >= 10 && button.right - label.getBoundingClientRect().right >= 10,
+          return { desktop: document.documentElement.hasAttribute("data-desktop-shell"), glyph: mic.width >= 16, square: Math.abs(button.width - button.height) <= 1,
             clear: button.right < document.querySelector('[data-testid="send"]')!.getBoundingClientRect().left };
-        })).toEqual({ desktop: true, glyph: true, padded: true, clear: true });
+        })).toEqual({ desktop: true, glyph: true, square: true, clear: true });
       }
-      expect(await voice.innerText()).toContain("Voice");
-      await voice.press("Enter");
+      expect(await voice.getAttribute("aria-label")).toBe("Speech to text");
+      await holdMicrophone(page, false);
       const menu = page.getByRole("menu");
-      expect(await menu.innerText()).toContain("Speech to text");
-      expect(await menu.innerText()).toContain("draft");
+      expect(await menu.innerText()).toContain("Automatic");
       expect(await menu.innerText()).toContain("Talk");
       await shot(page, "vt31-menu");
       await page.keyboard.press("Escape");
       expect(await voice.evaluate(el => el === document.activeElement)).toBe(true);
-      await voice.click();
+      await holdMicrophone(page, false);
       await page.getByTestId("voice-talk").click();
       const strip = page.getByTestId("talk-strip");
       await page.locator(".talk-strip:not([data-state='checking'])[data-state]").waitFor();
@@ -515,7 +526,7 @@ test("VT-27/31 Voice opens by keyboard without listening, uses installed speech 
       expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
       expect(uploads).toEqual([]);
       await page.getByTestId("talk-close").click();
-      await voice.click();
+      await holdMicrophone(page, false);
       await page.getByTestId("voice-settings").click();
       const choice = page.getByTestId("voice-input-auto");
       await choice.waitFor();
@@ -527,19 +538,16 @@ test("VT-27/31 Voice opens by keyboard without listening, uses installed speech 
   }, automatic);
 }, 90_000);
 
-test("VT-28 unavailable language asks before service use on phone, never changes Automatic or converts a provider choice", async () => {
+test("VT-28 a browser without speech of its own on the device: Talk asks before each use of its service, the message box once; Automatic and a chosen provider stay as they are", async () => {
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f);
     await f.json("/api/voice-input", "PUT", { engine: "auto" });
     const page = await open(f, f.phone, 375, chat, { dark: true, touch: true, language: "zh" });
     try {
-      await nativeSpeech(page, false);
+      await simulatedSpeech(page);
       const starts = () => page.evaluate(() => Reflect.get(window, "__speech").starts);
       await box(page).fill("保留草稿");
-      const voice = page.getByTestId("dictate");
-      expect(await voice.innerText()).toContain("语音");
-      await voice.tap();
-      expect(await page.getByTestId("voice-dictate").innerText()).toContain("语音转文字");
+      await holdMicrophone(page, true);
       expect(await page.getByTestId("voice-talk").innerText()).toContain("语音对话");
       const menu = page.getByRole("menu");
       await menu.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished.then(() => true))));
@@ -552,7 +560,7 @@ test("VT-28 unavailable language asks before service use on phone, never changes
       await page.getByTestId("voice-talk").tap();
       const strip = page.getByTestId("talk-strip");
       await page.locator(".talk-strip[data-state]").waitFor();
-      expect(await strip.innerText()).toContain("语音服务");
+      expect(await strip.innerText()).toMatch(/Google.*Apple/);
       const once = page.getByTestId("talk-service");
       expect(await once.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
       expect(await starts()).toBe(0);
@@ -561,16 +569,16 @@ test("VT-28 unavailable language asks before service use on phone, never changes
       await page.getByTestId("talk-finish").waitFor();
       expect(await starts()).toBe(1);
       await page.getByTestId("talk-cancel").tap();
-      await voice.tap();
-      await page.getByTestId("voice-dictate").tap();
+      await page.getByTestId("dictate").tap();
       await page.getByTestId("speech-consent").waitFor({ timeout: 5000 });
       await shot(page, "vt28-consent");
       await page.getByTestId("dialog-cancel").tap();
       expect(await starts()).toBe(1);
+      expect(await box(page).inputValue()).toBe("保留草稿");
       expect((await f.json("/api/voice-input")).engine).toBe("auto");
       await page.evaluate(() => { location.hash = "#/settings/voiceinput"; });
       await page.getByTestId("voice-input-auto").waitFor();
-      expect(await page.getByTestId("voice-input-auto").innerText()).toContain("中文");
+      expect(await page.getByTestId("voice-input-auto").innerText()).toMatch(/Google.*Apple/);
       expect(await page.getByTestId("voice-input-gemini").innerText()).toContain("听写");
       expect(await setupContrast(page)).toBeGreaterThanOrEqual(4.5);
       await shot(page, "vt28-settings");
@@ -592,23 +600,16 @@ test("VT-29 local dictation finishes, fails closed after audio errors, and relea
     const page = await open(f, f.mac, 1280, chat);
     try {
       await nativeSpeech(page);
-      const dictate = async () => {
-        await page.getByTestId("dictate").click();
-        await page.getByTestId("voice-dictate").click({ timeout: 3000 });
-      };
       await box(page).fill("Draft.");
-      await dictate();
-      await page.getByTestId("recording-heard").filter({ hasText: "Write a note" }).waitFor({ timeout: 5000 });
-      expect(await page.getByTestId("dictation-send").count()).toBe(0);
-      expect(await page.getByTestId("dictation-stop").innerText()).toBe("Insert");
-      await shot(page, "vt31-insert");
-      await page.getByTestId("dictation-stop").click();
-      await page.getByTestId("recording").waitFor({ state: "detached" });
+      await page.getByTestId("dictate").click();
+      await spoken(page, "Draft. Write a note");
+      await keepWords(page);
       expect(await box(page).inputValue()).toBe("Draft. Write a note. The train leaves at two.");
       await page.evaluate(() => { Reflect.get(window, "__local").fail = true; });
-      await dictate();
+      await page.getByTestId("dictate").click();
       await page.waitForFunction(() => Reflect.get(window, "__local").cancels > 0);
-      await page.getByTestId("recording").waitFor({ state: "detached" });
+      await page.getByTestId("dictation-cancel").waitFor({ state: "detached" });
+      expect(await box(page).inputValue()).toBe("Draft. Write a note. The train leaves at two.");
       expect(await page.evaluate(() => Reflect.get(window, "__local").stream.active)).toBe(false);
       await page.evaluate(() => { Reflect.get(window, "__local").delay = true; });
       await page.getByTestId("chat-talk").click();
@@ -654,7 +655,6 @@ test("VT-28/29 enforce local browser speech; an unsupported browser or failed pr
       await page.getByTestId("talk-close").click();
       await page.route("**/api/media/dictation?*", route => route.fulfill({ status: 503, json: { error: "Unavailable" } }));
       await page.getByTestId("dictate").click();
-      await page.getByTestId("voice-dictate").click();
       await page.getByTestId("toast-error").waitFor({ timeout: 4000 });
       expect(await page.evaluate(() => Reflect.get(window, "recorded"))).toBeUndefined();
       expect(model.requests).toHaveLength(0);
@@ -674,13 +674,17 @@ test("VT-31b a working chat keeps its multiline draft clear of Voice in landscap
       const draft = "这是另一条消息。\n留着等会儿再发。";
       await box(page).fill(draft);
       await page.getByTestId("send-after").waitFor();
-      await page.getByTestId("dictate").tap();
+      await holdMicrophone(page, true);
       expect(await page.getByTestId("voice-talk").innerText()).toContain("当前任务");
       await shot(page, "vt31b-landscape");
       const geometry = await page.getByRole("menu").evaluate(node => {
         const popup = node.getBoundingClientRect(), composer = document.querySelector('[data-testid="composer"]')!.getBoundingClientRect();
-        return { gap: composer.top - popup.bottom, visible: popup.top >= 8 && node.scrollHeight <= node.clientHeight &&
-          [...node.querySelectorAll("button")].every(item => item.getBoundingClientRect().height >= 44) };
+        // There is room for three rows; the rest can be scrolled to.
+        const rows = [...node.querySelectorAll("button")], last = rows.at(-1)!;
+        last.scrollIntoView({ block: "nearest" });
+        const seen = last.getBoundingClientRect();
+        node.scrollTop = 0;
+        return { gap: composer.top - popup.bottom, visible: popup.top >= 8 && seen.top >= popup.top && seen.bottom <= popup.bottom && rows.every(item => item.getBoundingClientRect().height >= 44) };
       });
       expect(geometry.gap).toBeGreaterThanOrEqual(7);
       expect(geometry.visible).toBe(true);
@@ -709,8 +713,7 @@ test("VT-32 Voice offers Talk before the first Main or side message, reserves on
         await nativeSpeech(page);
         await box(page).fill("Not part of my request");
         const choose = async () => {
-          await page.getByTestId("dictate").click();
-          expect(await page.getByTestId("voice-talk").count()).toBe(1);
+          await holdMicrophone(page, main);
           await page.getByTestId("voice-talk").click();
           await page.getByTestId("talk-start").waitFor({ timeout: 5000 });
         };
@@ -748,8 +751,8 @@ test("VT-32 a first spoken request cannot take over a Main chat started elsewher
     const page = await f.open(f.phone, 390, { touch: true, hash: "#/main" });
     try {
       await nativeSpeech(page);
-      await page.getByTestId("dictate").tap();
-      expect(await page.getByTestId("voice-talk").count()).toBe(1);
+      await holdMicrophone(page, true);
+      await page.getByTestId("voice-talk").waitFor();
       await page.getByTestId("voice-talk").tap();
       await page.getByTestId("talk-start").waitFor();
       const chat = (await f.json("/api/conversations/main", "POST", {})).id;

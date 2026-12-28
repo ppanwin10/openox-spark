@@ -86,6 +86,8 @@
 	<string>OpenOx uses the microphone when you talk to your agent.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>OpenOx saves images you download from your workspace to Photos.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>OpenOx writes what you say into your message.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

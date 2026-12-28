@@ -1,6 +1,306 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Listening…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在听…"
+          }
+        }
+      }
+    },
+    "Spoken language": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说话的语言"
+          }
+        }
+      }
+    },
+    "More languages and settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多语言和设置"
+          }
+        }
+      }
+    },
+    "Chinese (Mandarin)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中文（普通话）"
+          }
+        }
+      }
+    },
+    "this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone "
+          }
+        }
+      }
+    },
+    "this Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac "
+          }
+        }
+      }
+    },
+    "Automatic follows the keyboard you use.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动会跟着你用的键盘走。"
+          }
+        }
+      }
+    },
+    "Tap the microphone and speak: your words appear in the message box. Hold it to change the language.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点一下麦克风就开始听，你说的话会直接出现在输入框里。按住麦克风可以换语言。"
+          }
+        }
+      }
+    },
+    "Click the microphone and speak: your words appear in the message box. Right-click it to change the language.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点一下麦克风就开始听，你说的话会直接出现在输入框里。右键点麦克风可以换语言。"
+          }
+        }
+      }
+    },
+    "Recognized on %@. Your voice stays on it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "就在%@上识别，声音不会离开本机。"
+          }
+        }
+      }
+    },
+    "Recognized by Apple, which may receive your voice.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 Apple 识别，声音可能会发给 Apple。"
+          }
+        }
+      }
+    },
+    "Speech can’t be recognized on %@ yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@还不能识别语音。"
+          }
+        }
+      }
+    },
+    "In Settings › Apps › OpenOx, turn on Microphone to speak your message.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去「设置 › App › OpenOx」打开「麦克风」，就能说话输入。"
+          }
+        }
+      }
+    },
+    "In System Settings › Privacy & Security › Microphone, turn on OpenOx to speak your message.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去「系统设置 › 隐私与安全性 › 麦克风」打开 OpenOx，就能说话输入。"
+          }
+        }
+      }
+    },
+    "In Settings › Apps › OpenOx, turn on Speech Recognition to speak your message.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去「设置 › App › OpenOx」打开「语音识别」，就能说话输入。"
+          }
+        }
+      }
+    },
+    "In System Settings › Privacy & Security › Speech Recognition, turn on OpenOx to speak your message.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去「系统设置 › 隐私与安全性 › 语音识别」打开 OpenOx，就能说话输入。"
+          }
+        }
+      }
+    },
+    "In Settings › General › Keyboard, turn on Enable Dictation to speak your message.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去「设置 › 通用 › 键盘」打开「启用听写」，就能说话输入。"
+          }
+        }
+      }
+    },
+    "In System Settings › Keyboard, turn on Dictation to speak your message.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去「系统设置 › 键盘」打开「听写」，就能说话输入。"
+          }
+        }
+      }
+    },
+    "Speech recognition isn’t allowed on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@不允许使用语音识别。"
+          }
+        }
+      }
+    },
+    "%@ needs an internet connection, and there is none right now.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "识别%@需要联网，现在连不上。"
+          }
+        }
+      }
+    },
+    "Speech recognition needs an internet connection, and there is none right now.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音识别需要联网，现在连不上。"
+          }
+        }
+      }
+    },
+    "Your language can’t be recognized here yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里还不能识别你的语言。"
+          }
+        }
+      }
+    },
+    "Speech recognition didn’t start, so tap the microphone again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音识别没能启动，再点一次麦克风试试。"
+          }
+        }
+      }
+    },
+    "The microphone can’t be used right now; another app may have it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "麦克风现在用不了，可能正被别的 App 占着。"
+          }
+        }
+      }
+    },
+    "Didn’t catch that. Try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没听清，再说一次吧。"
+          }
+        }
+      }
+    },
+    "Speech recognition stopped. Your words are kept.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "识别中断了，说过的话都还在。"
+          }
+        }
+      }
+    },
+    "That was five minutes, the most at a time. Your words are in the box.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一次最多听 5 分钟，先停在这里，字都在框里。"
+          }
+        }
+      }
+    },
+    "Nothing was heard for a minute, so listening stopped.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一分钟没听到说话，先停了。"
+          }
+        }
+      }
+    },
+    "Speak, review the words, then send. Your draft stays separate.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说完先核对文字，再发送。不会动你的草稿。"
+          }
+        }
+      }
+    },
+    "Speech recognition was interrupted. Nothing was sent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音识别中断了，什么都没发送。"
+          }
+        }
+      }
+    },
     "look.not-met": {
       "localizations": {
         "en": {
@@ -1601,16 +1901,6 @@
         }
       }
     },
-    "Add to your draft": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "添加到消息草稿"
-          }
-        }
-      }
-    },
     "Address, like https://my-mac.example.ts.net": {
       "localizations": {
         "zh-Hans": {
@@ -2337,16 +2627,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "自动帮助"
-          }
-        }
-      }
-    },
-    "Automatic recognizes %@ on this device. Audio stays here.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动模式会在本机识别%@，音频不会离开这台设备。"
           }
         }
       }
@@ -7358,16 +7638,6 @@
         }
       }
     },
-    "Insert": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "插入"
-          }
-        }
-      }
-    },
     "Install software": {
       "localizations": {
         "zh-Hans": {
@@ -7883,16 +8153,6 @@
         }
       }
     },
-    "Listening on this device…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在本机听写…"
-          }
-        }
-      }
-    },
     "Load more": {
       "localizations": {
         "zh-Hans": {
@@ -7929,16 +8189,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在加载用量…"
-          }
-        }
-      }
-    },
-    "Local recognition is unavailable or was interrupted. No audio was sent.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本机语音识别暂不可用或已中断。没有上传任何音频。"
           }
         }
       }
@@ -8679,16 +8929,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "在电脑上打开 OpenOx，选择「配对新设备」，然后在这里扫描它显示的二维码。在家时 iPhone 通过同一个 Wi-Fi 连接；在其他地方则通过 Tailscale。"
-          }
-        }
-      }
-    },
-    "On-device speech recognition isn’t available for %@ here.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台设备暂不支持在本机识别%@。"
           }
         }
       }
@@ -10398,26 +10638,6 @@
         }
       }
     },
-    "Recognize on this device and add the words to your draft. Nothing is sent.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在本机将语音转成文字，插入草稿，不会自动发送。"
-          }
-        }
-      }
-    },
-    "Recognize on this device, review the words, then send. Your draft stays separate.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在本机识别语音，确认文字后再发送。原草稿会保留。"
-          }
-        }
-      }
-    },
     "Reconnect to review this task before sending.": {
       "localizations": {
         "zh-Hans": {
@@ -11374,16 +11594,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "单独设置的规则仍然有效。连接应用并不意味着允许助手使用它。"
-          }
-        }
-      }
-    },
-    "Speech recognition for %@ isn’t installed on this device.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台设备尚未安装%@的语音识别资源。"
           }
         }
       }
@@ -13524,16 +13734,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "助理会做的事"
-          }
-        }
-      }
-    },
-    "You can mix Mandarin and English. Audio stays on this device.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可以混合说普通话和英语。音频只在本机处理。"
           }
         }
       }

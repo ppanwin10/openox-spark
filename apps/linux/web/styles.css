@@ -4594,12 +4594,23 @@ button.away-banner-text { cursor: pointer; }
   .control-agent-row:has(.viewer-talk) .viewer-talk { margin-left: auto; }
 }
 .control-agent-hint { margin: 0 0 2px; font-size: 13px; line-height: 17px; color: rgb(255 255 255 / 0.72); }
-:root[data-local-speech] .shell .composer .icon-button.voice-entry {
-  display: inline-flex; align-items: center; justify-content: center; width: auto; height: 36px; gap: 5px; flex: none;
-  min-width: max-content; padding-inline: 12px; border-radius: 999px; font: 500 14px/20px var(--font); color: var(--text); white-space: nowrap;
+/* Decision 0301: the message box while someone speaks: × in place of +, the waveform and ✓ in place of the microphone and Send, in the same row and height */
+:root[data-local-speech] .shell .composer .composer-row.listening .composer-controls > :is(.composer-attach, .composer-mic, .send-button:not(.dictation-done)) { display: none; }
+:root[data-local-speech] .composer:has(.composer-row.listening) { width: 100%; }
+:root[data-local-speech] .composer-mic { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+/* It works without the Host */
+:root[data-local-speech][data-host-away] .composer-mic { opacity: 1; }
+.composer .dictation-cancel { flex: none; color: var(--text-secondary); }
+.wave { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 3px; width: 72px; height: 44px; margin-inline: 4px; overflow: hidden; }
+.wave > i { flex: none; width: 3px; height: 26px; border-radius: 2px; background: var(--accent); transition: transform 0.09s linear; }
+.dictation-done .spinner { border-color: rgb(255 255 255 / 0.35); border-top-color: #FFFFFF; }
+@media (min-width: 900px) { .wave { width: 120px; } }
+@media (max-width: 899px) {
+  :root[data-app-shell] .shell.app-shell .composer[data-expanded] .composer-row.listening .composer-controls { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "text text text" "plus wave send"; }
+  :root[data-app-shell] .shell.app-shell .composer[data-expanded] .dictation-cancel { grid-area: plus; }
+  :root[data-app-shell] .shell.app-shell .composer[data-expanded] .wave { grid-area: wave; width: auto; }
 }
-:root[data-local-speech] .voice-entry[aria-expanded="true"] { background: var(--active); }
-:root[data-local-speech] .voice-insert { flex: none; min-height: 36px; padding-inline: 16px; }
+@media (prefers-reduced-motion: reduce) { .wave > i { transition: none; } }
 :root[data-local-speech] .menu.voice-menu { width: min(296px, calc(100vw - 24px)); box-sizing: border-box; transition-property: none; }
 :root[data-local-speech] .menu.voice-menu .menu-item {
   min-height: 44px; height: auto; padding: 10px 12px; gap: 12px; color: var(--text); font: 500 15px/20px var(--font);
@@ -4611,9 +4622,6 @@ button.away-banner-text { cursor: pointer; }
     padding: 4px; margin-left: calc(0px - env(safe-area-inset-right, 0px)); }
   :root[data-local-speech] .menu.voice-menu > hr { margin-block: 2px; }
   :root[data-local-speech] .voice-menu small { display: inline; margin: 0 0 0 12px; }
-}
-@media (pointer: coarse) {
-  :root[data-local-speech] .shell .composer .icon-button.voice-entry, :root[data-local-speech] .voice-insert { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   :root[data-local-speech] .voice-menu { animation: none; }
@@ -4709,7 +4717,7 @@ button.away-banner-text { cursor: pointer; }
 :root[data-desktop-shell] .shell.app-shell .composer { box-sizing: border-box; margin-inline: auto; max-width: 768px; border-radius: 29px;
   background: light-dark(#F1F1F1, #323232); border: none; box-shadow: none; padding-inline: 12px; backdrop-filter: none; -webkit-backdrop-filter: none; }
 :root[data-desktop-shell] .shell.app-shell .composer-controls { min-height: 58px; }
-:root[data-desktop-shell] .shell.app-shell .composer .icon-button:where(:not(.voice-entry)) { width: 34px; height: 34px; }
+:root[data-desktop-shell] .shell.app-shell .composer .icon-button { width: 34px; height: 34px; }
 :root[data-desktop-shell] .shell.app-shell .composer .send-button:not([hidden]) { display: grid; width: 32px; height: 32px; padding: 0; background: var(--accent); }
 :root[data-desktop-shell] .shell.app-shell .composer .send-button:disabled { opacity: .5; }
 :root[data-desktop-shell] .shell.app-shell .muse-chat-header { top: 12px; right: 12px; }

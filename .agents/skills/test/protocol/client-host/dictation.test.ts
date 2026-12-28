@@ -6,10 +6,10 @@ import { ROOT } from "../../../../lib.ts";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { fixture, shot, unnamed, type Fixture } from "./fixtures/model-browser";
 import { lastUser, newChat, useModel } from "./fixtures/held-model";
-import { appSpeech, browserSpeech, desktop, does, heard, openChat, phone, seen, set, wave, type Look } from "./fixtures/speaking";
+import { appSpeech, browserSpeech, desktop, does, heard, holdMicrophone, openChat, phone, seen, set, wave, type Look } from "./fixtures/speaking";
 
-// Decision 0301: a tap on the microphone and the message box listens; the words appear in it as they are spoken, in any language; ✓ keeps them and × puts the box back (STT-01–STT-36).
-const gates = { OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
+// Decision 0301: a tap on the microphone and the message box listens; the words appear in it as they are spoken, in any language; ✓ keeps them and × puts the box back (STT-01–STT-37).
+const gates = { OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1", OPENOX_PROMPT_CLARITY: "0", OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1", OPENOX_LOCAL_SPEECH: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
 const looks: Look[] = [phone, desktop];
 const field = (page: Page) => page.getByTestId("composer-input");
@@ -21,6 +21,8 @@ const say = async (page: Page, words: string, whole = words) => { await set(page
 const live = (page: Page) => page.waitForFunction(() => Reflect.get(window, "__heard").pieces.length > 1, undefined, { timeout: 5000 });
 const asked = async (page: Page, action: string) => (await heard(page)).calls.filter(call => call.action === action);
 const note = (page: Page) => page.locator('[data-testid="toast-info"], [data-testid="toast-error"]');
+/** WebKit has Apple's names for the languages. */
+const apple = (name: string) => name.replace("English (US)", "English (United States)");
 const only = { name: "dictation" };
 type Chat = { page: Page; chat: number; look: Look; model: Awaited<ReturnType<typeof useModel>> };
 /** One chat in one look, in an app that has all of this. */
@@ -54,8 +56,9 @@ for (const look of looks) test(`STT-01 one tap and the message box listens, befo
   expect(now.text!.x).toBeLessThan(now.wave!.x);
   expect(now.wave!.x).toBeLessThan(now.done!.x);
   expect(now.done!.x + now.done!.width / 2).toBeLessThanOrEqual(now.box.right);
-  for (const button of [now.cancel!, now.done!]) expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(look.phone ? 40 : 32);
   await page.waitForTimeout(250);
+  const { cancel, done } = await seen(page);
+  for (const button of [cancel!, done!]) expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(look.phone ? 40 : 32);
   await shot(page, `stt01-listening-${look.name}`);
   answer(); await page.waitForFunction(() => !!Reflect.get(window, "__heard").letListen); await does(page, "letListen");
   await say(page, look.phone ? "帮我查一下明天的天气" : "Check the weather tomorrow");
@@ -72,8 +75,9 @@ test("STT-02 the waveform follows the voice: high when it is loud, flat when nob
   await page.waitForTimeout(700);
   const loud = await wave(page);
   await does(page, "loud", 0);
-  await page.waitForTimeout(3600);
-  const quiet = await wave(page);
+  await page.waitForTimeout(1800);
+  // The newest are on the right; the loud ones move out on the left.
+  const quiet = (await wave(page)).slice(-20);
   expect(Math.max(...loud)).toBeGreaterThan(0.6);
   expect(Math.max(...quiet)).toBeLessThan(0.2);
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -111,9 +115,9 @@ for (const look of looks) test(`STT-03 the words appear while they are spoken an
   expect(now.box.height).toBeGreaterThan(idle.box.height + 60);
   expect(now.card).toBe(look.phone);
   expect(await field(page).evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThanOrEqual(2);
-  // Under the words, the waveform has the row to itself.
-  if (look.phone) expect(now.wave!.width).toBeGreaterThan(200);
-  expect(now.wave!.y).toBeGreaterThan(now.text!.y);
+  // Under the words, the waveform has the row to itself; on a desktop it stays with the buttons.
+  if (look.phone) { expect(now.wave!.width).toBeGreaterThan(200); expect(now.wave!.y).toBeGreaterThan(now.text!.y); }
+  expect(Math.abs(now.wave!.y - now.done!.y)).toBeLessThanOrEqual(2);
   await shot(page, `stt03-long-${look.name}`);
 }), 60_000);
 
@@ -136,8 +140,22 @@ test("STT-04 what is said from the first moment is recognized, although the Host
   for (const [index, piece] of pieces.slice(1).entries()) expect(Math.abs(piece[0]! - pieces[index]![1]!)).toBeLessThan(12);
 }, { rising: true }), 60_000);
 
-for (const look of looks) test(`STT-05 ✓ keeps the words to be edited and sends nothing; they are sent with Send (${look.name})`, () => inApp(look, async (_f, { page, model }) => {
+test("STT-04b what is said right before ✓ is recognized too, also by an app that lags behind", () => inApp(phone, async (_f, { page }) => {
+  await set(page, { holdMic: true, lag: 250 });
+  await press(page, phone, "dictate");
+  await page.waitForTimeout(400); await does(page, "letMic");
+  await live(page); await say(page, "好");
+  await page.waitForTimeout(600);
+  await press(page, phone, "dictation-done");
+  await over(page);
+  const { pieces, finishedAfter } = await heard(page);
+  // The piece that wasn't full yet is there when the last words are asked for.
+  expect([pieces.length, pieces.at(-1)![2]! < 2048]).toEqual([finishedAfter!, true]);
+}), 60_000);
+
+for (const look of looks) test(`STT-05 ✓ keeps the words to be edited and sends nothing; they are sent with Send (${look.name})`, () => inApp(look, async (f, { page, model }) => {
   const zh = look.phone, words = zh ? "帮我订两张票" : "book two tickets", whole = zh ? "帮我订两张票。" : "Book two tickets.";
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   await press(page, look, "dictate");
   await listening(page); await live(page);
   await say(page, words);
@@ -153,18 +171,34 @@ for (const look of looks) test(`STT-05 ✓ keeps the words to be edited and send
   expect((await heard(page)).open).toBe(0);
   expect(await note(page).count()).toBe(0);
   expect(model.requests).toHaveLength(0);
-  await field(page).focus(); await page.keyboard.press("End"); await page.keyboard.type(zh ? "靠窗。" : " By the window.");
+  // On a computer one goes on typing. A phone's keyboard comes when it's asked for.
+  expect(now.focus).toBe(zh ? "" : "composer-input");
+  if (zh) { await field(page).focus(); await page.keyboard.press("End"); }
+  await page.keyboard.type(zh ? "靠窗。" : " By the window.");
   await shot(page, `stt05-kept-${look.name}`);
   await press(page, look, "send");
   const sent = whole + (zh ? "靠窗。" : " By the window.");
   await page.getByTestId("user-message").filter({ hasText: sent }).waitFor({ timeout: 5000 });
-  expect(model.requests.map(lastUser)).toContain(sent);
+  expect((await f.until(async () => model.requests.map(lastUser), requests => requests.includes(sent)))).toContain(sent);
+}), 60_000);
+
+test("STT-05b when the last words never come, ✓ ends it after a few seconds with the words that are there", () => inApp(phone, async (_f, { page }) => {
+  await press(page, phone, "dictate");
+  await listening(page);
+  await say(page, "明早八点出发");
+  await set(page, { slow: 60_000 });
+  await press(page, phone, "dictation-done");
+  await page.getByTestId("dictation-cancel").waitFor({ state: "detached", timeout: 9000 });
+  expect((await seen(page)).words).toBe("明早八点出发");
+  expect((await heard(page)).open).toBe(0);
 }), 60_000);
 
 for (const look of looks) test(`STT-06 × and Escape put the box back exactly as it was: its words, the cursor and its shape (${look.name})`, () => inApp(look, async (_f, { page, chat, model }) => {
   const draft = look.phone ? "买牛奶\n买面包" : "Buy milk\nBuy bread";
   await field(page).fill(draft);
   await field(page).evaluate(node => (node as HTMLTextAreaElement).setSelectionRange(3, 5));
+  // The box has taken its shape for two lines.
+  await page.waitForTimeout(300);
   const before = await seen(page);
   for (const way of ["cancel", "escape", "early"] as const) {
     await press(page, look, "dictate");
@@ -178,6 +212,7 @@ for (const look of looks) test(`STT-06 × and Escape put the box back exactly as
     }
     if (way === "escape") await page.keyboard.press("Escape"); else await press(page, look, "dictation-cancel");
     await over(page);
+    await page.waitForTimeout(250);
     expect(await seen(page)).toMatchObject({ words: draft, caret: [3, 5], card: before.card, box: before.box, hint: before.hint });
     expect((await heard(page)).open).toBe(0);
     await set(page, { words: "" });
@@ -189,6 +224,46 @@ for (const look of looks) test(`STT-06 × and Escape put the box back exactly as
   await page.evaluate(id => { location.hash = `#/c/${id}`; }, chat);
   await page.waitForFunction(text => document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')?.value === text, draft);
   expect(model.requests).toHaveLength(0);
+}), 60_000);
+
+test("STT-06b a short draft that became a card with the words is a single row again after ×; one that was a card already stays one", () => inApp(phone, async (_f, { page }) => {
+  await field(page).fill("买牛奶回家");
+  await page.waitForTimeout(300);
+  const before = await seen(page);
+  expect(before.card).toBe(false);
+  await press(page, phone, "dictate");
+  await listening(page);
+  await set(page, { words: "顺便再买一些面包鸡蛋和水果" });
+  await page.waitForFunction(() => document.querySelector('[data-testid="composer"]')!.hasAttribute("data-expanded"));
+  await press(page, phone, "dictation-cancel");
+  await over(page);
+  await page.waitForTimeout(300);
+  expect(await seen(page)).toMatchObject({ words: "买牛奶回家", card: false, box: before.box });
+  // It has been longer, and keeps the shape it had then.
+  await field(page).fill("买牛奶回家，顺便再买一些面包鸡蛋和水果，晚上做饭");
+  await page.waitForFunction(() => document.querySelector('[data-testid="composer"]')!.hasAttribute("data-expanded"));
+  await field(page).fill("买牛奶回家");
+  await page.waitForTimeout(300);
+  const card = await seen(page);
+  expect(card.card).toBe(true);
+  await press(page, phone, "dictate");
+  await listening(page);
+  await say(page, "再买面包", "买牛奶回家再买面包");
+  await press(page, phone, "dictation-cancel");
+  await over(page);
+  await page.waitForTimeout(300);
+  expect(await seen(page)).toMatchObject({ words: "买牛奶回家", card: true, box: card.box });
+}), 60_000);
+
+test("STT-06c × before the microphone has opened closes it as soon as it does", () => inApp(phone, async (_f, { page }) => {
+  await set(page, { holdMic: true });
+  await press(page, phone, "dictate");
+  await listening(page);
+  await press(page, phone, "dictation-cancel");
+  await over(page);
+  await does(page, "letMic");
+  await page.waitForTimeout(300);
+  expect([(await heard(page)).open, (await heard(page)).pieces.length, await note(page).count()]).toEqual([0, 0, 0]);
 }), 60_000);
 
 test("STT-07 the words go in at the cursor, with a space where the languages have one", () => inApp(desktop, async (_f, { page }) => {
@@ -216,20 +291,33 @@ for (const look of looks) test(`STT-08 tapping into the words or typing ends it 
   expect((await seen(page)).focus).toBe("composer-input");
   const words = look.phone ? "明天下午开会" : "Meeting tomorrow";
   await say(page, words);
-  await page.keyboard.type("!");
+  await page.keyboard.type(look.phone ? "！" : "!");
   await over(page);
   await set(page, { words: "Something else entirely" });
   await page.waitForTimeout(400);
-  expect((await seen(page)).words).toBe(words + "!");
+  expect((await seen(page)).words).toBe(words + (look.phone ? "！" : "!"));
   expect((await heard(page)).open).toBe(0);
   await set(page, { words: "" });
   await press(page, look, "dictate");
   await listening(page);
-  await say(page, look.phone ? "吧" : "then", look.phone ? "明天下午开会!吧" : "Meeting tomorrow! then");
+  await say(page, look.phone ? "别迟到" : "then", look.phone ? "明天下午开会！别迟到" : "Meeting tomorrow! then");
   if (look.phone) await field(page).tap(); else await field(page).click();
   await over(page);
-  expect((await seen(page)).words).toBe(look.phone ? "明天下午开会!吧" : "Meeting tomorrow! then");
+  expect((await seen(page)).words).toBe(look.phone ? "明天下午开会！别迟到" : "Meeting tomorrow! then");
   expect(await note(page).count()).toBe(0);
+}), 60_000);
+
+test("STT-08c words that are still coming in one after the other are all there at once when it ends", () => inApp(phone, async (_f, { page }) => {
+  await press(page, phone, "dictate");
+  await listening(page); await live(page);
+  const whole = "please remember to call the dentist and to buy milk bread and apples on the way home";
+  await page.evaluate(words => new Promise<void>(resolve => {
+    const field = document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')!;
+    Reflect.get(window, "__heard").words = words;
+    const watch = setInterval(() => { if (field.value && field.value.length < words.length) { clearInterval(watch); window.dispatchEvent(new Event("pagehide")); resolve(); } }, 4);
+  }), whole);
+  await over(page);
+  expect((await seen(page)).words).toBe(whole);
 }), 60_000);
 
 test("STT-08b letters that are still being composed aren't lost when the microphone is tapped", () => inApp(desktop, async (_f, { page }) => {
@@ -237,28 +325,35 @@ test("STT-08b letters that are still being composed aren't lost when the microph
   await field(page).focus();
   const keyboard = await page.context().newCDPSession(page);
   await keyboard.send("Input.imeSetComposition", { text: "ni hao", selectionStart: 6, selectionEnd: 6 });
+  await page.evaluate(() => document.addEventListener("compositionend", () => Reflect.set(window, "__settled", true)));
   await press(page, desktop, "dictate");
   await listening(page);
+  // The input method has let go of them, so it can't put something else in their place later.
+  expect(await page.evaluate(() => Reflect.get(window, "__settled"))).toBe(true);
   await say(page, "明天见", "ni hao 明天见");
   await press(page, desktop, "dictation-done");
   await over(page);
   expect((await seen(page)).words).toBe("ni hao 明天见");
 }), 60_000);
 
+test("STT-09 someone who is typing keeps the phone's keyboard, from the tap to ×", () => inApp(phone, async (_f, { page }) => {
+  await field(page).tap();
+  await page.keyboard.type("Draft");
+  await page.evaluate(() => { Reflect.set(window, "__left", 0); document.querySelector('[data-testid="composer-input"]')!.addEventListener("blur", () => Reflect.set(window, "__left", Reflect.get(window, "__left") + 1)); });
+  await press(page, phone, "dictate");
+  await listening(page);
+  await say(page, "明天", "Draft 明天");
+  await press(page, phone, "dictation-cancel");
+  await over(page);
+  expect([(await seen(page)).focus, (await seen(page)).words, await page.evaluate(() => Reflect.get(window, "__left"))]).toEqual(["composer-input", "Draft", 0]);
+}), 60_000);
+
 for (const look of looks) test(`STT-10 holding the microphone, or a right-click, offers the languages, Talk and the settings, and doesn't listen; the choice stays (${look.name})`, () => inApp(look, async (_f, { page }) => {
-  const mic = page.getByTestId("dictate"), zh = look.phone;
-  const hold = async () => {
-    if (!look.phone) { await mic.click({ button: "right" }); return; }
-    const at = await mic.evaluate(node => { const box = node.getBoundingClientRect(); return { clientX: box.x + 10, clientY: box.y + 10 }; }), touch = { pointerType: "touch", pointerId: 7, isPrimary: true, button: 0, bubbles: true, ...at };
-    await mic.dispatchEvent("pointerdown", touch);
-    await page.waitForTimeout(650);
-    await mic.dispatchEvent("pointerup", touch);
-    await mic.dispatchEvent("click", { bubbles: true, detail: 1 });
-  };
+  const zh = look.phone, hold = () => holdMicrophone(page, look.phone);
   await hold();
   const menu = page.getByRole("menu");
   await menu.waitFor();
-  expect((await menu.locator("button").allInnerTexts()).map(text => text.split("\n")[0])).toEqual(zh ? ["自动", "中文（普通话）", "英语（美国）", "语音对话", "更多语言和设置"] : ["Automatic", "Chinese (Mandarin)", "English (United States)", "Talk", "More languages and settings"]);
+  expect((await menu.locator("button").allInnerTexts()).map(text => apple(text.split("\n")[0]!))).toEqual(zh ? ["自动", "中文（普通话）", "英语（美国）", "语音对话", "更多语言和设置"] : ["Automatic", "Chinese (Mandarin)", "English (United States)", "Talk", "More languages and settings"]);
   expect(await page.getByTestId("speech-auto").getAttribute("aria-checked")).toBe("true");
   expect(await menu.evaluate(node => { const box = node.getBoundingClientRect(); return box.top >= 0 && box.left >= 0 && box.right <= innerWidth && box.bottom <= document.querySelector('[data-testid="composer"]')!.getBoundingClientRect().top + 1; })).toBe(true);
   await menu.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished.then(() => true))));
@@ -275,11 +370,26 @@ for (const look of looks) test(`STT-10 holding the microphone, or a right-click,
   expect(await page.getByTestId("voice-language").inputValue()).toBe("en-US");
 }), 60_000);
 
+test("STT-10b with a mouse, holding the button down offers them too", () => inApp(desktop, async (_f, { page }) => {
+  const mic = (await page.getByTestId("dictate").boundingBox())!;
+  await page.mouse.move(mic.x + mic.width / 2, mic.y + mic.height / 2);
+  await page.mouse.down();
+  await page.getByRole("menu").waitFor({ timeout: 3000 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(await page.getByRole("menu").count()).toBe(1);
+  expect((await heard(page)).asked).toBe(0);
+  await page.keyboard.press("Escape");
+  // The next click is an ordinary one.
+  await press(page, desktop, "dictate");
+  await listening(page);
+}), 60_000);
+
 for (const look of looks) test(`STT-11 Settings lists every language the device recognizes, says what the microphone does, and names no two languages as the only ones (${look.name})`, () => inApp(look, async (_f, { page }) => {
   await page.evaluate(() => { location.hash = "#/settings/voiceinput"; });
   const choice = page.getByTestId("voice-language"), zh = look.phone;
   await choice.waitFor();
-  expect((await choice.locator("option").allInnerTexts()).sort()).toEqual((zh ? ["自动", "阿拉伯语（沙特阿拉伯）", "英语（美国）", "法语（法国）", "日语（日本）", "中文（普通话）"]
+  expect((await choice.locator("option").allInnerTexts()).map(apple).sort()).toEqual((zh ? ["自动", "阿拉伯语（沙特阿拉伯）", "英语（美国）", "法语（法国）", "日语（日本）", "中文（普通话）"]
     : ["Automatic", "Arabic (Saudi Arabia)", "English (United States)", "French (France)", "Japanese (Japan)", "Chinese (Mandarin)"]).sort());
   expect(await choice.inputValue()).toBe("");
   const form = page.getByTestId("voice-input-settings");
@@ -335,7 +445,13 @@ for (const look of looks) test(`STT-12 a refused permission is one sentence that
   }
 }), 90_000);
 
-test("STT-12b the system's permission questions make the app inactive for a moment: that doesn't end what they are asked for", () => inApp(phone, async (_f, { page }) => {
+const hide = (page: Page) => page.evaluate(() => {
+  Object.defineProperty(document, "hidden", { configurable: true, value: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+});
+
+test("STT-12b the system's permission questions make the app inactive for a moment, and the page hears of it late: that doesn't end what they are asked for", () => inApp(phone, async (_f, { page }) => {
   await set(page, { holdMic: true, holdListen: true });
   const away = () => page.evaluate(() => { window.dispatchEvent(new Event("openox-background")); });
   await press(page, phone, "dictate");
@@ -345,22 +461,26 @@ test("STT-12b the system's permission questions make the app inactive for a mome
   await page.waitForFunction(() => !!Reflect.get(window, "__heard").letListen);
   await away();
   await does(page, "letListen");
-  await say(page, "现在可以了");
-  // From then on it does end it: the app is left.
   await away();
+  await say(page, "现在可以了");
+  await away();
+  await say(page, "现在可以了，接着说");
+  // The app is left.
+  await hide(page);
   await over(page);
-  expect(await seen(page)).toMatchObject({ words: "现在可以了" });
+  expect(await seen(page)).toMatchObject({ words: "现在可以了，接着说" });
   expect((await heard(page)).open).toBe(0);
 }), 60_000);
 
 for (const look of looks) test(`STT-13 a call, another app or a recognizer that stops doesn't take the words away, and it never listens again by itself (${look.name})`, () => inApp(look, async (_f, { page, model }) => {
   const zh = look.phone, cases: [string, (page: Page) => Promise<unknown>, boolean][] = [
     ["a call", page => does(page, "lose"), true],
+    ["a call that only silences it", page => does(page, "mute"), true],
     ["the recognizer", page => set(page, { problem: "failed" }), true],
     ["the connection", page => set(page, { problem: "offline" }), true],
     ["the app's own error", page => set(page, { fail: true }), true],
-    ["the app left", page => page.evaluate(() => { window.dispatchEvent(new Event("openox-background")); }), false],
-    ["the page hidden", page => page.evaluate(() => { Object.defineProperty(document, "hidden", { configurable: true, value: true }); document.dispatchEvent(new Event("visibilitychange")); Object.defineProperty(document, "hidden", { configurable: true, value: false }); }), false],
+    ["the app left", hide, false],
+    ["the page closed", page => page.evaluate(() => { window.dispatchEvent(new Event("pagehide")); }), false],
   ];
   let whole = "";
   for (const [index, [name, stop, told]] of cases.entries()) {
@@ -373,7 +493,7 @@ for (const look of looks) test(`STT-13 a call, another app or a recognizer that 
     await stop(page);
     await over(page);
     expect([name, (await seen(page)).words, (await heard(page)).open]).toEqual([name, whole, 0]);
-    if (told) { await note(page).first().waitFor({ timeout: 3000 }); expect(await note(page).first().innerText()).toMatch(zh ? /还在|都在/ : /kept/); }
+    if (told) { await note(page).first().waitFor({ timeout: 3000 }); const said = await note(page).first().innerText(); expect(said).toMatch(zh ? /都还在/ : /kept/); expect(/网络断了|connection was lost/.test(said)).toBe(name === "the connection"); }
     await set(page, { problem: undefined, fail: false });
     await page.evaluate(() => { for (const toast of document.querySelectorAll(".toast")) toast.remove(); });
   }
@@ -387,6 +507,15 @@ for (const look of looks) test(`STT-13 a call, another app or a recognizer that 
   await page.evaluate(() => { window.dispatchEvent(new Event("offline")); });
   await say(page, zh ? "还在听。" : "Still here.", whole + (zh ? "" : " ") + (zh ? "还在听。" : "Still here."));
 }), 90_000);
+
+test("STT-13b headphones that come or go silence the microphone for a moment: it goes on", () => inApp(phone, async (_f, { page }) => {
+  await press(page, phone, "dictate");
+  await listening(page); await live(page);
+  await does(page, "mute"); await page.waitForTimeout(400); await does(page, "mute", "unmute");
+  await page.waitForTimeout(1300);
+  await say(page, "还在听");
+  expect((await heard(page)).open).toBe(1);
+}), 60_000);
 
 test("STT-14 leaving the chat ends it, and the words are waiting there", () => inApp(phone, async (f, { page, chat }) => {
   const other = await newChat(f);
@@ -420,12 +549,15 @@ test("STT-16 it ends after five minutes, or after a minute without a word, and s
   await press(page, phone, "dictate");
   await listening(page); await live(page);
   await say(page, "第一句");
-  for (let minute = 1; minute <= 5; minute++) {
-    expect(await page.getByTestId("dictation-cancel").count()).toBe(1);
+  // Someone who says something every fifty seconds.
+  for (let time = 1; time <= 5; time++) {
     await page.clock.fastForward(50_000);
-    await say(page, `第一句${"又说了".repeat(minute)}`);
-    await page.clock.fastForward(10_000);
+    expect(await page.getByTestId("dictation-cancel").count()).toBe(1);
+    await say(page, `第一句${"又说了".repeat(time)}`);
   }
+  await page.clock.fastForward(40_000);
+  expect(await page.getByTestId("dictation-cancel").count()).toBe(1);
+  await page.clock.fastForward(12_000);
   await over(page);
   expect((await seen(page)).words).toBe(`第一句${"又说了".repeat(5)}`);
   expect(await note(page).innerText()).toContain("5 分钟");
@@ -463,6 +595,23 @@ test("STT-17 the Host decides who recognizes; when it can't be asked, what it sa
     await page.unroute("**/api/media/dictation?*");
   }
 }), 60_000);
+
+test("STT-17b the Host is away: a message can still be spoken, as it can be typed", () => inApp(phone, async (f, { page }) => {
+  // The Host has said who recognizes.
+  await press(page, phone, "dictate");
+  await listening(page); await live(page);
+  await press(page, phone, "dictation-cancel"); await over(page);
+  await f.restart(async () => {
+    await page.waitForFunction(() => document.documentElement.hasAttribute("data-host-away"), undefined, { timeout: 20_000 });
+    expect(await page.getByTestId("dictate").evaluate(node => getComputedStyle(node).opacity)).toBe("1");
+    await press(page, phone, "dictate");
+    await listening(page);
+    await say(page, "等电脑回来再发");
+    await press(page, phone, "dictation-done");
+    await over(page);
+    expect((await seen(page)).words).toBe("等电脑回来再发");
+  });
+}), 90_000);
 
 test("STT-18 with a service chosen in Settings it is the same box and waveform; the words come after ✓, × uploads nothing, and silence isn't sent", () => inApp(desktop, async (_f, { page, model }) => {
   const uploads: string[] = [];
@@ -542,30 +691,41 @@ test("STT-19 in a browser its own recognizer listens, in the browser's language 
     // The choice stays on this device.
     await page.reload();
     await page.getByTestId("dictate").waitFor();
+    await browserSpeech(page, { languages: ["zh-Hant-HK", "en-150"] });
     await page.evaluate(() => { location.hash = "#/settings/voiceinput"; });
     await page.getByTestId("voice-language").waitFor();
     expect(await page.getByTestId("voice-language").inputValue()).toBe("de-DE");
     expect(await page.getByTestId("voice-language").locator("option").count()).toBeGreaterThan(55);
+    // One that isn't the browser's own is offered at the microphone too, once it is chosen.
+    await page.getByTestId("voice-language").selectOption("ja-JP");
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, chat);
+    await page.getByTestId("dictate").click({ button: "right" });
+    await page.locator('[data-testid="speech-ja-JP"][aria-checked="true"]').waitFor();
+    // The browser's own, by the names a recognizer has for them.
+    for (const tag of ["zh-HK", "en-US"]) expect(await page.getByTestId(`speech-${tag}`).count()).toBe(1);
   } finally { await page.context().close(); }
 }, gates, only), 60_000);
 
 test("STT-20 an app from before this listens as far as it can: with installed languages in the new box, the start of a long text included; otherwise it says that it needs an update", () => fixture(async f => {
   await useModel(f);
-  for (const older of ["mixed", "ready", "missing"] as const) {
+  for (const older of ["mixed", "ready", "missing", "none"] as const) {
     const chat = await newChat(f), page = await openChat(f, phone, chat);
     try {
       await page.getByTestId("dictate").waitFor();
       await appSpeech(page, { older });
+      // The page of an app has a browser's recognizer, but no permission to use it.
+      await page.evaluate(() => { for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) Object.defineProperty(window, name, { configurable: true, value: class { start() { Reflect.set(window, "__started", true); } } }); });
       await press(page, phone, "dictate");
-      if (older === "missing") {
+      if (older === "missing" || older === "none") {
         await note(page).waitFor();
         await over(page);
-        expect(await note(page).innerText()).toContain("更新");
+        expect(await note(page).innerText()).toContain(older === "none" ? "不能识别" : "更新");
+        expect(await page.evaluate(() => Reflect.get(window, "__started"))).toBeUndefined();
         expect((await heard(page)).open).toBe(0);
         continue;
       }
       await listening(page); await live(page);
-      expect((await heard(page)).calls.map(call => [call.action, call.language, call.mode])).toEqual([["status", "zh-CN", "mixed"], ["start", "zh-CN", older === "mixed" ? "mixed" : undefined]]);
+      expect((await heard(page)).calls.map(call => [call.action, call.language, call.mode ?? "one"])).toEqual([["status", "zh-CN", "mixed"], ["start", "zh-CN", older === "mixed" ? "mixed" : "one"]]);
       await say(page, "今天早上我去了公园，然后");
       // It hands over only the last words of a long text.
       await say(page, "去了公园，然后买了面包", "今天早上我去了公园，然后买了面包");
@@ -602,6 +762,20 @@ test("STT-22 Talk is still there, in + on a phone, in the header of a wide windo
   }
 }, gates, only), 60_000);
 
+test("STT-22b in the page of an app that knows nothing about speech, Talk says so and leaves the browser's recognizer alone", () => fixture(async f => {
+  await useModel(f);
+  const chat = await newChat(f), page = await openChat(f, desktop, chat);
+  try {
+    await page.getByTestId("dictate").waitFor();
+    await browserSpeech(page);
+    await page.evaluate(() => { Reflect.set(window, "openoxNative", { ...Reflect.get(window, "openoxNative"), platform: "macos", version: "fixture" }); });
+    await page.getByTestId("chat-talk").click();
+    await page.locator('[data-testid="talk-strip"][data-state="unavailable"], .talk-strip[data-state="unavailable"]').first().waitFor();
+    expect(await page.getByTestId("talk-strip").innerText()).toContain("this Mac");
+    expect([await page.getByTestId("talk-service").count(), (await heard(page)).starts]).toEqual([0, []]);
+  } finally { await page.context().close(); }
+}, gates, only), 60_000);
+
 test("STT-23 when something else writes into the box, it is left alone", () => inApp(desktop, async (_f, { page }) => {
   await press(page, desktop, "dictate");
   await listening(page);
@@ -611,6 +785,44 @@ test("STT-23 when something else writes into the box, it is left alone", () => i
   await over(page);
   await page.waitForTimeout(300);
   expect((await seen(page)).words).toBe("A saved message");
+  expect((await heard(page)).open).toBe(0);
+}), 60_000);
+
+test("STT-24 it doesn't listen to its own voice: a tap on the microphone stops reading aloud, and reading aloud ends the listening and keeps the words", () => inApp(desktop, async (f, { page, chat }) => {
+  await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Read this" });
+  await page.route("**/api/media", route => route.fulfill({ json: { reachable: true, dictation: true, capabilities: [{ id: "speech", state: "installed", model: "fixture" }] } }));
+  await page.route("**/api/media/speech", route => route.fulfill({ contentType: "audio/wav", body: Buffer.from("RIFF") }));
+  await f.until(() => f.json<any>(`/api/conversations/${chat}`), value => !value.busy);
+  await page.reload();
+  await page.getByTestId("dictate").waitFor();
+  await appSpeech(page, { platform: "macos" });
+  await page.evaluate(() => {
+    const audio = { playing: false };
+    Reflect.set(window, "__audio", audio);
+    Reflect.set(window, "Audio", class {
+      src = "";
+      async play() { audio.playing = true; }
+      pause() { audio.playing = false; }
+      removeAttribute() { this.src = ""; }
+    });
+  });
+  const reading = (on: boolean) => page.waitForFunction(want => Reflect.get(window, "__audio").playing === want, on);
+  const read = async () => {
+    const reply = page.locator(".message-part").first();
+    await reply.hover();
+    await reply.getByTestId("message-more").click();
+    await page.getByTestId("read-aloud").click();
+  };
+  await read();
+  await reading(true);
+  await press(page, desktop, "dictate");
+  await listening(page);
+  await reading(false);
+  await say(page, "note this");
+  await read();
+  await over(page);
+  await reading(true);
+  expect(await field(page).inputValue()).toBe("note this");
   expect((await heard(page)).open).toBe(0);
 }), 60_000);
 
@@ -638,12 +850,12 @@ test("STT-26 it can be used from the keyboard and is named for a screen reader",
   expect(await seen(page)).toMatchObject({ words: "kept", focus: "composer-input" });
 }), 60_000);
 
-test.if(process.platform === "darwin")("STT-30–36 the apps: which language, one text out of recognizers that stop or start over, two languages at once, and the next recognizer when one can't start", async () => {
+test.if(process.platform === "darwin")("STT-30–37 the apps: which language, one text out of recognizers that stop or start over, two languages at once, and the next recognizer when one can't start", async () => {
   const work = await mkdtemp(join(tmpdir(), "spoken-"));
   try {
     const tool = join(work, "check"), shared = (name: string) => join(ROOT, "apps/native/Shared", name);
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor", "-parse-as-library", "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`,
-      "-module-cache-path", join(work, "modules"), shared("SpokenWords.swift"), shared("Dictation.swift"), join(import.meta.dir, "fixtures/spoken-words.swift"), "-o", tool], { stderr: "inherit" });
+      "-module-cache-path", join(work, "modules"), shared("SpokenWords.swift"), shared("Dictation.swift"), shared("WorkspaceDictation.swift"), join(import.meta.dir, "fixtures/spoken-words.swift"), "-o", tool], { stderr: "inherit" });
     expect(await compile.exited).toBe(0);
     const child = Bun.spawn([tool], { stdout: "pipe", stderr: "inherit" }), device = { state: "listening", device: true };
     expect(await new Response(child.stdout).json()).toEqual({
@@ -651,7 +863,9 @@ test.if(process.platform === "darwin")("STT-30–36 the apps: which language, on
       // The keyboard's, then the system's. A second one only if one of the two is written in Latin letters and the other isn't.
       wanted: [["zh-CN", "en-US"], ["en-US", "zh-CN"], ["fr-FR"], ["ja-JP"], ["de-DE", "ru-RU"], ["ja-JP"], ["de-DE"], []],
       mine: [["en-US", "zh-CN", "en-GB", "fr-FR"], ["en-US", "ja-JP"]],
-      joined: ["Buy milk and bread", "买牛奶和面包", "打开 Settings", "One. Two", "Line\nnext", "word", "word"],
+      // Four of the person's own at the most, and the chosen one.
+      few: ["en-US", "zh-CN", "en-GB", "fr-FR", "de-DE"],
+      joined: ["Buy milk and bread", "买牛奶和面包", "打开 Settings", "好的，OK", "One. Two", "Line\nnext", "word", "word"],
       utterances: ["Call the dentist And buy milk", "Call the dentist tomorrow Buy milk", "Ice cream is good", "Call the dentist and buy milk", "我想吃饭我们走吧", "Call"],
       long: [2, true, true, "The first part", "The first part and the second."],
       loud: [true, 2, true, "Without a pause"],
@@ -659,7 +873,15 @@ test.if(process.platform === "darwin")("STT-30–36 the apps: which language, on
       restarted: [3, "Before the pause after it"],
       failing: ["failed", 3, "Kept", "offline", "Half a sentence", "Half a sentence"],
       finishing: ["As far as it got", true],
-      pair: [true, 60, true, true],
+      pair: [true, 60, true],
+      leaning: ["", "明天", "明天", "明天早上", "明天早上", "明天早上", "明天早上考丹尼", "明天早上考丹尼", "明天早上 Call Daniel", "明天早上 Call Daniel", "明天早上 Call Daniel and Sam"],
+      lately: ["字字猜", "maybe 的吗"],
+      left: [["cancelled", [true], "nobody"], ["cancelled", [], "nobody"]],
+      replies: [{ text: "So far" }, { text: "So far" }, { text: "So far", problem: "offline" }, "nobody"],
+      // STT-37: the native workspace's own message box.
+      native: { keep: [true, true, true, true, true, true, "Draft. heard 3.", 1, true], undo: [false, "Draft. heard 3.", 2], typed: [true, "Draft. heard 3. heard 1!"],
+        troubles: ["heard 2 stopped", "heard 3 stopped", "Draft. microphone", "Draft. denied de-DE", "Draft. engine"],
+        ends: ["true heard 2410. limit", "true heard 1. quiet"] },
       engines: {
         answers: [{ ...device, languages: ["zh-CN", "en-US"] }, { state: "listening", device: false, languages: ["zh-CN"] }, { state: "denied", device: false, languages: ["zh-CN"] }, { state: "offline", device: false, languages: ["zh-CN"] },
           { ...device, languages: ["ja-JP"] }, { ...device, languages: ["zh-CN", "en-US"] }],

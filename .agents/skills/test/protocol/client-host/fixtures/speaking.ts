@@ -7,10 +7,12 @@ export type Heard = {
   asked: number; open: number; deny?: string; holdMic?: boolean;
   /** What the app was asked, without the sound; and of each piece of sound its first and last sample. */
   calls: Record<string, string>[]; pieces: number[][];
-  words: string; final?: string; problem?: string; holdListen?: boolean; slow?: number; fail?: boolean;
+  words: string; final?: string; problem?: string; holdListen?: boolean; slow?: number; lag?: number; fail?: boolean;
   answer: { state: string; languages?: string[]; device?: boolean };
   info: { choice: string; mine: string[]; all: string[]; device: boolean };
   haptics: string[];
+  /** How many pieces the app had when it was asked for the last words. */
+  finishedAfter?: number;
 };
 export type Look = { name: string; phone: boolean; width: number; options: OpenOptions };
 export const phone: Look = { name: "phone", phone: true, width: 390, options: { language: "zh", dark: true, touch: true } };
@@ -44,22 +46,23 @@ export const microphone = (page: Page, options: { rising?: boolean; browser?: bo
     track.stop = () => { gone(); stop(); };
     // What iOS does when a call comes in.
     state.lose = () => { gone(); stop(); track.dispatchEvent(new Event("ended")); };
-    state.mute = () => track.dispatchEvent(new Event("mute"));
+    state.mute = (type = "mute") => track.dispatchEvent(new Event(type));
     return output.stream;
   } } });
 }, { rising: options.rising === true });
 
 /** The app around the page. `older`: one from before this decision, and what it says about the language. */
-export const appSpeech = async (page: Page, options: { platform?: "ios" | "macos"; older?: "mixed" | "ready" | "missing"; rising?: boolean } = {}) => {
+export const appSpeech = async (page: Page, options: { platform?: "ios" | "macos"; older?: "mixed" | "ready" | "missing" | "none"; rising?: boolean } = {}) => {
   await microphone(page, options);
   await page.evaluate(({ platform, older }) => {
     const state = Reflect.get(window, "__heard");
     const text = (value: string, problem?: string) => older ? value : JSON.stringify({ text: value, ...problem ? { problem } : {} });
     Reflect.set(window, "openoxNative", { ...Reflect.get(window, "openoxNative"), platform, version: "fixture", haptic(kind: string) { state.haptics.push(kind); }, ...older ? {} : { speechAll: true },
-      async speech(input: Record<string, string>) {
+      ...older === "none" ? {} : { async speech(input: Record<string, string>) {
         if (input.action === "audio") {
           const bytes = Uint8Array.from(atob(input.audio!), value => value.charCodeAt(0)), samples = new Int16Array(bytes.buffer);
           state.pieces.push([samples[0], samples[samples.length - 1], samples.length]);
+          if (state.lag) await new Promise(resolve => setTimeout(resolve, state.lag));
           if (state.fail) throw new Error("speech unavailable");
           return text(state.words, state.problem);
         }
@@ -74,11 +77,12 @@ export const appSpeech = async (page: Page, options: { platform?: "ios" | "macos
           return JSON.stringify(state.answer);
         }
         if (input.action === "finish") {
+          state.finishedAfter = state.pieces.length;
           if (state.slow) await new Promise(resolve => setTimeout(resolve, state.slow));
           return text(state.final ?? state.words);
         }
         return "";
-      } });
+      } } });
   }, { platform: options.platform ?? "ios", older: options.older });
 };
 
@@ -131,3 +135,15 @@ export const seen = (page: Page) => page.evaluate(() => {
     words: field.value, hint: field.placeholder, caret: [field.selectionStart, field.selectionEnd], over: !!document.querySelector(".menu, dialog[open]"), focus: document.activeElement?.getAttribute("data-testid") ?? "" };
 });
 export const wave = (page: Page) => page.getByTestId("dictation-wave").evaluate(node => [...node.children].map(bar => Number(/scaleY\(([\d.]+)\)/.exec((bar as HTMLElement).style.transform)?.[1] ?? 0)));
+
+/** The menu of the microphone: held on a phone, right-clicked on a computer. */
+export const holdMicrophone = async (page: Page, touch: boolean) => {
+  const mic = page.getByTestId("dictate");
+  if (!touch) { await mic.click({ button: "right" }); return; }
+  const at = await mic.evaluate(node => { const box = node.getBoundingClientRect(); return { clientX: box.x + 10, clientY: box.y + 10 }; }), finger = { pointerType: "touch", pointerId: 7, isPrimary: true, button: 0, bubbles: true, ...at };
+  await mic.dispatchEvent("pointerdown", finger);
+  await page.waitForTimeout(650);
+  await mic.dispatchEvent("pointerup", finger);
+  // Letting go is a click too.
+  await mic.dispatchEvent("click", { bubbles: true, detail: 1 });
+};

@@ -1,6 +1,7 @@
 import AVFAudio
 import CoreMedia
 import Foundation
+import OSLog
 import Speech
 
 @available(macOS 26, iOS 26, *)
@@ -8,6 +9,7 @@ import Speech
 final class AppleSpeech {
     enum Failure: Error { case unavailable, invalid, busy, interrupted }
 
+    /// What pages from before decision 0301 and the hands-free call start.
     private var active: Capture?
     private var expiry: Task<Void, Never>?
 
@@ -91,7 +93,7 @@ final class AppleSpeech {
                 let plan = await Self.languages(tag, mixed: mixed)
                 guard plan.status == (mixed ? "mixed" : "ready") else { throw Failure.unavailable }
                 guard active === capture else { throw Failure.interrupted }
-                try await capture.begin(plan.locales)
+                try await capture.begin(plan.locales, leansFirst: Locale(identifier: tag).language.languageCode?.identifier != "zh")
                 guard active === capture else { throw Failure.interrupted }
                 return ""
             case "audio":
@@ -112,16 +114,51 @@ final class AppleSpeech {
         }
     }
 
+    /// On this device: both languages if one of Apple's models has them, else the first alone. Nil when neither can start.
+    static func capture(_ first: String, _ second: String?) async -> (any SpokenCapture, [String])? {
+        for tags in (second.map { [[first, $0]] } ?? []) + [[first]] {
+            for model in [Model.speech, .dictation] {
+                let installed = await model.installed
+                let locales = tags.compactMap { tag in installed.first { $0.identifier(.bcp47) == tag } }
+                guard locales.count == tags.count else { continue }
+                let capture = Capture(id: UUID())
+                do {
+                    try await capture.begin(locales, model: model)
+                    return (capture, tags)
+                } catch {
+                    Log.workspace.warning("on-device speech did not start code=\((error as NSError).code)")
+                    capture.cancel()
+                }
+            }
+        }
+        return nil
+    }
+
+    /// The newer model writes better sentences; the dictation model is on more devices and knows more languages.
+    enum Model {
+        case speech, dictation
+        var installed: [Locale] {
+            get async {
+                switch self {
+                case .speech: SpeechTranscriber.isAvailable ? await SpeechTranscriber.installedLocales : []
+                case .dictation: await DictationTranscriber.installedLocales
+                }
+            }
+        }
+    }
+
     @MainActor
-    private final class Capture {
+    private final class Capture: SpokenCapture {
         let id: UUID
-        private let input = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(16))
+        // What is said before the recognizer is ready comes all at once.
+        private let input = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(256))
         private var analyzer: SpeechAnalyzer?
         private var readers: [Task<Void, Error>] = []
         private var failed = false
+        private var mixed = false
         private var single = ""
-        private var tracks = [SpeechTrack(), SpeechTrack()]
-        private var format: AVAudioFormat?
+        private var pair = SpokenPair(leansFirst: true)
+        private var ready = false
         private var preview = ""
         private var received = 0
 
@@ -141,53 +178,33 @@ final class AppleSpeech {
             return lowest ?? 0
         }
 
-        func begin(_ locales: [Locale], event: ((WorkspaceConversation.Event) -> Void)? = nil) async throws {
-            let mixed = locales.count == 2
-            let modules = locales.map { locale in
-                mixed || event != nil
-                    ? SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
-                                        attributeOptions: [.audioTimeRange, .transcriptionConfidence])
-                    : SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        func begin(_ locales: [Locale], model: Model = .speech, leansFirst: Bool = true, event: ((WorkspaceConversation.Event) -> Void)? = nil) async throws {
+            mixed = locales.count == 2
+            pair = SpokenPair(leansFirst: leansFirst)
+            var inputs: [any SpeechModule] = []
+            var follow: [() -> Task<Void, any Error>] = []
+            for (index, locale) in locales.enumerated() {
+                switch model {
+                case .speech:
+                    let module = mixed || event != nil
+                        ? SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
+                                            attributeOptions: [.audioTimeRange, .transcriptionConfidence])
+                        : SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+                    inputs.append(module)
+                    follow.append { self.follow(module.results, first: index == 0, event: event) { ($0.text, $0.range, $0.isFinal) } }
+                case .dictation:
+                    let module = DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation], reportingOptions: [.volatileResults],
+                                                      attributeOptions: mixed ? [.audioTimeRange, .transcriptionConfidence] : [])
+                    inputs.append(module)
+                    follow.append { self.follow(module.results, first: index == 0, event: event) { ($0.text, $0.range, $0.isFinal) } }
+                }
             }
             let detector = event.map { _ in SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: true) }
-            var inputs: [any SpeechModule] = modules
             if let detector { inputs.append(detector) }
             let analyzer = SpeechAnalyzer(modules: inputs)
             self.analyzer = analyzer
-            guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false) else {
-                throw Failure.unavailable
-            }
-            readers = modules.enumerated().map { index, module in
-                Task { [weak self] in
-                    var certainty = 1.0
-                    var lastEnd = CMTime.zero
-                    do {
-                        for try await result in module.results {
-                            try Task.checkCancellation()
-                            guard let self else { return }
-                            if mixed {
-                                try self.tracks[index].update(result.text, range: result.range, final: result.isFinal)
-                                self.preview = SpeechTrack.resolve(self.tracks[0].recent, self.tracks[1].recent)
-                            } else {
-                                self.preview = self.single + String(result.text.characters)
-                                if result.isFinal { self.single = self.preview }
-                                if let event {
-                                    if result.isFinal {
-                                        certainty = min(certainty, Self.confidence(result.text, in: result.range, after: lastEnd))
-                                        lastEnd = result.range.end
-                                    }
-                                    event(.words(self.preview, final: result.isFinal, confidence: certainty))
-                                }
-                            }
-                        }
-                        if !Task.isCancelled { event?(.interrupted) }
-                    } catch {
-                        self?.failed = true
-                        if !Task.isCancelled { event?(.interrupted) }
-                        throw error
-                    }
-                }
-            }
+            guard let format = SpeechSound.format else { throw Failure.unavailable }
+            readers = follow.map { $0() }
             if let detector, let event {
                 readers.append(Task {
                     var speaking = false
@@ -208,57 +225,45 @@ final class AppleSpeech {
             try await analyzer.prepareToAnalyze(in: format)
             guard self.analyzer != nil else { throw Failure.interrupted }
             try await analyzer.start(inputSequence: input.stream)
-            self.format = format
+            ready = true
         }
 
-        func append(_ data: Data) throws -> String {
-            guard !failed else { throw Failure.interrupted }
-            guard let format, (2...4096).contains(data.count), data.count.isMultiple(of: 2), received + data.count <= 301 * 32000,
-                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 2)),
-                  let samples = buffer.int16ChannelData?.pointee else { throw Failure.invalid }
-            buffer.frameLength = buffer.frameCapacity
-            data.copyBytes(to: UnsafeMutableRawBufferPointer(start: samples, count: data.count))
-            received += data.count
-            guard case .enqueued = input.continuation.yield(AnalyzerInput(buffer: buffer)) else { throw Failure.interrupted }
-            return preview
-        }
-
-        func finish() async throws -> String {
-            guard let analyzer, !readers.isEmpty, format != nil else { throw Failure.interrupted }
-            format = nil
-            input.continuation.finish()
-            try await analyzer.finalizeAndFinishThroughEndOfInput()
-            for reader in readers { try await reader.value }
-            return readers.count == 1 ? single : SpeechTrack.resolve(tracks[0].confirmed, tracks[1].confirmed)
-        }
-
-        func cancel() {
-            input.continuation.finish()
-            for reader in readers { reader.cancel() }
-            if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
-            analyzer = nil
-        }
-    }
-
-    private struct SpeechTrack {
-        struct Word {
-            var text: String
-            let start, end, confidence: Double
-            var duration: Double { end - start }
-
-            func precedes(_ other: Word) -> Bool {
-                let overlap = end - other.start
-                return (overlap * 1_000).rounded() <= 60 && overlap < min(duration, other.duration) / 2
+        private func follow<Results: AsyncSequence>(_ results: Results, first: Bool, event: ((WorkspaceConversation.Event) -> Void)?,
+                                                    read: @escaping (Results.Element) -> (text: AttributedString, range: CMTimeRange, final: Bool)) -> Task<Void, any Error> {
+            Task { [weak self] in
+                var certainty = 1.0
+                var lastEnd = CMTime.zero
+                do {
+                    for try await result in results {
+                        try Task.checkCancellation()
+                        guard let self else { return }
+                        let (text, range, final) = read(result)
+                        if self.mixed {
+                            if let words = try Self.words(text, range: range, final: final) { self.pair.hear(words, final: final, first: first) }
+                            self.preview = self.pair.text
+                            continue
+                        }
+                        self.preview = SpokenLanguages.join(self.single, String(text.characters))
+                        if final { self.single = self.preview }
+                        guard let event else { continue }
+                        if final {
+                            certainty = min(certainty, Self.confidence(text, in: range, after: lastEnd))
+                            lastEnd = range.end
+                        }
+                        event(.words(self.preview, final: final, confidence: certainty))
+                    }
+                    if !Task.isCancelled { event?(.interrupted) }
+                } catch {
+                    self?.failed = true
+                    if !Task.isCancelled { event?(.interrupted) }
+                    throw error
+                }
             }
         }
 
-        private static let previewLimit = 48
-        private(set) var confirmed: [Word] = []
-        private var interim: [Word] = []
-        var recent: [Word] { confirmed.suffix(Self.previewLimit - interim.count) + interim }
-
-        mutating func update(_ text: AttributedString, range: CMTimeRange, final: Bool) throws {
-            var words: [Word] = []
+        /// The words with their times. While they may still change they come as one, without a time for each and without a confidence. Nil: nothing that can be placed.
+        private static func words(_ text: AttributedString, range: CMTimeRange, final: Bool) throws -> [SpokenPair.Word]? {
+            var words: [SpokenPair.Word] = []
             var prefix = ""
             for run in text.runs {
                 let raw = String(text[run.range].characters)
@@ -268,60 +273,122 @@ final class AppleSpeech {
                         continue
                     }
                     guard range.start.seconds.isFinite, range.start.seconds >= 0, range.end.seconds.isFinite, range.duration.seconds > 0 else {
-                        if final { throw AppleSpeech.Failure.invalid }
-                        return
+                        if final { throw Failure.invalid }
+                        return nil
                     }
-                    words = [Word(text: String(text.characters), start: range.start.seconds, end: range.end.seconds, confidence: 0)]
-                    break
+                    return [.init(text: String(text.characters), start: range.start.seconds, end: range.end.seconds, confidence: final ? 0 : nil)]
                 }
-                let start = time.start.seconds, end = time.end.seconds
-                let confidence = run.transcriptionConfidence ?? 0
-                guard start.isFinite, end.isFinite, start >= 0, (0...1).contains(confidence) else { throw AppleSpeech.Failure.invalid }
-                words.append(Word(text: prefix + raw, start: start, end: end, confidence: confidence))
+                let start = time.start.seconds, end = time.end.seconds, confidence = run.transcriptionConfidence ?? 0
+                guard start.isFinite, end.isFinite, start >= 0, (0...1).contains(confidence) else { throw Failure.invalid }
+                words.append(.init(text: prefix + raw, start: start, end: end, confidence: final ? confidence : nil))
                 prefix = ""
             }
-            if final {
-                confirmed.append(contentsOf: words)
-                interim.removeAll()
-            } else { interim = Array(words.suffix(Self.previewLimit)) }
+            return words
         }
 
-        static func resolve(_ english: [Word], _ mandarin: [Word]) -> String {
-            var left = english[...], right = mandarin[...], result = ""
-            var previousEnglish: Bool?
-            func append(_ span: ArraySlice<Word>, isEnglish: Bool) {
-                let text = span.map(\.text).joined()
-                if let previousEnglish, previousEnglish != isEnglish {
-                    let next = text.drop(while: \.isWhitespace)
-                    if let first = next.first, !first.isPunctuation, let last = result.last, !last.isWhitespace {
-                        result += " "
-                    }
-                    result.append(contentsOf: next)
-                } else { result += text }
-                previousEnglish = isEnglish
-            }
-            func score(_ words: ArraySlice<Word>) -> Double {
-                words.reduce(0) { $0 + $1.confidence * $1.duration }
-            }
-            while let a = left.first, let b = right.first {
-                if a.precedes(b) { append(left.prefix(1), isEnglish: true); left.removeFirst(); continue }
-                if b.precedes(a) { append(right.prefix(1), isEnglish: false); right.removeFirst(); continue }
-                var i = left.startIndex + 1, j = right.startIndex + 1
-                while true {
-                    if i < left.endIndex, !right[j - 1].precedes(left[i]) { i += 1 }
-                    else if j < right.endIndex, !left[i - 1].precedes(right[j]) { j += 1 }
-                    else { break }
-                }
-                let first = left[..<i], second = right[..<j]
-                let difference = score(first) - score(second)
-                let useEnglish = difference == 0 ? previousEnglish ?? true : difference > 0
-                append(useEnglish ? first : second, isEnglish: useEnglish)
-                left = left[i...]
-                right = right[j...]
-            }
-            if !left.isEmpty { append(left, isEnglish: true) }
-            if !right.isEmpty { append(right, isEnglish: false) }
-            return result.trimmingCharacters(in: .whitespacesAndNewlines)
+        func append(_ data: Data) throws -> String {
+            guard !failed else { throw Failure.interrupted }
+            guard ready, data.count <= 4096, received + data.count <= 301 * 32000, let buffer = SpeechSound.buffer(data) else { throw Failure.invalid }
+            received += data.count
+            guard case .enqueued = input.continuation.yield(AnalyzerInput(buffer: buffer)) else { throw Failure.interrupted }
+            return preview
         }
+
+        func finish() async throws -> String {
+            guard let analyzer, !readers.isEmpty, ready else { throw Failure.interrupted }
+            ready = false
+            input.continuation.finish()
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+            for reader in readers { try await reader.value }
+            return mixed ? pair.text : single
+        }
+
+        func cancel() {
+            input.continuation.finish()
+            for reader in readers { reader.cancel() }
+            if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
+            analyzer = nil
+        }
+    }
+}
+
+/// Sound as the recognizers take it: 16-bit at 16 kHz.
+enum SpeechSound {
+    static let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)
+
+    static func buffer(_ data: Data) -> AVAudioPCMBuffer? {
+        guard data.count >= 2, data.count.isMultiple(of: 2), let format, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 2)),
+              let samples = buffer.int16ChannelData?.pointee else { return nil }
+        buffer.frameLength = buffer.frameCapacity
+        data.copyBytes(to: UnsafeMutableRawBufferPointer(start: samples, count: data.count))
+        return buffer
+    }
+}
+
+/// Decision 0301: one go of the recognizer behind the keyboard's own dictation. It knows every language Apple has and may use Apple's computers.
+private final class OnlineTurn: SpeechTurn {
+    private let request = SFSpeechAudioBufferRecognitionRequest()
+    private var task: SFSpeechRecognitionTask?
+
+    init(_ recognizer: SFSpeechRecognizer, heard: @escaping LongSpeech.Heard, failed: @escaping LongSpeech.Failed) {
+        request.shouldReportPartialResults = true
+        request.addsPunctuation = true
+        request.taskHint = .dictation
+        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        // It answers on the main queue unless told otherwise.
+        task = recognizer.recognitionTask(with: request) { result, error in
+            MainActor.assumeIsolated {
+                if let result { heard(result.bestTranscription.formattedString, result.speechRecognitionMetadata != nil, result.isFinal) }
+                if let error = error as NSError? {
+                    Log.workspace.info("speech recognizer ended domain=\(error.domain, privacy: .public) code=\(error.code)")
+                    failed(Self.why(error, recognizer))
+                }
+            }
+        }
+    }
+
+    /// Most errors only mean that it has stopped: nobody spoke for a while, or it had enough.
+    private static func why(_ error: NSError, _ recognizer: SFSpeechRecognizer) -> SpeechProblem? {
+        if error.domain == "kLSRErrorDomain", error.code == 201 { return .off }
+        if error.domain == NSURLErrorDomain || !recognizer.isAvailable && !recognizer.supportsOnDeviceRecognition { return .offline }
+        return nil
+    }
+
+    func hear(_ piece: Data) { if let buffer = SpeechSound.buffer(piece) { request.append(buffer) } }
+    func end() { request.endAudio() }
+    func cancel() { task?.cancel() }
+}
+
+extension SpeechEngines {
+    private static let recognized = SFSpeechRecognizer.supportedLocales().map { $0.identifier(.bcp47) }.filter { !$0.hasSuffix("-translit") }
+
+    static let apple = SpeechEngines(supported: {
+        var known = Set(recognized)
+        if #available(macOS 26, iOS 26, *) { for model in [AppleSpeech.Model.speech, .dictation] { known.formUnion(await model.installed.map { $0.identifier(.bcp47) }) } }
+        return known.sorted()
+    }, installed: { tag in
+        guard #available(macOS 26, iOS 26, *) else { return SFSpeechRecognizer(locale: Locale(identifier: tag))?.supportsOnDeviceRecognition == true }
+        for model in [AppleSpeech.Model.speech, .dictation] where await model.installed.contains(where: { $0.identifier(.bcp47) == tag }) { return true }
+        return false
+    }, device: { first, second in
+        guard #available(macOS 26, iOS 26, *) else { return nil }
+        return await AppleSpeech.capture(first, second)
+    }, permission: {
+        var status = SFSpeechRecognizer.authorizationStatus()
+        if status == .notDetermined { status = await ask() }
+        return switch status {
+        case .authorized: nil
+        case .restricted: .restricted
+        default: .denied
+        }
+    }, online: { tag in
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: tag)) else { return .failure(.unsupported) }
+        guard recognizer.supportsOnDeviceRecognition || recognizer.isAvailable else { return .failure(.offline) }
+        return .success(LongSpeech(limit: recognizer.supportsOnDeviceRecognition ? nil : 60) { heard, failed in OnlineTurn(recognizer, heard: heard, failed: failed) })
+    })
+
+    /// The answer comes on a queue of its own.
+    nonisolated private static func ask() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { done in SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) } }
     }
 }

@@ -1602,8 +1602,9 @@ const noticeNeedsHost = ["[data-notice-details]", '[data-testid="notification-ma
 const needsHost = [`${cardButtons}:not([data-keeps])`, ...alsoNeedHost, ...noticeNeedsHost].join(", ");
 for (const type of ["pointerdown", "click"] as const) document.addEventListener(type, event => {
   if (!document.documentElement.hasAttribute("data-host-away")) return;
-  const target = (event.target as Element | null)?.closest?.(needsHost);
-  if (!target) return;
+  const target = (event.target as Element | null)?.closest?.<HTMLElement>(needsHost);
+  // Decision 0301: this device recognizes speech by itself, and a message can be written meanwhile.
+  if (!target || target.dataset.testid === "dictate" && document.documentElement.hasAttribute("data-local-speech")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   if (type === "click") cantNow(target.closest('[data-testid^="pending-"]') ? "connAnswerLater" : "connCantNow");
@@ -4126,7 +4127,7 @@ let reshaping: Animation | undefined;
 function composerMotion() {
   const refs = composerRefs, box = refs?.textarea.closest<HTMLElement>(".composer");
   if (!refs || !box?.isConnected || !phoneKit() || reducedMotion.matches || main?.classList.contains("empty")) return undefined;
-  const mic = box.querySelector<HTMLElement>(".composer-mic"), shown = () => refs.send.offsetParent !== null;
+  const shown = () => refs.send.offsetParent !== null, mic = [...box.querySelectorAll<HTMLElement>(".composer-mic, .dictation-done")].find(button => button.offsetParent !== null);
   const before = { box: box.getBoundingClientRect(), text: refs.textarea.getBoundingClientRect(), mic: mic?.getBoundingClientRect(), card: box.hasAttribute("data-expanded"),
     send: shown() };
   return () => {
@@ -4268,7 +4269,17 @@ function renderComposer(id: number | null, parked?: HTMLTextAreaElement) {
     return false;
   };
   const ready = () => !isBusy() && !editingHere() && !state.sending && state.uploading === 0 && !!state.settings?.providers.some(provider => provider.configured);
-  const makeMic = () => canDictate() ? dictationButton(row, textarea, { key: draftKey, insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
+  // Decision 0301: words that are being spoken. The chat may have been left meanwhile; they are its draft then.
+  const write = (text: string, key: string, fresh = false) => {
+    state.drafts.set(key, text);
+    if (composerRefs?.textarea !== textarea || !textarea.isConnected || draftKey() !== key) return;
+    const motion = composerMotion();
+    if (textarea.value !== text) textarea.value = text;
+    // The card the words needed goes with them.
+    if (fresh) box?.removeAttribute("data-expanded");
+    resizeComposer(); updateComposer(); motion?.();
+  };
+  const makeMic = () => canDictate() ? dictationButton(row, textarea, { key: draftKey, write, insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
     talk: () => canOpenChatTalk() && !editingHere() ? { run: chatTalk, working: isBusy() } : undefined,
     canHold: () => state.uploading === 0, send: (text, key) => { if (insert(text, key) && ready()) void send(); },
     conversation: () => state.route.name === "chat" && typeof state.route.id === "number" ? state.route.id : null }) : null;
@@ -7588,12 +7599,16 @@ let guardTouches: (on: boolean) => void = () => {};
   const view = window.visualViewport;
   if (!view || !matchMedia("(hover: none)").matches) return;
   const root = document.documentElement;
+  // The page's height without a keyboard, and when the last field was left: a keyboard takes a moment to go.
+  let width = root.clientWidth, full = root.clientHeight, left = 0;
   const update = () => {
     // App shell: capture "at the newest message" before the keyboard changes the list's size.
     const follow = appShell() && (atEnd || keyboardPin);
     const typing = !!document.activeElement?.matches("input, textarea, [contenteditable='true'], [contenteditable='']");
-    // iOS 26 shrinks innerHeight together with the visual viewport, so compare with the page's full height.
-    const open = typing && root.clientHeight - view.height > 120;
+    // iOS 26 shrinks innerHeight together with the visual viewport, and iOS 27 the page itself, so compare with its height before.
+    full = root.clientWidth !== width || !typing && performance.now() - left > 600 ? root.clientHeight : Math.max(full, root.clientHeight);
+    width = root.clientWidth;
+    const open = typing && full - view.height > 120;
     root.toggleAttribute("data-keyboard", open);
     guardTouches(open && appShell());
     if (open) { root.style.setProperty("--app-height", `${Math.round(view.height)}px`); if (scrollY || view.offsetTop) requestAnimationFrame(() => scrollTo(0, 0)); }
@@ -7602,7 +7617,7 @@ let guardTouches: (on: boolean) => void = () => {};
   };
   view.addEventListener("resize", update); view.addEventListener("scroll", update);
   addEventListener("focusin", () => { pinForKeyboard(); requestAnimationFrame(update); });
-  addEventListener("focusout", () => { pinForKeyboard(); setTimeout(update, 50); });
+  addEventListener("focusout", () => { left = performance.now(); pinForKeyboard(); setTimeout(update, 50); });
   // Round 5 (decision 0056): while typing, a drag past the end of the chat, or on anything that doesn't scroll, would pan the whole page (iOS moves the visible
   // area and the layout snaps back: a bump). Such a drag is stopped; the gesture is judged once, from its first few pixels. Only while typing with the app shell,
   // as a blocking touch listener delays every scroll's start. Text fields keep their own drags (the caret, selection).

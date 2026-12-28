@@ -332,17 +332,18 @@ export async function openTalk(parent: HTMLElement, destination?: number | First
     if (!live()) return;
     if (engine !== "auto" && engine !== "browser") { failed(new APIError(409, t("talkAutoEngine"), "talk_engine")); return; }
     const Engine = recognizer();
-    const choice: SpeechChoice = engine === "auto" ? await automaticSpeech()
-      : Engine ? { kind: "service", create: () => new Engine(),
-        message: t("talkNotice", { device: t(nativeShell()?.platform === "ios" ? "whereThisIPhoneName" : nativeShell() ? "thisMachine" : "thisDevice") }) }
+    // In an app the device's recognizer is the app's.
+    const choice: SpeechChoice = engine === "auto" || nativeShell()?.speech ? await automaticSpeech()
+      : Engine ? { kind: "service", create: () => new Engine(), message: t("talkNotice", { device: t("thisDevice") }) }
       : { kind: "unavailable", message: t("talkUnavailable") };
     if (!live() || stopping) return;
     if (choice.kind === "unavailable") { state("unavailable", choice.message); return; }
     if (watch && choice.kind !== "local") {
-      state("unavailable", t("speechNotLocal", { language: t(locale === "zh-Hans" ? "speechChinese" : "speechEnglish") }));
+      state("unavailable", t("speechNotLocal", { device: t(nativeShell()?.platform === "ios" ? "speechThisPhone" : nativeShell() ? "speechThisMac" : "speechThisDevice") }));
       return;
     }
-    const once = engine === "auto" && choice.kind === "service";
+    // An app asks for the permission itself, once.
+    const once = engine === "auto" && choice.kind === "service" && !choice.native;
     const begin = button(once ? "service" : "start", t(once ? "speechServiceOnce" : "talkStart"), () => void start(choice, engine), true);
     const original = turn && engine === "auto" ? displayed?.() : undefined;
     const voice = original && localOutput(choice);

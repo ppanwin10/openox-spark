@@ -786,6 +786,8 @@ struct WorkspaceVoiceOptions: View {
     @State private var retry = 0
     @State private var proposed: WorkspaceClient.VoiceSettings.Engine?
     @State private var localStatus: String?
+    @State private var languages: Dictation.Languages?
+    @State private var dictation = Dictation(engines: .apple)
     @State private var uncertain = false
 
     var body: some View {
@@ -800,10 +802,7 @@ struct WorkspaceVoiceOptions: View {
                 problem = nil
                 uncertain = false
                 if session.index?.localSpeech == true {
-                    let plan = await WorkspaceRecognition.check(ui)
-                    guard !Task.isCancelled, session.uses(client) else { return }
-                    localStatus = plan.problem ?? (plan.mixed ? WorkspaceRecognition.mixedMessage(ui) :
-                        ui("Automatic recognizes \(WorkspaceRecognition.name(ui)) on this device. Audio stays here."))
+                    await recognize()
                 } else { localStatus = ui("Use the full workspace for recognition on this Host.") }
             } catch {
                 guard !Task.isCancelled, session.uses(client) else { return }
@@ -821,6 +820,34 @@ struct WorkspaceVoiceOptions: View {
         }
     }
 
+    private func recognize() async {
+        let found = await dictation.languages()
+        guard !Task.isCancelled else { return }
+        languages = found
+        localStatus = WorkspaceRecognition.status(found, ui)
+    }
+
+    /// Decision 0301: every language there is here, by name.
+    private func language(_ found: Dictation.Languages) -> some View {
+        let all = found.all.map { (tag: $0, name: WorkspaceRecognition.name($0, ui)) }.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(ui("Spoken language")).font(polished ? .system(size: labelSize) : .body)
+                Text(ui("Automatic follows the keyboard you use.")).font(polished ? .system(size: detailSize) : .caption).foregroundStyle(Theme.workspaceSecondary)
+            }
+            .fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
+            Spacer(minLength: 0)
+            Picker(ui("Spoken language"), selection: Binding(get: { found.choice }, set: { tag in
+                dictation.choose(tag)
+                Task { await recognize() }
+            })) {
+                Text(ui("Automatic")).tag("")
+                ForEach(all, id: \.tag) { Text(verbatim: $0.name).tag($0.tag) }
+            }
+            .pickerStyle(.menu).labelsHidden().fixedSize().accessibilityIdentifier("workspace.voice-language")
+        }
+    }
+
     private var form: some View {
         VStack(spacing: 8) {
             if let problem {
@@ -829,6 +856,7 @@ struct WorkspaceVoiceOptions: View {
             }
             if let options {
                 Form {
+                    if let languages, !languages.all.isEmpty { language(languages) }
                     Section {
                         engine(.init(id: "auto", ready: true), current: options.engine)
                     } footer: {
@@ -865,11 +893,19 @@ struct WorkspaceVoiceOptions: View {
                     }
                     .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.voice-retry")
                 } else if let options {
-                    Text(session.index?.talk == true ?
+                    #if os(iOS)
+                    let intro = ui("Tap the microphone and speak: your words appear in the message box. Hold it to change the language.")
+                    #else
+                    let intro = ui("Click the microphone and speak: your words appear in the message box. Right-click it to change the language.")
+                    #endif
+                    Text(languages != nil ? intro : session.index?.talk == true ?
                          ui("Speech to text adds to your draft. With Talk, review and send one instruction at a time.") :
                          ui("How your speech becomes text when you use the mic."))
                         .font(.system(size: detailSize + 1)).foregroundStyle(Theme.workspaceSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let languages, !languages.all.isEmpty {
+                        WorkspaceSettingsCard { language(languages).padding(.horizontal, 18).frame(minHeight: 60) }
+                    }
                     WorkspaceSettingsCard {
                         engine(.init(id: "auto", ready: true), current: options.engine)
                         ForEach(options.engines) { option in
