@@ -12,7 +12,7 @@ import { discoveryContracts } from "./discovery-contracts";
 import { identityContracts } from "./identity-contracts";
 import { networkContracts } from "./network-contracts";
 import { browserJobContracts } from "./browser-job-contracts";
-import { computerUseContracts, desktopCheckSchema, fastComputerUseContracts, terminalCheckSchema } from "./computer-use-contracts";
+import { computerHealthContracts, computerUseContracts, desktopCheckSchema, fastComputerUseContracts, terminalCheckSchema } from "./computer-use-contracts";
 import { fileContracts } from "./file-contracts";
 import { codingContracts } from "./coding-contracts";
 import { recallContracts } from "./recall-contracts";
@@ -119,7 +119,7 @@ const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.serv
 const scheduleCreate = contracts["ox.schedule.create"];
 const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema, terminalCheck: terminalCheckSchema, desktopCheck: desktopCheckSchema,
   request: { type: "string" }, lastResult: { type: "string" }, taskOperations: { type: "array", items: { type: "string", enum: taskOperations } }, revoked: { type: "boolean" } };
-const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...fileContracts, ...searchContracts, ...phoneContracts, ...codingContracts, ...recallContracts, ...childrenContracts,
+const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...computerHealthContracts, ...fileContracts, ...searchContracts, ...phoneContracts, ...codingContracts, ...recallContracts, ...childrenContracts,
   ...settingsContracts, ...followUpContracts,
   "ox.schedule.create": { ...scheduleCreate,
     description: `${scheduleCreate.description} With conversational planning enabled, an explicit continuing public-research delegation may include goalId. This creates a scoped daily follow-through with the current selected model pinned and explicit user time zone. This tool presents the exact standing-confirmation UI before enabling work: call it for a clear continuing request instead of asking for a preliminary conversational confirmation. Approval/denial remains mandatory. Use frequency:daily with a stated clock/zone, or frequency:interval and intervalSeconds:86400 for one check per day without an invented clock time. Saving a Goal alone starts no work. Other schedules retain their original semantics.`,
@@ -177,7 +177,8 @@ function trustedAct(contract: Contract): Contract {
     .replace("The Host also asks before clicks whose label looks like such a step, before deleting files (also by dragging to the Trash), any key in a terminal other than "
       + "characters, arrows, Tab and Backspace, any change in System Settings, installing software and steps in apps the owner set to Ask. ",
       "The Host also asks before clicks whose label looks like such a step and, unless the user allowed them in Settings › Permissions › Computer, before running or "
-      + "stopping something in a terminal (Return, Control+c and the like), pasting into one, changing a setting in System Settings, deleting files for good and installing "
+      + "stopping something in a terminal (Return, Control+c and the like; in Terminal, a line at the shell's prompt that only looks, such as df, du, ls, stat or git status, or does everyday work on files here runs without a card, "
+      + "so use it freely to look: only what deletes, installs, changes settings, sends or can't be judged asks, in the Host's words; put deletions that belong together on one line), pasting into one, changing a setting in System Settings, deleting files for good and installing "
       + "software; moving files to the Trash runs. It refuses what the user set to Block, and asks before each step in apps set to Ask. ") });
   return found;
 }
@@ -372,7 +373,7 @@ export function scriptContracts(names: readonly string[], options: ContractOptio
   const supported = new Set(names);
   return Object.fromEntries(Object.keys(catalog).filter(name => (!name.startsWith("ox.todo.") && !Object.hasOwn(reviewContracts, name) && !Object.hasOwn(watchContracts, name)
     && !Object.hasOwn(goalContracts, name) && !Object.hasOwn(libraryContracts, name) && !Object.hasOwn(discoveryContracts, name) && !Object.hasOwn(identityContracts, name)
-    && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(computerUseContracts, name) && !Object.hasOwn(fileContracts, name) && !Object.hasOwn(searchContracts, name)
+    && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(computerUseContracts, name) && !Object.hasOwn(computerHealthContracts, name) && !Object.hasOwn(fileContracts, name) && !Object.hasOwn(searchContracts, name)
     && !Object.hasOwn(settingsContracts, name) && !Object.hasOwn(followUpContracts, name) && !Object.hasOwn(phoneContracts, name) && !Object.hasOwn(codingContracts, name) && !Object.hasOwn(recallContracts, name) && !Object.hasOwn(childrenContracts, name)) || supported.has(name))
     .sort().map(name => [name, supported.has(name) ? contractFor(name, supported, options) : null]));
 }

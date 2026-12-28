@@ -5,7 +5,7 @@ import { hostText, locale, spacedLatin, t } from "./i18n";
 
 export type Field = { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean };
 export type PromptKind = { type: string; promptKind?: string; prompt: string; options: string[]; answer?: string; resolution?: string; promptId?: string; publicWebApproval?: boolean;
-  title?: string; detail?: string; persistentScope?: "site"; fields?: Field[]; page?: string; done?: string; submit?: string; login?: boolean; saveLogin?: boolean;
+  title?: string; detail?: string; translated?: Record<string, Record<string, string>>; persistentScope?: "site"; fields?: Field[]; page?: string; done?: string; submit?: string; login?: boolean; saveLogin?: boolean;
   /** Decision 0058: the answer is a secret (the Mac password) sent only from an HTTPS page or on the Host computer. */
   secure?: boolean;
   /** Decision 0105 (step 3, 3c): the Host lets a device answer this waiting card without it (the agent's own questions and listed approvals only; an
@@ -63,7 +63,7 @@ export function answeredCard(kind: PromptKind) {
   const answer = kind.answer === undefined ? t(kind.resolution === "Not recorded" ? "decisionNotRecorded" : "notAnswered")
     : kind.persistentScope === "site" && kind.answer === "Always approve" ? t("ppAllowedSite") : resolvedLabels[kind.answer]?.() ?? hostText(kind.answer);
   const symbol: IconName = kind.promptKind === "form" ? "key" : kind.page === unlockPage ? "lock" : kind.page === desktopPage ? "monitor" : kind.promptKind === "page" ? "globe" : "shield";
-  return { symbol, title: hostText(kind.title || kind.prompt), answer };
+  return { symbol, title: commandWords(kind)?.does ?? hostText(kind.title || kind.prompt), answer };
 }
 
 function resolved(kind: PromptKind, testID: string) {
@@ -152,6 +152,21 @@ function publicationSummary(kind: PromptKind) {
       names.length > 2 ? h("div", { className: "request-summary-when" }, t("feedProposedMore", { count: names.length - 2 })) : null));
 }
 
+/** Decision 0298: the Host's own words for one command: what it does, what follows from it, and what else the card says. */
+function commandWords(kind: PromptKind) {
+  const own = kind.translated, lines = (kind.prompt ?? "").split("\n"), at = lines.findIndex(line => Object.hasOwn(own?.["zh-Hans"] ?? {}, line));
+  if (!own || !kind.detail || at < 0 || at + 1 >= lines.length) return undefined;
+  const said = (line: string) => own[locale]?.[line] ?? hostText(line);
+  return { before: lines.slice(0, at).map(said), does: said(lines[at]!), then: said(lines[at + 1]!), notes: lines.slice(at + 2).map(said) };
+}
+/** The commands opened on a card, by its prompt: the chat is drawn again as it goes on, and what someone is reading stays open. */
+const openCommands = new Set<string>();
+function commandView(kind: PromptKind, { before, does, then, notes }: NonNullable<ReturnType<typeof commandWords>>) {
+  const id = kind.promptId!, fold: HTMLDetailsElement = h("details", { className: "request-fold", "data-testid": "approval-command-fold", open: openCommands.has(id), ontoggle: () => { if (fold.open) openCommands.add(id); else openCommands.delete(id); } },
+    h("summary", {}, t("viewCommand"), icon("chevron", 12)), h("pre", { className: "request-detail" }, kind.detail!));
+  return [...before.map(line => h("p", { className: "request-prompt" }, line)), h("p", { className: "request-prompt request-does" }, does), h("p", { className: "request-prompt request-then" }, then), fold, ...notes.map(line => h("p", { className: "request-note" }, line))];
+}
+
 const sourceLine = (title: string) => title.includes(" - ") ? title.replace(" - ", " · ") : `Ox · ${title}`;
 
 const commandCards = new Set(["Run a command", "Use the internet for a command"]);
@@ -194,7 +209,7 @@ function promptView(kind: PromptKind) {
 
 export function approvalCard(kind: PromptKind, context: PromptContext) {
   if (!kind.promptId || !context.pending) return resolved(kind, "resolved-approval");
-  const detail = kind.detail, watch = watchApprovals.has(kind.title ?? ""), spaces = spaceRead(kind);
+  const command = commandWords(kind), detail = command ? undefined : kind.detail, watch = watchApprovals.has(kind.title ?? ""), spaces = spaceRead(kind);
   const inspect = t(spaces ? "spaceViewRequest" : "viewArguments");
   const info = detail ? h("button", { type: "button", className: "icon-button request-info", "aria-haspopup": "dialog", "aria-label": inspect, title: inspect,
     "data-testid": "approval-details", onclick: () => void formDialog({ title: t(spaces ? "spaceRequestDetails" : "arguments"),
@@ -211,7 +226,7 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" },
       sourceLine(hostText(kind.title) || t("approve")), spaces ? h("span", { className: "space-read-filter", "data-testid": "space-read-filter" },
         t("spaceReadFilter"), ": ", h("bdi", {}, spaces.filter)) : null), info),
-    ...recurring && kind.prompt.startsWith('"') ? [taskScope(kind.prompt)] : promptView(kind),
+    ...command ? commandView(kind, command) : recurring && kind.prompt.startsWith('"') ? [taskScope(kind.prompt)] : promptView(kind),
     watch ? watchSummary(kind) : kind.title === "Publish Feed updates" || kind.title === "Save actionable Ideas" ? publicationSummary(kind) : scheduleSummary(kind));
   card.append(h("div", { className: "request-options" }, ...kind.options.filter(option => option in approvalLabels).map(option => h("button", { type: "button",
     className: `button ${option === "Approve" || option === "Approve once" || option === "Let OpenOx try" ? "primary" : "secondary"}`, "data-testid": `approval-${option.toLowerCase().replaceAll("'", "").replaceAll(" ", "-")}`,

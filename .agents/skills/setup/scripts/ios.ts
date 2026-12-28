@@ -1,7 +1,7 @@
 import { cp, mkdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, isAbsolute } from "node:path";
 import { run } from "../../../lib.ts";
-import { resolveSimulator } from "./simulator.ts";
+import { resolveSimulator, tidySimulator } from "./simulator.ts";
 
 export type Element = { AXUniqueId?: string; AXLabel?: string; AXValue?: string; frame?: { x: number; y: number; width: number; height: number }; [key: string]: unknown };
 type Selector = { id?: string; label?: string };
@@ -72,7 +72,10 @@ export function iosTarget(device: string) {
       await simctl("boot", await udid());
       await simctl("bootstatus", await udid(), "-b");
     },
-    async shutdown() { await simctl("shutdown", await udid()); },
+    async shutdown() {
+      await simctl("shutdown", await udid());
+      await tidySimulator(await udid());
+    },
     async tap(selector: Selector, options: WaitOptions & { duration?: number } = {}) {
       const match = await wait(selector, { ...options, missing: false });
       const frame = match!.frame!;

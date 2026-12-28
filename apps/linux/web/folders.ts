@@ -5,7 +5,7 @@ import type { BrowserReview } from "./browser-settings";
 
 type Folder = { id: string; name: string; display: string; access: "readOnly" | "readWrite"; commands?: boolean };
 type Browse = { path: string; parent: string | null; shareable: boolean; folders: { name: string; path: string }[]; review?: BrowserReview; target?: string };
-type List = { folders: Folder[]; commands?: boolean; review?: BrowserReview };
+type List = { folders: Folder[]; commands?: boolean; /** Decision 0298: commands that only look, and everyday work there, run without asking. */ quietCommands?: boolean; review?: BrowserReview };
 type Options = { live(): boolean; refresh(): void; deviceNames(): Promise<string[]>; current?(scope: BrowserReview["scope"]): boolean };
 const listPath = "/api/folders?review=1";
 const direct = { live: true, redirect: "error", cache: "no-store" } as const;
@@ -113,16 +113,16 @@ export async function foldersSettings(options: Options) {
   };
   page.append(
     h("div", { className: "skills-head" },
-      ...commands ? [h("div", { className: "intro-group" }, h("p", { className: "settings-intro" }, t(checked ? "folderScope" : "foldersBody")), h("p", { className: "settings-intro", "data-testid": "folders-commands-note" }, t(checked ? "folderCommandsScope" : "foldersCommandsBody")),
+      ...commands ? [h("div", { className: "intro-group" }, h("p", { className: "settings-intro" }, t(checked ? "folderScope" : "foldersBody")), h("p", { className: "settings-intro", "data-testid": "folders-commands-note" }, t(checked ? "folderCommandsScope" : list.quietCommands ? "foldersCommandsQuietBody" : "foldersCommandsBody")),
         names === null ? h("p", { role: "alert" }, t("folderDevicesUnavailable")) : names.length ? h("p", { className: "settings-intro", "data-testid": "folders-commands-devices" }, spacedLatin(t("foldersCommandsDevices", { names: new Intl.ListFormat(locale === "zh-Hans" ? "zh-CN" : "en-GB", { type: "conjunction" }).format(names) }))) : null)]
         : [h("p", { className: "settings-intro" }, t(checked ? "folderScope" : "foldersBody"))],
-      h("div", { className: "setting-actions" }, h("button", { type: "button", className: "button primary small", "data-testid": "folder-add", onclick: () => pickFolder(options.refresh, !!commands, checked) }, icon("plus", 16), h("span", {}, t("folderAdd"))))),
+      h("div", { className: "setting-actions" }, h("button", { type: "button", className: "button primary small", "data-testid": "folder-add", onclick: () => pickFolder(options.refresh, !!commands, checked, list.quietCommands) }, icon("plus", 16), h("span", {}, t("folderAdd"))))),
     h("section", { className: "permission-page permission-section skills-section", "data-testid": "folders-section" }, h("h3", {}, t("foldersShared")),
       h("div", { className: "permission-card" }, ...folders.length ? folders.map(row) : [h("div", { className: "permission-row" }, h("small", { "data-testid": "folders-empty" }, t("foldersEmpty")))])));
   return page;
 }
 
-function pickFolder(refresh: () => void, commands = false, checked?: ReturnType<typeof reviewedFolders>) {
+function pickFolder(refresh: () => void, commands = false, checked?: ReturnType<typeof reviewedFolders>, quiet = false) {
   let access: Folder["access"] = "readOnly", current: Browse | undefined, saving = false, version = 0;
   const lifetime = new AbortController();
   checked?.hold();
@@ -188,7 +188,7 @@ function pickFolder(refresh: () => void, commands = false, checked?: ReturnType<
     }
   };
   const body = h("div", { className: "sheet-body folder-picker-body" }, h("div", { className: "folder-path" }, up, where), list, hint,
-    h("div", { className: "folder-access-group", role: "radiogroup", "aria-label": t("folderAccess") }, choice("readOnly", t("folderReadOnlyHint")), choice("readWrite", t(commands ? checked ? "folderEditOption" : "folderReadWriteCommandsHint" : "folderReadWriteHint"))),
+    h("div", { className: "folder-access-group", role: "radiogroup", "aria-label": t("folderAccess") }, choice("readOnly", t("folderReadOnlyHint")), choice("readWrite", t(commands ? checked ? "folderEditOption" : quiet ? "folderReadWriteCommandsQuietHint" : "folderReadWriteCommandsHint" : "folderReadWriteHint"))),
     h("div", { className: "folder-actions" }, share));
   view.dialog.replaceChildren(
     h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, t("folderAdd")),

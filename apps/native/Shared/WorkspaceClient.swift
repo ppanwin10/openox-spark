@@ -105,13 +105,18 @@ nonisolated struct WorkspaceClient: Sendable {
             struct Note: Decodable, Equatable, Sendable {
                 let kind: String
                 let name, summary, text, url, section, domain, provider, connectionId, reason, message, host: String?
+                /// Decision 0299: what the Host says about its computer, in both languages, and its one button while that can still be pressed.
+                let id, summaryZh, button, buttonZh: String?
+                let busy: Bool?
                 let chat: Int?
                 private static let waits = ["blocked", "expired", "failed", "stopped", "interrupted"]
-                var isUpdate: Bool { kind == "initiative" || kind == "finished" || kind == "terminal" || kind == "desktop" || Self.waits.contains(kind) }
+                var isUpdate: Bool { kind == "initiative" || kind == "finished" || kind == "terminal" || kind == "desktop" || kind == "health" || Self.waits.contains(kind) }
                 var isWait: Bool { Self.waits.contains(kind) }
                 /// What it offers (unlocking the Mac, waiting again) is in the full workspace.
                 var offersMore: Bool { kind == "blocked" && reason == "locked" || kind == "expired" }
+                func press(_ ui: WorkspaceStrings) -> String? { ui.code == "zh-Hans" ? buttonZh : button }
                 func updateText(_ ui: WorkspaceStrings) -> String? {
+                    if kind == "health" { return ui.code == "zh-Hans" ? summaryZh ?? summary : summary }
                     if kind == "desktop" {
                         switch reason {
                         case "decision": return ui("The app may be waiting for your choice. I haven’t answered.")
@@ -185,6 +190,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let failure: Bool?
             let modelIssue: String?
             let promptKind, promptId, prompt, title, detail, persistentScope, answer, resolution: String?
+            let translated: [String: [String: String]]?
             let options: [String]?
             let secure: Bool?
         }
@@ -886,6 +892,12 @@ nonisolated struct WorkspaceClient: Sendable {
         let data = try await fileContents(path, limit: 1_048_576)
         guard let text = String(data: data, encoding: .utf8), !text.contains("\0") else { throw Issue.preview }
         return Document(path: path, text: text)
+    }
+
+    func pressHealth(_ id: String, language: String) async throws {
+        struct Receipt: Decodable { let done: Bool }
+        let receipt: Receipt = try await write("POST", "computer/health", ["id": id, "language": language])
+        guard receipt.done else { throw Issue.replaced }
     }
 
     func undoSkill(_ entry: Int, in id: Int) async throws {

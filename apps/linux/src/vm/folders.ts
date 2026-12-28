@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { FileError, folderRequestAction, OxError, type FileBackend, type FileInfo, type FunctionCall } from "@openox/agent/linux";
 import { HTTPError, json, payload } from "../http";
-import { chatFolderAccessEnabled, connectorSettingsEnabled, folderAccessEnabled, codingWorkEnabled, codingAskEnabled, codeCaptureEnabled, reviewCardEnabled } from "../config";
+import { chatFolderAccessEnabled, connectorSettingsEnabled, folderAccessEnabled, codingWorkEnabled, codingAskEnabled, codeCaptureEnabled, computerTrustEnabled, reviewCardEnabled } from "../config";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import { Approvals } from "./approvals";
 import { codingModule } from "./coding";
@@ -353,7 +353,7 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
             throw new HTTPError(503, "Could not verify the shared folders. Check the current list.");
           }
         }
-        if (!parts.length && request.method === "GET") return json({ folders: grants.map(view), home: "~", ...coding ? { commands: true } : {} });
+        if (!parts.length && request.method === "GET") return json({ folders: grants.map(view), home: "~", ...coding ? { commands: true, ...computerTrustEnabled() ? { quietCommands: true } : {} } : {} });
         if (parts[0] === "browse" && request.method === "GET") {
           const directory = await allowed(url.searchParams.get("path") || "~", true);
           return json(await browse(directory, false));

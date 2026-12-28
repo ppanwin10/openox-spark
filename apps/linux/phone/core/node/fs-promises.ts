@@ -20,6 +20,8 @@ export const copyFile = (from: unknown, to: unknown) => later(() => fs.copySync(
 export const chmod = (path: unknown, mode: number) => later(() => fs.chmodSync(path, mode));
 export const mkdtemp = (prefix: unknown) => later(() => fs.mkdtempSync(prefix));
 export const access = (path: unknown) => later(() => fs.accessSync(path));
+/** Only asked where the Host looks after a computer (decision 0299). */
+export const statfs = (_path: unknown) => later<{ bavail: number; blocks: number; bsize: number }>(() => { throw Object.assign(new Error("statfs isn't available on iPhone"), { code: "ENOTSUP" }); });
 export async function open(path: unknown, flags: string | number = "r", mode?: number) {
   const target = String(path), numeric = typeof flags === "number" ? flags : 0;
   const create = flags === "w" || flags === "wx" || flags === "a" || flags === "w+" || (numeric & constants.O_CREAT) !== 0;
@@ -46,4 +48,4 @@ export async function open(path: unknown, flags: string | number = "r", mode?: n
   };
 }
 export { constants };
-export default { readFile, writeFile, appendFile, stat, lstat, readdir, mkdir, rm, unlink, rmdir, rename, realpath, readlink, link, cp, copyFile, chmod, mkdtemp, access, open, constants };
+export default { readFile, writeFile, appendFile, stat, lstat, readdir, mkdir, rm, unlink, rmdir, rename, realpath, readlink, link, cp, copyFile, chmod, mkdtemp, access, statfs, open, constants };

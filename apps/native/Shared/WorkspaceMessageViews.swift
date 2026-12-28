@@ -382,6 +382,36 @@ struct WorkspaceUpdate: View {
     let session: WorkspaceSession
 
     var body: some View {
+        if note.kind == "health" { health } else { update }
+    }
+
+    @ViewBuilder private var health: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label {
+                Text(verbatim: note.updateText(ui) ?? "").textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: note.reason == "cleared" ? "checkmark.circle" : "desktopcomputer").foregroundStyle(Theme.secondaryText)
+            }
+            .accessibilityIdentifier("workspace.health")
+            if let id = note.id, let label = note.press(ui) {
+                Button { Task { await session.pressHealth(id, ui: ui) } } label: {
+                    HStack(spacing: 8) {
+                        if note.busy == true { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                        Text(verbatim: label).font(.callout.weight(.medium)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(note.busy == true ? Theme.secondaryText : Theme.text)
+                    .padding(.horizontal, 14).padding(.vertical, 8).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).disabled(session.sending || note.busy == true).accessibilityIdentifier("workspace.health-press")
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var update: some View {
         let finished = note.kind == "finished"
         let name = note.name ?? ""
         VStack(alignment: .leading, spacing: 6) {
@@ -576,6 +606,24 @@ extension WorkspaceClient.Block {
     }
 }
 
+extension WorkspaceClient.Block {
+    /// Decision 0298: the Host's own words for one command: what it does, what follows from it, what else the card says, and the command itself.
+    struct CommandWords: Equatable {
+        let before: [String]
+        let does, then: String
+        let notes: [String]
+        let command: String
+    }
+
+    func commandWords(_ ui: WorkspaceStrings) -> CommandWords? {
+        guard kind.promptKind == "approval", let command = kind.detail, let prompt = kind.prompt, let own = kind.translated?["zh-Hans"] else { return nil }
+        let lines = prompt.components(separatedBy: "\n"), said = kind.translated?[ui.code] ?? [:]
+        guard let at = lines.firstIndex(where: { own[$0] != nil }), lines.indices.contains(at + 1) else { return nil }
+        func words(_ line: String) -> String { said[line] ?? permissionText(line, ui: ui) }
+        return CommandWords(before: lines[..<at].map(words), does: words(lines[at]), then: words(lines[at + 1]), notes: lines[(at + 2)...].map(words), command: command)
+    }
+}
+
 struct WorkspaceDecisionReceipt: View {
     @Environment(\.workspaceStrings) private var ui
     let block: WorkspaceClient.Block
@@ -586,7 +634,7 @@ struct WorkspaceDecisionReceipt: View {
         if kind.secure != true && (kind.promptKind == "choice" || kind.promptKind == "approval") {
             VStack(alignment: .leading, spacing: 6) {
                 if let title = kind.title { Text(verbatim: block.permissionText(title, ui: ui)).fontWeight(.medium) }
-                Text(verbatim: block.permissionText(prompt, ui: ui)).foregroundStyle(Theme.secondaryText)
+                Text(verbatim: block.commandWords(ui)?.does ?? block.permissionText(prompt, ui: ui)).foregroundStyle(Theme.secondaryText)
                 if let answer = kind.answer {
                     let label = kind.promptKind == "approval" ? WorkspaceClient.Chat.Approval(rawValue: answer)?.label(site: kind.persistentScope == "site", ui: ui) : nil
                     Label(label ?? answer, systemImage: "person.crop.circle")
@@ -720,12 +768,45 @@ struct WorkspaceDecisionCard: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    @ViewBuilder private func command(_ words: WorkspaceClient.Block.CommandWords) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let title = block.kind.title {
+                Label(block.permissionText(title, ui: ui), systemImage: "shield").font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.secondaryText).accessibilityAddTraits(.isHeader).padding(.bottom, 4)
+            }
+            ForEach(Array(words.before.enumerated()), id: \.offset) { _, line in Text(verbatim: line).font(.callout) }
+            Text(verbatim: words.does).font(.body.weight(.semibold)).accessibilityIdentifier("workspace.command-does")
+            Text(verbatim: words.then).font(.callout).foregroundStyle(Theme.secondaryText).accessibilityIdentifier("workspace.command-then")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        Button { expanded.toggle() } label: {
+            HStack(spacing: 6) {
+                Text(expanded ? ui("Hide command") : ui("View command"))
+                Image(systemName: "chevron.right").imageScale(.small).rotationEffect(.degrees(expanded ? 90 : 0)).accessibilityHidden(true)
+            }
+            .font(.callout).foregroundStyle(Theme.secondaryText).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).padding(.vertical, -10).accessibilityIdentifier("workspace.command-fold")
+        if expanded {
+            Text(verbatim: words.command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityIdentifier("workspace.command-text")
+        }
+        ForEach(Array(words.notes.enumerated()), id: \.offset) { _, line in
+            Text(verbatim: line).font(.footnote).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            let words = block.commandWords(ui)
             let titles = review.flatMap { block.publicationTitles(for: $0.source.run) }
             let spaces = SpaceRead(block.kind, ui: ui)
             if let titles, let detail = block.kind.detail, let page = review?.source.run.kind {
                 publication(titles, detail: detail, page: page)
+            } else if let words {
+                command(words)
             } else if let spaces, let body = block.kind.prompt {
                 HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 10) {
                     Image(systemName: "shield").font(.callout).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
@@ -759,7 +840,7 @@ struct WorkspaceDecisionCard: View {
                 }
                 .padding(14).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
                 .textSelection(.enabled)
-            } else if titles == nil, spaces == nil, let detail = block.kind.detail {
+            } else if titles == nil, spaces == nil, words == nil, let detail = block.kind.detail {
                 Text(verbatim: detail).font(.callout).textSelection(.enabled)
             }
             let simple = block.kind.promptKind == "approval" && prompt.options == ["Approve", "Deny"]

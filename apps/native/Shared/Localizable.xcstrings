@@ -351,6 +351,36 @@
         }
       }
     },
+    "View command": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看命令"
+          }
+        }
+      }
+    },
+    "Hide command": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起命令"
+          }
+        }
+      }
+    },
+    "Run a command that only looks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行一条只查看的命令"
+          }
+        }
+      }
+    },
     "This app asks before each step": {
       "localizations": {
         "zh-Hans": {

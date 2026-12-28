@@ -36,7 +36,7 @@ import { documentText } from "./documents";
 import { followUpFunctions } from "./follow-up-contracts";
 import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, learningDirectFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, splitUserInput, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, splitUserInput, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type OpenNotice, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, historyLimits, HistorySkills, learningReceipts, metaOf, type AttachedSkill, type LearningReceipt } from "./history-skills";
 import { approvalOptions, windowImageAction, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { folderRequestAction } from "./settings-contracts";
@@ -181,6 +181,8 @@ export interface LinuxProfileOptions {
   /** Decision 0073: follow-throughs wait 24 hours when no limit is given, carry on once a wait lapses, and record the final step the person asked for. */
   /** Decision 0093: the computer-use act tool says what the Host asks before with OPENOX_COMPUTER_TRUST. */
   computerTrust?: boolean;
+  /** Decision 0299: the newest line of the Host's whose button still waits to be pressed. */
+  openNotice?(): Promise<OpenNotice | undefined> | undefined;
   followThroughUntilDone?: boolean;
   terminalProgress?: boolean;
   desktopProgress?: boolean;
@@ -1628,7 +1630,7 @@ export class LinuxProfile {
     if (live.prompt) throw new OxError("conflict", "Another request is already waiting for the user", "Wait for the pending request before asking again.");
     const options = request.kind === "choice" ? request.options : request.kind === "approval" ? [...(request.options ?? approvalOptions)] : [];
     const details = request.kind === "choice" ? { kind: "choice" as const } : request.kind === "approval" ? { kind: "approval" as const, title: request.title,
-      ...(request.detail ? { detail: request.detail } : {}), ...(request.persistentScope ? { persistentScope: request.persistentScope } : {}),
+      ...(request.detail ? { detail: request.detail } : {}), ...(request.translated ? { translated: request.translated } : {}), ...(request.persistentScope ? { persistentScope: request.persistentScope } : {}),
       // Decision 0105 (step 3, 3c): with the gate, the action it approves and whether approving writes a permission, kept with its step, so the Host decides
       // again whether a device may answer it once it no longer waits.
       ...(this.options.offlineCards || request.grants || request.action === folderRequestAction || request.action === windowImageAction
@@ -3475,6 +3477,8 @@ export class LinuxProfile {
     return true;
   }
 
+  /** Whether any chat is working. */
+  get working() { return this.sending.size > 0; }
   pendingPrompt(id: number): PendingPrompt | undefined {
     const prompt = this.lives.get(id)?.prompt;
     if (!prompt) return undefined;
@@ -3526,7 +3530,8 @@ export class LinuxProfile {
     const summary = await this.summary(id);
     const live = this.live(id);
     const entries = await this.entries(reference);
-    const { blocks, messages } = transcript(entries, { chat: id, personalInitiative: this.options.personalInitiative, partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
+    const openNotice = await this.options.openNotice?.();
+    const { blocks, messages } = transcript(entries, { chat: id, ...openNotice ? { openNotice } : {}, personalInitiative: this.options.personalInitiative, partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers, runs: this.options.clearStatus === true,
       ...this.options.clearStatus === true && this.sending.has(id) ? { startedAt: this.sendingSince.get(id) } : {} },

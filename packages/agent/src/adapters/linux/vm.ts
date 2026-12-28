@@ -10,6 +10,8 @@ export interface PromptField { name: string; label: string; secret?: boolean; op
 export type PromptRequest =
   | { kind: "choice"; body: string; options: string[] }
   | { kind: "approval"; title: string; body: string; detail?: string; persistentScope?: "site"; options?: readonly string[];
+    /** Decision 0298: lines of the body in other languages, by the line, where the Host writes them for this one card, so no device can have them in its own words. */
+    translated?: Record<string, Record<string, string>>;
     /** Decision 0105 (step 3, 3c): approving writes a permission (a standing goal follow-through's, a one-time run's consent), so the card is answered only at
      * the Host, never from a device without it. */
     grants?: true;

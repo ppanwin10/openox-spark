@@ -11,6 +11,7 @@ import { bodyBytes, HTTPError, json, payload } from "./http";
 import { memoryFileName, memoryImportLimits, readMemoryImport, type MemoryPreview } from "./memory-import";
 import { contentHash } from "./vm/content-state";
 import { zipEncode } from "./vm/skills-package";
+import { Brought } from "./vm/brought";
 
 const scope = {
   included: ["profile-content", "all-conversations-and-lineage", "profile-files-and-skills", "MEMORY-and-SOUL", "profile-retained-trash-staging-scratch",
@@ -290,6 +291,7 @@ export class DataControls {
     this.host.active = null;
     // Decision 0090: the usage counts are Host data outside the Profile's content (so no inventory depends on them); Reset clears them once it is complete.
     await this.host.usage?.clear();
+    await this.host.health?.forget();
     // Decision 0098: the messages waiting for chats are gone with the chats.
     this.host.queue.clear();
     this.host.talk.clear();
@@ -298,6 +300,8 @@ export class DataControls {
     // Decision 0100: so are the records of requests that were working.
     await this.host.runs.clear();
     await rm(join(this.host.paths.data, "computer-plan.json"), { force: true });
+    // Decision 0298: and which folders something came into from elsewhere.
+    new Brought(this.host.paths.data).forget();
   }
 
   private async status(id: string) {

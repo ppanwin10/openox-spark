@@ -20,6 +20,13 @@ export function afterShell(row: string) {
   for (const prompt of prompts) { const found = prompt.exec(row); if (found) return found[1] ?? ""; }
   return undefined;
 }
+/** Decision 0298: what stands at a shell's prompt at the foot of the screen, also where it goes on over more rows, with the row the prompt is on. */
+export function shellLine(screen: string) {
+  const rows = screen.trimEnd().split("\n").slice(-60), at = rows.findLastIndex(row => afterShell(row) !== undefined);
+  return at < 0 ? undefined : { text: [afterShell(rows[at]!)!, ...rows.slice(at + 1)].join(""), rows: rows.length - at, prompt: rows[at]! };
+}
+/** The folder a shell's prompt names: the last part of its path, or all of it. */
+export const folderShown = (row: string) => /^\s*(?:\([^)\s]*\)\s*)?[\w.-]+@[\w.-]+[: ]\s*([^%$#]*?)\s*[%$#](?:\s|$)/u.exec(row)?.[1] || /^\s*[\w.-]+:(\S+) [\w.-]+[$#](?:\s|$)/u.exec(row)?.[1] || /^\s*➜\s+(\S+)/u.exec(row)?.[1] || undefined;
 /** The same after any mark that may be a prompt, for judging what Return would run. */
 export const afterPrompt = (row: string) => afterShell(row) ?? /^.*?[$%#>❯➜]\s+(.*)$/u.exec(row)?.[1] ?? "";
 

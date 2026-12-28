@@ -1474,7 +1474,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       return json(nativeModels ? { ...page, nativeModels } : page);
     }
     // Decision 0059: unlocking from a device works with computer use alone, for the chat's unlock card.
-    if (group === "computer" && host.computer && (remoteControlEnabled() || computerUseEnabled() && ["agent", "permissions"].includes(rest[0] ?? "")
+    if (group === "computer" && host.computer && (remoteControlEnabled() || computerUseEnabled() && ["agent", "permissions", "health"].includes(rest[0] ?? "")
       || macUnlockEnabled() && rest[0] === "unlock"
       // Decision 0064: the Computer tab reads the Mac's last sleep and its Keep awake switch with the app shell alone.
       || appShellEnabled() && (rest[0] === "keep-awake" || !rest.length && request.method === "GET")

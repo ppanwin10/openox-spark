@@ -8,7 +8,7 @@ import { localLookupAnswer } from "./public-lookup";
 export type StepStatus = "running" | "ok" | "error";
 export interface FollowIntent { label: string; message: string }
 export type PromptKind = "choice" | "approval" | "form" | "page";
-export interface PromptDetails { kind: PromptKind; title?: string; persistentScope?: "site"; secure?: boolean; grants?: boolean; action?: string;
+export interface PromptDetails { kind: PromptKind; title?: string; persistentScope?: "site"; secure?: boolean; grants?: boolean; action?: string; translated?: Record<string, Record<string, string>>;
   /** Decision 0105 (step 3, 3c): on the waiting card only, with the gate: a device may answer it without the Host (an approval, with these options). */
   offline?: true | string[]; fields?: { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean }[]; page?: string; done?: string; detail?: string; submit?: string; login?: boolean; saveLogin?: boolean }
 export interface PageCard { id: string; title: string; url: string }
@@ -27,6 +27,8 @@ export interface Step {
 export const cardIDs = (step: Step) => Array.isArray(step.cards) ? step.cards.flatMap(card => typeof card?.id === "string" ? [card.id] : []) : [];
 export const isPublicReadOrDownload = (step: Step) => step.name === "ox.web.fetch" || step.name === "ox.web.downloadText";
 export interface LivePrompt extends PromptDetails { id: string; prompt: string; options: string[]; /** Decision 0105 (3c): the function whose step asked it. */ step?: string }
+/** Decision 0299: the line of the Host's whose button can still be pressed, or with `busy` has been and is being carried out. */
+export interface OpenNotice { id: string; busy?: boolean }
 export interface LiveTranscript {
   /** The chat the entries belong to: a card carried into a branch of another chat keeps its pictures out of this one (they are in the other chat's folder). */
   chat?: number;
@@ -45,6 +47,8 @@ export interface LiveTranscript {
   runs?: boolean;
   /** Decision 0074: when the running request started; until its message is written, the view ends with a `run` block so it shows where it starts. */
   startedAt?: number;
+  /** The others show without their buttons. */
+  openNotice?: OpenNotice;
 }
 export type TranscriptMessage = Exclude<Message, AssistantMessage> | (Omit<AssistantMessage, "usage"> & { usage?: AssistantMessage["usage"] });
 
@@ -175,7 +179,7 @@ export function reviewCardOf(entry: EntryRecord): { card?: ReviewCard; answer?: 
 const date = (milliseconds: number) => milliseconds / 1000 - referenceSeconds;
 const promptFields = (prompt?: PromptDetails): Record<string, JsonValue> => {
   if (!prompt || prompt.kind === "choice") return { promptKind: "choice", ...(prompt?.offline === true ? { offline: true } : {}) };
-  return { promptKind: prompt.kind, ...(prompt.title ? { title: prompt.title } : {}), ...(prompt.detail ? { detail: prompt.detail } : {}),
+  return { promptKind: prompt.kind, ...(prompt.title ? { title: prompt.title } : {}), ...(prompt.detail ? { detail: prompt.detail } : {}), ...(prompt.translated ? { translated: prompt.translated } : {}),
     ...(prompt.persistentScope ? { persistentScope: prompt.persistentScope } : {}), ...(prompt.secure ? { secure: true } : {}),
     ...(prompt.offline ? { offline: prompt.offline === true ? true : [...prompt.offline] } : {}),
     ...(prompt.fields ? { fields: prompt.fields.map(field => ({ ...field })) } : {}), ...(prompt.page ? { page: prompt.page } : {}),
@@ -419,7 +423,9 @@ class Blocks {
     if (!data || typeof data !== "object" || Array.isArray(data)) return;
     this.closeTrace(); this.closeContent();
     this.at(typeof data.at === "number" ? data.at : undefined);
-    this.item(`notice:${record.id}`, data.kind === "automaticHelp" && typeof data.message === "string" ? { text: data.message } : { followThrough: data });
+    const open = this.live.openNotice, shown = data.kind !== "health" || data.id === open?.id ? data : Object.fromEntries(Object.entries(data).filter(([key]) => !["press", "button", "buttonZh"].includes(key))) as typeof data;
+    this.item(`notice:${record.id}`, data.kind === "automaticHelp" && typeof data.message === "string" ? { text: data.message }
+      : { followThrough: data.kind === "health" && data.id === open?.id && open?.busy ? { ...shown, busy: true, button: "Clearing…", buttonZh: "正在清理…" } : shown });
     this.closeContent();
   }
   /** Decision 0072: "Learned: …" or "Updated: …" with Undo, or that it was undone. */

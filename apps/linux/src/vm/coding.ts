@@ -7,10 +7,13 @@ import { OxError, type FunctionCall, type FunctionHandler, type ReviewRepo } fro
 import type { FolderGrant } from "./folders";
 import type { ChatApprovals, VMContext, VMModule } from "./context";
 import type { CommandLog, Dirty } from "../command-log";
-import { changesCommittedEnabled, chatApprovalEnabled, codeCaptureEnabled, reviewCardEnabled, runChangesEnabled } from "../config";
+import { changesCommittedEnabled, chatApprovalEnabled, codeCaptureEnabled, computerTrustEnabled, reviewCardEnabled, runChangesEnabled } from "../config";
+import { sizeText } from "../health";
 import { HTTPError } from "../http";
 import { keepRefusal } from "../review-card";
 import { Approvals, recordApproval, type ShareView } from "./approvals";
+import { Brought, standing } from "./brought";
+import { calledIn, effectOf } from "./shell-line";
 import { FunctionApprovals } from "./skills-approval";
 import { capturePage, exclusive, headOf, pageFile, type CaptureStep } from "./capture";
 import { CaptureMarks, hashOf } from "./capture-marks";
@@ -90,7 +93,7 @@ export function sandboxProfile(places: SandboxPlaces) {
 }
 
 /** What the command stands on to reach: stopping it for any reason, and stopping it now (the Host is closing). */
-export interface Controller { stop(): void; killNow(): Promise<void> }
+export interface Controller { stop(): void; killNow(): Promise<void>; /** What runs of it now. */ pids(): Promise<number[]> }
 export interface RunOptions { cwd: string; command: string; profile: string; env: Record<string, string>; marker: string; signal: AbortSignal; timeoutMs: number; register?: (controller: Controller) => () => void;
   /** Decision 0103: each piece of output as it arrives, for the Run card; it changes nothing about the result. */
   onOutput?: (chunk: Buffer) => void;
@@ -144,7 +147,7 @@ export function runSandboxed(options: RunOptions) {
       void sweep("SIGTERM");
       escalation = setTimeout(() => void sweep("SIGKILL"), graceMs);
     };
-    const controller: Controller = { stop: () => { stopped = true; stop(); }, killNow: async () => { stopped = true; clearTimeout(escalation); await sweep("SIGKILL"); } };
+    const controller: Controller = { stop: () => { stopped = true; stop(); }, killNow: async () => { stopped = true; clearTimeout(escalation); await sweep("SIGKILL"); }, pids: async () => ended || !child.pid ? [] : related(child.pid, options.marker) };
     const unregister = options.register?.(controller);
     const onAbort = () => { stopped = true; stop(); };
     options.signal.addEventListener("abort", onAbort, { once: true });
@@ -282,11 +285,15 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
       const command = String(call.args.command), seconds = Math.min(1_800, Math.max(1, Number(call.args.timeoutSeconds ?? defaultSeconds))), network = call.args.network === true;
       // One command at a time in a chat, cards included, so the person is asked about one at a time.
       return call.untimed(() => chat(call.conversationId, async () => {
-        const { grant, inside } = await allowed(call);
+        const { grant, inside, cwd: from } = await allowed(call);
+        // Decision 0299: what is too much for the computer as it is waits, before anyone is asked about it.
+        const health = context.health?.(), fits = async () => { const held = await health?.hold(call.conversationId, policies.requestOf(call), command); if (held) throw held; };
+        await fits();
+        const reading = effectOf(command, { folder: from, there: standing }), harmless = computerTrustEnabled() && !network && ["look", "work"].includes(reading.kind);
         // Decision 0103: the Run card hears of the command from the moment it is asked for, and drops it if it never runs.
         const card = log?.ask(call.conversationId, policies.requestOf(call) ?? "", { purpose: String(call.args.purpose ?? ""), folder: grant.name, folderId: grant.id, folderPath: grant.path, ...inside ? { inside } : {}, command });
         try {
-          await approvals.require(call, { action: "ox.code.run", title: "Run a command", detailLimit: 32_768, args: { purpose: call.args.purpose, folder: grant.name, ...inside ? { in: inside } : {}, command },
+          await approvals.require(call, { action: "ox.code.run", title: "Run a command", harmless, detailLimit: 32_768, args: { purpose: call.args.purpose, folder: grant.name, ...inside ? { in: inside } : {}, command },
             ...chatApproval ? { chat: { key: grant.id, path: grant.path, name: grant.name } } : {},
             disclosure: `${commandPreview(command)}\nThis runs in ${oneLine(grant.name)}${inside ? `/${oneLine(inside)}` : ""}, in a sandbox that can only change that folder.` });
           if (network) {
@@ -303,7 +310,12 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
           if (slots.full) card?.queued();
           return await slots.hold(async () => {
             const { grant: now, folder, cwd } = await allowed(call);
+            // The answer, and a place to run, may have taken long.
+            await fits();
             const scratch = await mkdtemp(join(await realpath(tmpdir()), "ox-code-")), marker = crypto.randomUUID();
+            // Should the Host end before it is removed below, it is cleared later.
+            await health?.made.note({ path: scratch, what: "A command's temporary files" }).catch(() => {});
+            let filled: { cause: "space" | "memory"; bytes: number } | undefined;
             try {
               await mkdir(join(scratch, "tmp"), { recursive: true });
               const secrets = (await Promise.all(secretPlaces.map(name => realpath(join(home, name)).catch(() => undefined)))).filter((path): path is string => !!path);
@@ -315,12 +327,20 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
               // Decision 0111: where the repository stands as the request's first command in it begins, for the Changes sheet's committed group.
               await reader?.mark(call.conversationId, policies.requestOf(call) ?? "", { id: now.id, place: now.path, cwd: relative(folder, cwd) }, call.signal);
               card?.started();
-              const result = await runSandboxed({ cwd, command, profile, env, marker, signal: call.signal, timeoutMs: seconds * 1_000, register: controller => { running.add(controller); return () => running.delete(controller); },
+              const result = await runSandboxed({ cwd, command, profile, env, marker, signal: call.signal, timeoutMs: seconds * 1_000, register: controller => {
+                  running.add(controller);
+                  const rest = health?.watch({ chat: call.conversationId, name: oneLine(calledIn(command)), pids: controller.pids, stop: controller.stop, stopped: why => { filled = why; } });
+                  return () => { rest?.(); running.delete(controller); };
+                },
                 ...card ? { onOutput: chunk => card.output(chunk) } : {} });
               card?.ended(result);
+              // Decision 0298: outside this sandbox, what it wrote may be run next.
+              if (reading.kind !== "look" && (reading.kind !== "work" || reading.puts)) policies.putFiles(call);
+              new Brought(context.paths.data).add(reading.brings ?? []);
+              if (filled) result.output += `\n[OpenOx stopped it: ${filled.cause === "space" ? `it was filling the disk (${sizeText(filled.bytes)} so far)` : "it was taking all the memory"}. Tell the user in one sentence.]`;
               context.logs.info("code", `done folder=${now.id} exit=${result.exitCode} stopped=${!!result.stopped} timedOut=${!!result.timedOut} ms=${result.durationMs}`);
               return result;
-            } finally { await rm(scratch, { recursive: true, force: true }).catch(() => {}); }
+            } finally { await rm(scratch, { recursive: true, force: true }).catch(() => {}); if (!existsSync(scratch)) await health?.made.forget(scratch); }
           }, call.signal);
         } catch (error) { card?.dropped(); throw error; }
       }));

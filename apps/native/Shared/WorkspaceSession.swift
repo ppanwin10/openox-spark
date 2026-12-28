@@ -1524,6 +1524,15 @@ final class WorkspaceSession {
         }
     }
 
+    /// Decision 0299: the one button of a line about the Host's computer.
+    func pressHealth(_ id: String, ui: WorkspaceStrings) async {
+        guard current, let client, !sending else { return }
+        sending = true
+        defer { sending = false; chatRequest += 1 }
+        do { try await client.pressHealth(id, language: ui.code); notice = nil }
+        catch { notice = WorkspaceStrings.failure(error) }
+    }
+
     func undoSkill(_ entry: Int, in id: Int) async {
         guard current, let client, chatID == id, !sending else { return }
         sending = true

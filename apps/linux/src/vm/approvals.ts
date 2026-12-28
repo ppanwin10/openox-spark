@@ -198,6 +198,7 @@ const ownSteps = new Set(["ox.plan.capture", ...planSteps, "ox.todo.preferences"
 const ownTasks = new Set(["ox.schedule.create", "ox.schedule.run", "ox.schedule.delete", "ox.watch.create", "ox.watch.delete"]);
 /** These last: what it remembers, how it behaves, its settings. No card in the person's own request, unless the chat has read something from outside, which could be behind the change, and it isn't what they said. */
 const ownChanges = new Set(["ox.memory.remember", "ox.skill.create", "ox.skill.update", "ox.identity.update", "ox.identity.setSoul", "ox.settings.change", "ox.app.setDefaultModel", "ox.app.logs"]);
+export const putThere = "ox.computer.terminal:put";
 const outsideCall = /^ox\.(?:(?:web|shop|service|computer|code|network|media)\.|fs\.(?:read|grep|attach|convert|unzip)$|conversation\.(?:get|search|wait|children)$|space\.(?:data|source)\.read$)/;
 /** What the Host itself keeps about the person and the agent isn't from outside. */
 const ownDocument = /^\/?(?:(?:MEMORY|SOUL|IDENTITY|USER|AGENTS)\.md|skills\/.*)$/i;
@@ -606,6 +607,11 @@ export class Approvals {
     if (!task) throw permissionDenied();
     remember(task.grants, action);
   }
+  /** Decision 0298: what the agent put into files in this request may be run next. */
+  putFiles(call: FunctionCall) {
+    const task = this.personTask(call);
+    if (task) remember(task.grants, putThere);
+  }
   /** Decision 0297: what a chat reads from outside stays in it, so the mark does too. */
   async readOutside(call: FunctionCall) {
     if (outsideCall.test(call.name) && !(call.name === "ox.fs.read" && ownDocument.test(String(call.args.path ?? "")))) await this.heardOutside(call);
@@ -963,6 +969,7 @@ export const approvalsModule: VMFactory = async context => {
       // Decision 0082 (12b): This iPhone's card when a request needs a computer only shows the person something; a public lookup may still say so.
       if (call.name === "ox.phone.needsComputer") return;
       await approvals.readOutside(call);
+      if (/^ox\.fs\.(?:write|edit|copy|move|convert|unzip|attach)$/.test(call.name) && Object.values(call.args).some(value => typeof value === "string" && /^(?:~\/|\/?mounts\/)/.test(value))) approvals.putFiles(call);
       const lookup = !call.page && approvals.publicLookup(call.conversationId);
       if (!lookup) return;
       if (call.name === "ox.web.search" && lookup.kind === "search" && call.args.sessions === undefined && call.args.cursors === undefined

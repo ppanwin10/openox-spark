@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import type { ConversationSummary } from "@openox/agent/linux";
 import { chatFields, continuationPrompt, LinuxProfile, OxError, stableID, type ChatField, type FunctionCall, type ModelChoice, type PromptRequest, type PromptResponse, type ReviewCard, type ReviewSeen, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
-import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, terminalProgressEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerHealthEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, terminalProgressEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, modelFailure, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
 import { connectionConflict, connectionRef, connectionUnavailable } from "./model-connections";
@@ -21,7 +21,9 @@ import { pictureFile, pictureLimit } from "./vm/capture-marks";
 import { NativePush } from "./native-push";
 import { changeFeedEnabled, combineDifferenceEnabled, editOrderEnabled, nativePushEnabled, nativeRerunInputsEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
+import { answersPress, Health } from "./health";
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
+import { Made, madeFolder } from "./made";
 import { RelayChats } from "./remote-access/relay-chats";
 import { MessageQueue, queueRouteKey, type QueuedMessage } from "./message-queue";
 import { TalkTurns } from "./talk";
@@ -195,6 +197,8 @@ export class Host {
   refreshPublicOrigin: (() => Promise<void>) | null = null;
   /** Decision 0049: the computer bridge, for remote control (OPENOX_REMOTE_CONTROL) and computer use (OPENOX_COMPUTER_USE). */
   computer: Computer | null = null;
+  /** Decision 0299: how the computer is doing, what the agent started on it, and what OpenOx left there. */
+  health?: Health;
   /** Set while the local console runs: a fresh one-use console link, opened only by the Host itself (decision 0042). */
   localConsoleLink: (() => string) | null = null;
   /** Decision 0083 (part 2b): This iPhone put away can be read, and nothing in it changes. The app sets it (never saved); `handleAPI` refuses changes. */
@@ -297,6 +301,19 @@ export class Host {
     // Decision 0064: with the app shell, the Mac app's bridge also brings the Mac's sleep notice and its Keep awake switch.
     if (remoteControlEnabled() || computerUseEnabled() || appShellEnabled() && process.platform === "darwin") host.computer = await Computer.open(host, paths.data);
     else await Computer.close(paths.data);
+    if (computerHealthEnabled()) {
+      host.health = new Health({ away: async () => await host.computer?.awayIn() ?? 0, working: () => host.profile.working, changed: id => host.changed(id), log: text => logs.info("health", text),
+        post: async (chat, note) => {
+          const choice = host.defaultModel(), id = chat ?? (await host.profile.mainConversation(choice ? { createWith: choice } : {})).id, quiet = answersPress(note);
+          if (id === null) throw new Error("There is no Main chat to say it in.");
+          await host.profile.postNotice(id, { ...note }, { keepRead: quiet });
+          if (!quiet) host.notify({ tag: `health-${note.reason}`, url: `/#/c/${id}`, urgency: "high", title: () => "OpenOx", body: language => language === "zh-Hans" ? note.summaryZh : note.summary }, "needsAttention");
+          return id;
+        },
+        say: async (chat, text) => {
+          void host.submit(chat, text, [], undefined, crypto.randomUUID()).then(result => { if (result.outcome === "failed") logs.warning("health", `run failed conversation=${chat}: ${result.error}`); }, error => logs.error("health", describe(error)));
+        } }, new Made(madeFolder(paths.data)), join(paths.data, "health.json"));
+    }
     host.notifications = await Notifications.open(join(paths.data, "push.json"), logs, (process.env.OX_HOST_TEST_PUSH ?? "").split(",").map(origin => origin.trim()).filter(Boolean));
     if (nativePushEnabled()) host.nativePush = await NativePush.open(paths.data, process.env.OPENOX_PUSH_RELAY_URL!, logs);
     if (remoteAccessEnabled()) host.relayChats = await RelayChats.open(join(paths.data, "relay-chats.json"), settings.profile.id, message => logs.warning("relay", message));
@@ -351,7 +368,7 @@ export class Host {
       spaceConnectionProof: domain => host.vm!.spaceConnectionProof(domain),
       spaceTask: call => host.vm!.spaceTask(call),
       goalTask: id => host.vm!.goalTask(id),
-      computer: () => host.computer, relayOrigin: id => host.relayChats.has(id),
+      computer: () => host.computer, health: () => host.health, relayOrigin: id => host.relayChats.has(id),
       computerRun: id => host.ownRuns.get(id)?.computer,
       windowRun: id => host.windowRun(id),
       relayWork: (request, id) => { if (id !== null && requestChannels.has(request)) host.relayChats.add(id); },
@@ -404,7 +421,7 @@ export class Host {
       ...(personalLearningEnabled() ? { onSkillsChange: () => host.emit({ type: "skills" }), personalLearning: (id: number, text: string) => Approvals.for(context.paths.state).personalRequest(id)
         && !host.relayChats.has(id) && !requestsChatOnly(text) && !/\b(?:keep (?:it|this) private|private (?:request|chat)|(?:do not|don['’]t|never) learn)\b|(?:不要|别)(?:学习|记下)|仅限本聊天/iu.test(text) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
-      personalInitiative: personalInitiativeEnabled(),
+      personalInitiative: personalInitiativeEnabled(), ...computerHealthEnabled() ? { openNotice: () => host.health?.open() } : {},
       ...(scopedChatContext() ? {
         contextRequest: (id: number, text: string) => Approvals.for(context.paths.state).personalRequest(id) && !requestsChatOnly(text),
       } : {}),
@@ -457,6 +474,7 @@ export class Host {
     host.watcher = setInterval(() => {
       void devices.changed().then(changed => { if (changed) host.emit({ type: "devices" }); }, error => logs.warning("devices", describe(error)));
     }, 5_000);
+    void host.health?.start().catch(error => logs.warning("health", describe(error)));
     return host;
   }
 
@@ -948,6 +966,8 @@ export class Host {
     if (requestID && !(this.runsClosed && outcome.stopped)) this.runs.end(requestID);
     // Decision 0103: the Run card is let go of two minutes after the request ends.
     if (requestID) this.commands?.requestEnded(id, requestID);
+    // Decision 0299: work has just ended, so this is a moment to see whether something is really wrong, and what it left behind may go later.
+    if (this.health && !this.runsClosed) { void this.health.check(id, outcome.stopped === true).catch(error => this.logs.warning("health", describe(error))); if (!this.health.planned) this.health.plan(); }
     // Decision 0098: a stop means nothing starts by itself afterwards, so what waits is held; otherwise the next waiting message goes.
     if (sendWhileWorkingEnabled()) {
       if (outcome.stopped && this.queue.hold(id)) this.changed(id);
@@ -1664,6 +1684,7 @@ export class Host {
     this.runsClosed = true;
     if (this.runBeat) clearInterval(this.runBeat);
     if (this.awakeTimer) clearInterval(this.awakeTimer);
+    this.health?.close();
     await this.letGoAwake();
     if (this.queueSweep) clearInterval(this.queueSweep);
     this.commands?.clear();

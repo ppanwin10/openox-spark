@@ -129,7 +129,7 @@ type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "sp
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules"; change?: string } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
-type FollowNote = { kind: string; reason?: string; message?: string; text?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number; url?: string;
+type FollowNote = { id?: string; summaryZh?: string; button?: string; buttonZh?: string; busy?: boolean; kind: string; reason?: string; message?: string; text?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number; url?: string;
   section?: string; domain?: string; provider?: string; connectionId?: string;
   /** Decision 0100: a pause at the limit (`cause`, what was used and what the limit was) and a run cut short (`at` is when it was last seen working). */
   cause?: string; steps?: number; workedMs?: number; limitMs?: number; limitSteps?: number };
@@ -6400,6 +6400,17 @@ function followNote(note: FollowNote) {
       h("p", { className: "follow-note-text" }, note.summary ?? ""),
       source && !source.username && !source.password ? h("a", { href: source.href, target: "_blank", rel: "noopener noreferrer",
         className: "small", "data-testid": "initiative-source" }, t("initiativeSource", { site: source.hostname })) : null);
+  }
+  // Decision 0299: the Host says it in both languages, so every device shows the same: one sentence, and one button while it can still be pressed.
+  if (note.kind === "health") {
+    const zh = locale === "zh-Hans", label = zh ? note.buttonZh : note.button;
+    const press = label ? h("button", { type: "button", className: "button secondary small", "data-testid": "health-press", disabled: note.busy === true, onclick: async () => {
+      press!.disabled = true;
+      await api("/api/computer/health", { method: "POST", json: { id: note.id, language: locale } }).catch(error => { press!.disabled = false; failed(error); });
+      scheduleView(0);
+    } }, note.busy ? h("span", { className: "spinner small", "aria-hidden": "true" }) : null, label) : null;
+    return h("div", { className: "follow-note health", "data-testid": "health-note", "data-reason": note.reason ?? "", role: "status" },
+      h("p", { className: "follow-note-text" }, icon(note.reason === "cleared" ? "check" : "monitor", 16), h("span", {}, zh ? note.summaryZh ?? note.summary ?? "" : note.summary ?? "")), press ? h("div", { className: "button-row follow-note-actions" }, press) : null);
   }
   const host = note.host ?? "";
   const text = followNoteText(note);

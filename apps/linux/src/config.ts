@@ -56,6 +56,8 @@ export const computerUseEnabled = () => process.env.OPENOX_COMPUTER_USE === "1";
 export const computerOutlineOnly = () => computerUseEnabled() && process.env.OPENOX_COMPUTER_OUTLINE_ONLY === "1";
 /** Decision 0093: the agent's steps on the Host's own computer run without cards, except what's critical; each kind is a permission. */
 export const computerTrustEnabled = () => computerUseEnabled() && process.env.OPENOX_COMPUTER_TRUST === "1";
+/** Decision 0299: with those, the agent looks at how the computer is doing before heavy work, watches what it starts and clears away what OpenOx made; OPENOX_COMPUTER_HEALTH=0 turns it off. */
+export const computerHealthEnabled = () => computerTrustEnabled() && process.env.OPENOX_COMPUTER_HEALTH !== "0";
 /** Decision 0071: computer use in few turns (act says what it did and can look in the same call; the computer-use playbook in the prompt). */
 export const fastComputerUseEnabled = () => computerUseEnabled() && process.env.OPENOX_FAST_COMPUTER_USE === "1";
 export const computerPlansEnabled = () => fastComputerUseEnabled() && computerOutlineOnly() && steerRunEnabled() && runLimitsEnabled()

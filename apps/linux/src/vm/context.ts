@@ -6,6 +6,7 @@ import type { Notice } from "../notifications";
 import type { Providers } from "../providers";
 import type { BrowserManager } from "./browser/manager";
 import type { Computer } from "../computer";
+import type { Health } from "../health";
 import type { CommandLog } from "../command-log";
 import type { ChangesReader } from "./coding";
 import type { CaptureMarks } from "./capture-marks";
@@ -70,6 +71,8 @@ export interface VMContext {
   spaceTask(call: FunctionCall): SpaceScheduleBinding | undefined;
   goalTask?(conversationId: number): GoalTaskBinding | undefined;
   computer?(): Computer | null;
+  /** Decision 0299: how the computer is doing, and what the agent started on it. */
+  health?(): Health | undefined;
   computerRun?(id: number): ComputerRun | undefined;
   windowRun?(id: number): ComputerRun | undefined;
   /** Decision 0084: whether the chat's work came through the relay, where the agent may not use the computer unless the screen gate is on. */

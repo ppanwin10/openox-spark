@@ -14,7 +14,7 @@ export const codingContracts = {
       + "and it cannot use the network unless you set network: true (the user is asked each time, naming the command). "
       + "Tools that need to write elsewhere (swift build, xcodebuild, global package caches) fail; git init is not possible in a command (ox.code.start begins a new project with a repository), and git clone and git worktree are not possible either; npm install needs network: true. "
       + "Commands run only in chats the user starts, not in a schedule. "
-      + "The user is asked before the command runs and sees the folder and the whole command, so write the command to do one clear thing. Commits are made as \"OpenOx agent\". "
+      + "The user is asked before a command that deletes something or can't be judged, and by their own rules before any, and sees the folder and the whole command, so write the command to do one clear thing. Commits are made as \"OpenOx agent\". "
       + "Returns exitCode (null if it was stopped), stopped (the user pressed Stop, or the Host closed) or timedOut (it ran past timeoutSeconds: default 120, at most 1800) when so, durationMs, "
       + "and the last 32 KB of what it printed (stdout and stderr together; truncated says the start was cut). What it started is stopped when the call ends, so do not leave servers running. One command runs at a time in a chat. "
       + "How to work: read the code first (ox.fs.read, ox.fs.grep); work on a branch of your own (git checkout -b ox/<topic>) and never on the branch the user has checked out; "

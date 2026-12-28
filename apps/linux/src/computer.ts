@@ -877,6 +877,13 @@ export class Computer {
     if (action === "unlock" && !sub && request.method === "POST" && macUnlockEnabled()) return await this.unlockRoute(request, device);
     if (action === "screen" && sub === "unlock" && request.method === "POST" && quickUnlockEnabled()) return await this.phoneUnlock(request, device);
     if (action === "agent" && computerUseEnabled()) return await this.agentRoute(request, sub, device);
+    // Decision 0299: the one button of a line about the computer, from any of the person's devices.
+    if (action === "health" && !sub && this.host.health && request.method === "POST") {
+      const body = await payload<{ id?: unknown; language?: unknown }>(request, 256);
+      if (typeof body.id !== "string") throw new HTTPError(400, "Say which line was answered.");
+      await this.host.health.press(body.id, body.language === "zh-Hans" ? "zh-Hans" : "en");
+      return json({ done: true });
+    }
     if (!action && request.method === "GET") return json({ ...this.status(device),
       ...boundViewerEnabled() && this.directViewer(request, device) ? { boundViewer: true } : {} });
     if (action === "remote" && !sub && request.method === "PUT") {

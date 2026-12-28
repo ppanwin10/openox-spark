@@ -456,6 +456,12 @@ textarea.field { resize: vertical; }
 .follow-note.blocked .follow-note-name svg, .follow-note.failed .follow-note-name svg { color: var(--warning, #b25e09); }
 .follow-note-text { margin-top: 2px !important; font-size: 15px; line-height: 22px; }
 .follow-note-actions { margin-top: 10px; flex-wrap: wrap; }
+.follow-note.health .follow-note-text { display: flex; align-items: flex-start; gap: 8px; margin-top: 0 !important; }
+.follow-note.health svg { flex: none; margin-top: 3px; color: var(--text-secondary); }
+.follow-note.health .follow-note-actions { padding-inline-start: 24px; }
+.follow-note.health .button { height: auto; min-height: 32px; padding-block: 6px; white-space: normal; text-align: start; }
+.follow-note.health .button:has(.spinner) { opacity: 1; color: var(--text-secondary); }
+@media (pointer: coarse) { .follow-note.health .button { min-height: 44px; } }
 /* Decision 0072: a skill learned or updated from this chat, quiet, with Undo. */
 .skill-note { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
 .skill-note svg { flex: none; color: var(--accent); }
@@ -660,6 +666,17 @@ details.code pre.result { color: var(--text-secondary); }
 .request-detail.fields dt { color: var(--text-tertiary); font: 13px/1.6 var(--mono); }
 .request-detail.fields dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .request-detail.fields dd.command { font: 13px/1.5 var(--mono); }
+/* Decision 0298: what a command would do is read first; the command itself is there for whoever wants it. */
+.request-does { font-weight: 600; overflow-wrap: anywhere; }
+.request-card .request-then { margin-top: -8px; color: var(--text-secondary); }
+.request-fold > summary { display: flex; align-items: center; gap: 6px; width: fit-content; margin-block: -4px; padding-block: 4px; border-radius: 8px; color: var(--text-secondary); font-size: 14px; line-height: 20px; cursor: pointer; list-style: none; }
+.request-fold > summary::-webkit-details-marker { display: none; }
+.request-fold > summary svg { flex: none; color: var(--text-tertiary); transition: transform 0.2s; }
+.request-fold[open] > summary svg { transform: rotate(90deg); }
+.request-fold > .request-detail { margin-top: 8px; }
+@media (hover: hover) { .request-fold > summary:hover { color: var(--text); } }
+@media (pointer: coarse) { .request-fold > summary { min-height: 44px; margin-block: -12px; } .request-fold > summary:focus-visible { outline-offset: -10px; } }
+@media (prefers-reduced-motion: reduce) { .request-fold > summary svg { transition: none; } }
 .request-command { padding: 10px 12px; border-radius: 12px; background: var(--surface-secondary); }
 .request-command pre { margin: 0; font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .request-command-more { margin-top: 4px; color: var(--text-tertiary); font-size: 12px; line-height: 16px; }

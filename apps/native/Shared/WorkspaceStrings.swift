@@ -16,6 +16,7 @@ nonisolated struct WorkspaceStrings: Equatable, Sendable {
     static let system = Self(language: nil)
     let locale: Locale?
     var formatLocale: Locale { locale ?? .current }
+    var code: String { locale?.identifier ?? Bundle.main.preferredLocalizations.first ?? "en" }
 
     init(language: Language?) {
         locale = language.map { Locale(identifier: $0.rawValue) }

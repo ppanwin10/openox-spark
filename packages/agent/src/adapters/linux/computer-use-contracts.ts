@@ -33,6 +33,21 @@ const planResult = Type.Object({ state: Type.Union([Type.Literal("verified"), Ty
   completed: Type.Integer({ minimum: 0, maximum: 3 }), reason: Type.Optional(Type.String()) }, strict);
 const line = Type.String({ minLength: 1, maxLength: 256, pattern: "^[^\\u0000-\\u001f\\u007f\\u2028\\u2029]+$" });
 
+/** Decision 0299: only in an answer when something is wrong with the computer. */
+const strain = Type.Optional(Type.String({ description: "Why this computer isn't up to heavy work now." }));
+export const computerHealthContracts = {
+  "ox.computer.health": {
+    description: "How this computer is doing (free space, battery, load, memory, heat), whether heavy work (builds, tests, installs, downloads, simulators) waits for that, and what OpenOx itself made here and hasn't cleared away yet. "
+      + "clear: true clears away OpenOx's own old files, never the user's, without a card: use it when the user asks for that. goOn: true only after the user, told why something had to wait, said to go on anyway. "
+      + "OpenOx clears its own files and speaks up by itself when something is really wrong, so call this only when asked, or to check whether work that waited can start.",
+    inputSchema: Type.Object({ purpose, clear: Type.Optional(Type.Literal(true)), goOn: Type.Optional(Type.Literal(true)) }, strict),
+    outputSchema: Type.Object({ freeSpace: Type.String(), battery: Type.Optional(Type.String()), load: Type.String({ description: "Work waiting for each core; over 2 is busy." }), memory: Type.String(), heat: Type.String(),
+      waits: Type.Union([Type.String(), Type.Null()], { description: "Why heavy work waits now, or null." }), own: Type.Object({ size: Type.String(), items: Type.Array(Type.Object({ what: Type.String(), size: Type.String(), lastUsed: Type.String() }, strict)) }, strict),
+      cleared: Type.Optional(Type.Array(Type.Object({ what: Type.String(), size: Type.String() }, strict))),
+      stillClearing: Type.Optional(Type.Literal(true, { description: "The computer is still removing them: freeSpace goes on rising for some minutes." })) }, strict),
+  },
+};
+
 export const computerUseContracts = {
   "ox.computer.fill": {
     description: "Instead of opening or observing first, use one checked fill when the front Mac app's exact bundle ID, window title and field label are already known. "
@@ -65,7 +80,7 @@ export const computerUseContracts = {
       window: Type.Optional(Type.String({ minLength: 1, maxLength: 300, description: "With app: part of the title of the window to read, when it has several." })), screenshot: Type.Optional(Type.Boolean({ description: "Request an image if permitted. A reviewed window requires explicit true; false asks only for the outline." })),
       tab: Type.Optional(Type.Integer({ minimum: 1, maximum: 9, description: "Only in a quiet look or its last step, with a terminal in front: read the tab this many places after the one shown. A look then goes back to that one by itself." })) }, strict),
     outputSchema: Type.Union([Type.Object({ observation: Type.String(), ...front, display: Type.Union([Type.Object({ width: Type.Integer(), height: Type.Integer() }, strict), Type.Null()]),
-      elements: Type.Array(element), truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }) }, strict),
+      elements: Type.Array(element), truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }), health: strain }, strict),
       Type.Object({ background: Type.Literal(true), ...front, windows: Type.Array(Type.String(), { description: "Titles of the app's windows." }), elements: Type.Array(Type.Omit(element, ["id"])),
         truncated: Type.Boolean(), screenshot: Type.String() }, strict), ...interrupted]),
   },
@@ -102,7 +117,7 @@ export const computerUseContracts = {
     description: `Open an app on this computer by name or bundle ID (such as "Notes" or "com.apple.Notes") and bring it to the front. ${scope} `
       + `Opening an installer asks the user first. ${turns} Otherwise returns the app.`,
     inputSchema: Type.Object({ purpose, app: Type.String({ minLength: 1, maxLength: 200, description: "The app's name or bundle ID." }) }, strict),
-    outputSchema: Type.Union([Type.Object({ app }, strict), ...interrupted]),
+    outputSchema: Type.Union([Type.Object({ app, health: strain }, strict), ...interrupted]),
   },
   "ox.computer.unlock": {
     description: "Unlock this Mac when the user asks you to, or offers you their Mac password. OpenOx can unlock it: with a saved password, the OpenOx app on the Mac types it at the lock screen. "
