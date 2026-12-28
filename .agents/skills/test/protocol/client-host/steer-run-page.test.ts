@@ -615,7 +615,13 @@ test("VT-29 local dictation finishes, fails closed after audio errors, and relea
       await page.getByTestId("chat-talk").click();
       await page.getByTestId("talk-start").click();
       await page.waitForFunction(() => Reflect.get(window, "__local").requests === 3);
-      await page.evaluate(() => { window.dispatchEvent(new Event("openox-background")); Reflect.get(window, "__local").release(); });
+      await page.evaluate(() => {
+        // An app that was left is hidden. The system's own question only makes it inactive, and that doesn't end Talk (STT-22c).
+        window.dispatchEvent(new Event("openox-background"));
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        Reflect.get(window, "__local").release();
+      });
       await page.waitForFunction(() => !Reflect.get(window, "__local").stream.active);
       expect(await page.getByTestId("talk-strip").count()).toBe(0);
       expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
