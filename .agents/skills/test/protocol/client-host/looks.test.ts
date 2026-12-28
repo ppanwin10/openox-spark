@@ -14,7 +14,7 @@ import { ask, lastUser, macApp, notices, parsed, say, sinceUser, turn, words, ty
 import { items, lines } from "./fixtures/limits";
 import { desk, finish, finishing, lists, looked, looking, looks, ownOf, run, start } from "./fixtures/looks";
 
-// Decision 0300: each look is aimed at one place, which OpenOx reads by itself behind the person's work. It ends as met, not met or unknown, and what nobody could see is said (SEE-01–SEE-31).
+// Decision 0300: each look is aimed at one place, which OpenOx reads by itself behind the person's work. It ends as met, not met or unknown, and what nobody could see is said (SEE-01–SEE-32).
 const alone = { browser: false, name: "looks" };
 const at = (env: Record<string, string> = {}) => ({ ...desk, OPENOX_UNSEEN_TELL_MS: "0", ...env });
 const minute = 60_000, hour = 60 * minute;
@@ -374,6 +374,8 @@ test.if(process.platform === "darwin")("SEE-12 the Mac app finds the one place m
       // A title, whatever its case and spacing; words inside; two that fit; none; the only one there is; several and none named.
       picks: ["one 1", "one 0", "several 0,1", "none", "one 0", "several 0,1", "none"],
       // 1,000 lines: the first 100 and the last 200, in order. A short window is whole.
+      asleep: ["elsewhere", "covered"],
+      settled: [[40, 1, 0], [40, 2, 1], [40, 3, 2], [0, 3, 2]],
       swept: [[1000, 1001, 10100, true, false], [295, 1001, 10100, true, true], [1000, 1001, 10100, true, false], [1000, 1001, 10100, true, false], [147, 1001, 2047, true, true]],
       kept: [300, "line 0", "line 99", "line 800", "line 999", true], whole: [3, false], says: [false, true, true], rows: [true, false], named: ["line 9", "line 500", "line 980"],
       // Terminal's own numbers for "ask first", "no" and "not running".
@@ -431,9 +433,9 @@ test("SEE-13 the record shows what each look came to, the chat says what can't b
 
 test("SEE-13b every sentence on what can't be seen reads well with Latin and Chinese names: a space only between the two", async () => {
   const places: (Where | undefined)[] = [{ app: "Terminal", named: "清理存储" }, { app: "终端", named: "Storage cleanup" }, { app: "Terminal" }, { app: "备忘录" }, { page: "https://status.example/export" }, { other: "待办" }, { other: "The to-dos" }, undefined];
-  const whys: Unseen[] = ["hidden", "elsewhere", "locked", "bridge", "screen", "accessibility", "off", "old", "refused", "closed", "gone", "several", "inUse", "unread", "unclear", "failed"];
+  const whys: Unseen[] = ["hidden", "elsewhere", "covered", "locked", "bridge", "screen", "accessibility", "off", "old", "refused", "closed", "gone", "several", "inUse", "unread", "unclear", "failed"];
   for (const where of places) for (const why of whys) for (const host of ["Studio Mac", "我的电脑"]) {
-    if (!where?.app && ["hidden", "elsewhere", "refused", "closed", "gone", "several"].includes(why)) continue;
+    if (!where?.app && ["hidden", "elsewhere", "covered", "refused", "closed", "gone", "several"].includes(why)) continue;
     const { summary, summaryZh } = unseenNote(where, why, host, why === "failed" ? "fetch failed" : undefined, { at: 1, text: why === "locked" ? "正在清理。" : "Clearing" });
     expect([summaryZh, summaryZh.match(/ [，。：；、）”]|[\p{Script=Han}，。：；、（）“”「」] [\p{Script=Han}，。：；、（）“”「」]|[\x30-\x39\x41-\x5a\x61-\x7a]\p{Script=Han}|\p{Script=Han}[\x30-\x39\x41-\x5a\x61-\x7a]|undefined|。。/u)?.[0]]).toEqual([summaryZh, undefined]);
     expect([summary, /undefined| {2}|\.\.|“”| in \./.test(summary)]).toEqual([summary, false]);
@@ -947,4 +949,32 @@ test("SEE-31 nothing is lost that is to start right after a reply, when the chat
     f.host.handoffAnswered(chat, "Then the blue one.", "Which one?");
     expect(await f.until(() => said(f, chat, "The blue one it is."), count => count > 0)).toBe(1);
   }, at({ OPENOX_AWAY_TELL_MS: "60000" }), alone);
+}, 60_000);
+
+test("SEE-32 a window on another desktop, or one that has gone to sleep behind others, isn't said to lack the place: why is said, it is shown once nobody is there, and read where it is as soon as it can be", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), place: Place = { app: "GitHub Copilot", title: "GitHub Copilot", rows: ["Garden plan. Working."], says: ["Writing the plan"], desk: true };
+    const mac = await macApp(f, { places: [{ app: "Google Chrome", title: "News", says: ["Front page"] }, place] }), follow = (name: string) => start({ name, where: { app: "GitHub Copilot", named: "Garden plan" }, lookFor: `${name} is done`, then: "Tell the user." });
+    mac.idle = 0;
+    // The window's title doesn't have the name, so it isn't what the place is known by from then on.
+    const far = await made(f, model, chat, follow("The far one"));
+    expect(far).toMatchObject({ state: "watching", cannotSee: expect.stringContaining("another desktop") });
+    place.desk = false;
+    expect(await settled((looks(model, [], "NOT YET: Working."), f), far.id, 1)).toMatchObject({ watching: true, lastOutcome: "not_met" });
+    await f.api(`/api/schedules/${far.id}`, "DELETE");
+
+    place.asleep = true;
+    const near = await made(f, model, chat, follow("The near one"));
+    expect(near).toMatchObject({ state: "watching", cannotSee: expect.stringContaining("other windows cover it") });
+    const quiet = looks(model, [], "NOT YET: Working.");
+    expect([await settled(f, near.id, 1), quiet.looks]).toMatchObject([{ watching: true, looks: [{ result: "unknown", why: "covered", because: "Other windows had covered it for too long.", becauseZh: "它被别的窗口挡住太久，读不到。" }] }, 0]);
+    expect(await f.until(() => heard(f, chat), value => value.length > 0)).toMatchObject([{ reason: "covered", summary: expect.stringMatching(/^I can’t read “Garden plan” in GitHub Copilot right now: other windows cover it/), summaryZh: expect.stringMatching(/^现在读不到 GitHub Copilot 里的「Garden plan」：它被别的窗口挡住/) }]);
+    const [asked] = await ask(f, model, chat, [{ name: "ox_computer_observe", args: { app: "GitHub Copilot" } }]);
+    expect(asked).toContain("nothing in it can be read while other windows cover it");
+    mac.idle = 600; place.rows = ["Garden plan. Idle."];
+    looks(model, [{ name: "ox_computer_open_app", args: { app: "GitHub Copilot" } }, { name: "ox_computer_observe", args: { screenshot: false } }, finish(true, "It is idle.")], "", () => say("The plan is done."));
+    await run(f, near.id);
+    expect(await over(f, near.id)).toMatchObject({ lastOutcome: "met" });
+    expect((await heard(f, chat)).length).toBe(1);
+  }, at(), alone);
 }, 60_000);

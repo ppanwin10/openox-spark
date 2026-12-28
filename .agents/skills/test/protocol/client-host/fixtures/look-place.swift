@@ -22,7 +22,16 @@ import Foundation
             }
             return [found.items.count, found.items.first ?? -1, found.items.last ?? -1, found.items == Array(Set(found.items)).sorted(), found.cut]
         }
+        // What a window says comes some time after it was asked for: at once, at the second or third look, or not at all.
+        func settled(_ sizes: [Int]) -> [Int] {
+            var looks = 0, pauses = 0
+            let found = LookPlace.settled({ looks += 1; return sizes[min(looks, sizes.count) - 1] }, ready: { $0 > 3 }, pause: { pauses += 1 })
+            return [found, looks, pauses]
+        }
         let result: [String: Any] = [
+            // A window with nothing to read in it is on another desktop, or covered by others.
+            "asleep": [LookPlace.asleep("Reports", elsewhere: ["Notes", "Reports"]), LookPlace.asleep("Reports", elsewhere: ["Notes"])],
+            "settled": [settled([40]), settled([1, 40]), settled([0, 1, 40]), settled([0])],
             // All of it; its start and its end; both until they meet, with nothing twice; an element among its own descendants; only its start.
             "swept": [swept(5_000, 0), swept(150, 150), swept(600, 5_000), swept(5_000, 0, loop: true), swept(150, 0)],
             "picks": picks,

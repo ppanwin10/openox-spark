@@ -952,7 +952,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       if (schedule.followThrough!.titled) { if (!isMissing(seen) && !holdsWords(seen.title, where.named!)) { if (terminal) terminal.view = undefined; seen = { why: "gone" }; } }
       else if (titledBy(where, seen)) await store.followUpdate(schedule.id, { titled: true }, token);
       if (isMissing(seen)) {
-        const tried = lookedInFront.get(schedule.id), never = !needsFront(seen.why) || seen.why === "locked" && blockerNow() === "locked" || (seen.why === "gone" || seen.why === "elsewhere") && tried?.why === seen.why && Date.now() - tried.at < followBounds.hour * 1_000;
+        const tried = lookedInFront.get(schedule.id), never = !needsFront(seen.why) || seen.why === "locked" && blockerNow() === "locked" || ["gone", "elsewhere", "covered"].includes(seen.why) && tried?.why === seen.why && Date.now() - tried.at < followBounds.hour * 1_000;
         const wait = never ? undefined : await computerFree();
         if (wait !== 0) return unseen(chat, seen.why, seen.why === "failed" ? seen.there : undefined, wait === undefined || seen.why === "gone" ? undefined : Math.max(wait, awayRetryMs()));
         inFront = seen.why;

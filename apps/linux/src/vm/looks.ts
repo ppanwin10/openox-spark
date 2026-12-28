@@ -6,9 +6,9 @@ import { isObject } from "./services/support";
 export type Where = { app?: string; named?: string; page?: string; other?: string };
 /** What a look comes to. Unknown isn't an answer: nobody saw it. */
 export type Verdict = "met" | "not_met" | "unknown";
-const reasons = ["locked", "bridge", "screen", "accessibility", "off", "old", "refused", "closed", "gone", "hidden", "elsewhere", "several", "inUse", "unread", "unclear", "failed"] as const;
+const reasons = ["locked", "bridge", "screen", "accessibility", "off", "old", "refused", "closed", "gone", "hidden", "elsewhere", "covered", "several", "inUse", "unread", "unclear", "failed"] as const;
 /** Why nobody saw it. `old`: the Mac app can't read behind the person's work. `refused`: the person keeps the app from the assistant. `closed`: the app isn't open. `gone`: nothing there has that name. `hidden`: a tab that isn't shown.
- * `elsewhere`: a window on another desktop. `several`: more than one fits. `inUse`: it takes the computer itself, and someone is using it. `unread`: nothing was read, or not this place. `unclear`: what is there doesn't show it. `failed`: the look itself went wrong. */
+ * `elsewhere`: a window on another desktop. `covered`: one that other windows have covered for so long that its app put it to sleep. `several`: more than one fits. `inUse`: it takes the computer itself, and someone is using it. `unread`: nothing was read, or not this place. `unclear`: what is there doesn't show it. `failed`: the look itself went wrong. */
 export type Unseen = typeof reasons[number];
 /** `again`: how long until it can be tried again, where that is known. `from`: where what it saw came from, if that isn't public. */
 export type LookEnd = { result: Verdict; why?: Unseen; saw?: string; again?: number; from?: string[] };
@@ -33,8 +33,8 @@ export function placeOf(value: unknown): Where {
   return where;
 }
 export const validWhere = (where: unknown): boolean => { try { return JSON.stringify(placeOf(where)) === JSON.stringify(where) && Object.values(where as Where).every(text => text.length <= 2_000); } catch { return false; } };
-/** Whether the place was found by the title of its window or tab. From then on only its title tells it from one that merely mentions the name. */
-export const titledBy = (where: Where | undefined, seen: Sight | Missing | undefined) => !!where?.named && !!seen && (isMissing(seen) ? seen.why === "hidden" || seen.why === "elsewhere" : holdsWords(seen.title, where.named));
+/** Whether the place was found by the title of its window or tab. From then on only its title tells it from one that merely mentions the name. One that isn't shown is known by its title too, if that has the name. */
+export const titledBy = (where: Where | undefined, seen: Sight | Missing | undefined) => !!where?.named && !!seen && holdsWords(!isMissing(seen) ? seen.title : ["hidden", "elsewhere", "covered"].includes(seen.why) ? seen.there ?? "" : "", where.named);
 export const isUnseen = (value: unknown): value is Unseen => reasons.some(reason => reason === value);
 
 /** What the model gets of a window: the lines with the name first, since they tell the state of a session in a list, then the start and the newest of the rest. */
@@ -61,7 +61,7 @@ export function lineOf(reply: string): LookEnd {
 export const lookAgain = (times: number): number | undefined => [60_000, 4 * 60_000][times - 1];
 
 /** What bringing the app forward can solve, once nobody is using the computer. A place with another name may be on another desktop. */
-export const needsFront = (why: Unseen) => why === "hidden" || why === "elsewhere" || why === "gone" || why === "locked";
+export const needsFront = (why: Unseen) => why === "hidden" || why === "elsewhere" || why === "covered" || why === "gone" || why === "locked";
 /** What keeps the whole computer from being read, so it holds up everything that is followed there. */
 export const wholeComputer = (why: Unseen) => ["locked", "bridge", "screen", "accessibility", "off", "old"].includes(why);
 
@@ -89,6 +89,7 @@ function whyEnglish(why: Unseen, { it, inApp, app, host, said }: Unreadable) {
   switch (why) {
     case "hidden": return `${it} is in a tab of ${app} that isn’t shown, so I can’t see it until nobody is using ${host}.`;
     case "elsewhere": return `I can’t see ${inApp} right now: it seems to be on another desktop of ${host}, and I only go there when nobody is using it.`;
+    case "covered": return `I can’t read ${inApp} right now: other windows cover it, and by now it has gone to sleep. I’ll bring it to the front once nobody is using ${host}.`;
     case "locked": return `${host} is locked, so I can’t see ${inApp}. I’ll look again as soon as it’s unlocked.`;
     case "bridge": return `OpenOx isn’t open on ${host}, so I can’t see ${inApp}. I’ll look again as soon as it is.`;
     case "off": return `“Let OpenOx use this Mac” is off on ${host}, so I can’t see ${inApp}. You can turn it on in Settings › Host and connections.`;
@@ -108,6 +109,7 @@ function whyChinese(why: Unseen, { it, inApp, app, host, said }: Unreadable) {
   switch (why) {
     case "hidden": return `${it}在${app}的后台标签里，我现在看不到，要等没人用${host}时才会切过去看。`;
     case "elsewhere": return `现在看不到${inApp}：它好像在${host}的另一个桌面上，没人用电脑的时候我才会过去看。`;
+    case "covered": return `现在读不到${inApp}：它被别的窗口挡住太久，里面的内容休眠了。没人用${host}的时候我会切过去看。`;
     case "locked": return `${host}锁着，我看不到${inApp}。解锁后我会马上再看。`;
     case "bridge": return `${host}上的 OpenOx 没有打开，我看不到${inApp}。打开后我会马上再看。`;
     case "off": return `${host}上的“让 OpenOx 使用这台 Mac”关着，我看不到${inApp}。可以在“设置 › 主机与连接”里打开。`;
@@ -162,7 +164,7 @@ const unreadLines: Record<Unseen, [en: string, zh: string]> = {
   locked: ["The computer was locked.", "电脑锁着。"], bridge: ["OpenOx wasn’t open on the computer.", "电脑上没有打开 OpenOx。"], screen: ["Screen Recording is off for OpenOx.", "OpenOx 没有“屏幕录制”权限。"],
   accessibility: ["Accessibility is off for OpenOx.", "OpenOx 没有“辅助功能”权限。"], off: ["Computer use is off.", "没有允许 OpenOx 使用这台电脑。"], old: ["OpenOx on the computer is too old to look in the background.", "电脑上的 OpenOx 版本太旧，不能在后台看。"],
   refused: ["The assistant may not read this app.", "没有允许助手看这个应用。"], closed: ["The app isn’t open.", "应用没有打开。"], gone: ["It isn’t there, or has another name.", "找不到，可能关掉了或改了名字。"], hidden: ["It’s in a tab that isn’t shown.", "它在后台标签里。"],
-  elsewhere: ["It seems to be on another desktop.", "它好像在另一个桌面上。"], several: ["More than one thing there has that name.", "那里不止一个叫这个名字。"], inUse: ["Someone was using the computer.", "有人在用电脑。"], unread: ["Nothing could be read.", "没读到内容。"],
+  elsewhere: ["It seems to be on another desktop.", "它好像在另一个桌面上。"], covered: ["Other windows had covered it for too long.", "它被别的窗口挡住太久，读不到。"], several: ["More than one thing there has that name.", "那里不止一个叫这个名字。"], inUse: ["Someone was using the computer.", "有人在用电脑。"], unread: ["Nothing could be read.", "没读到内容。"],
   unclear: ["What is there doesn’t show it.", "看到的内容说明不了。"], failed: ["The look failed.", "没看成。"],
 };
 export const unreadLine = (why: Unseen) => unreadLines[why][0].replace(/’/g, "'");

@@ -63,6 +63,21 @@ nonisolated enum LookPlace {
         return (start + end.reversed(), !met)
     }
 
+    /// Apps with windows of their own that really run: macOS quits one without windows by itself, and lists it all the same.
+    static func openApps() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && kill($0.processIdentifier, 0) == 0 }
+    }
+
+    /// What to say of a window that is there but has nothing to read in it: many apps put what they show to sleep once it hasn't been in sight for some minutes.
+    static func asleep(_ title: String, elsewhere: [String]) -> String { elsewhere.contains(title) ? "elsewhere" : "covered" }
+
+    /// Reads again, twice at most, while there is hardly anything to read yet.
+    static func settled<T>(_ look: () -> T, ready: (T) -> Bool, pause: () -> Void = { Thread.sleep(forTimeInterval: 0.8) }) -> T {
+        var found = look()
+        for _ in 0..<2 where !ready(found) { pause(); found = look() }
+        return found
+    }
+
     /// Titles of the app's windows that aren't on the desktop in use. macOS tells them only with Screen Recording.
     static func elsewhere(_ pid: pid_t) -> [String] {
         let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []

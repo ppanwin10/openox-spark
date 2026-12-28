@@ -1232,7 +1232,7 @@ export const computerUseModule: VMFactory = context => {
     if (blocker) return { why: blocker };
     const seen = await readBehind(computer!, { app: where.app, place: true, ...where.named ? computer!.readsPlaces ? { named: where.named } : { window: where.named } : {} });
     if ("error" in seen) {
-      const why = ({ not_running: "closed", no_window: "gone", not_shown: "gone", hidden_tab: "hidden", elsewhere: "elsewhere", several: "several", locked: "locked", no_accessibility: "accessibility", bridge: "bridge", own_app: "refused" } as const)[seen.error === "bridge" && computer!.desktop.bridge ? "" : seen.error] ?? "failed";
+      const why = ({ not_running: "closed", no_window: "gone", not_shown: "gone", hidden_tab: "hidden", elsewhere: "elsewhere", covered: "covered", several: "several", locked: "locked", no_accessibility: "accessibility", bridge: "bridge", own_app: "refused" } as const)[seen.error === "bridge" && computer!.desktop.bridge ? "" : seen.error] ?? "failed";
       // It didn't answer in time, or could only be read in part and the name isn't in that: it may be there all the same.
       if (why === "failed" && ["slow", "bridge"].includes(seen.error)) return { why, there: "it took too long" };
       return { why, ...seen.message ? { there: text(seen.message, 1_500) } : {} };
@@ -1263,6 +1263,7 @@ export const computerUseModule: VMFactory = context => {
       log(call, "look", null, ` error=${seen.error}`);
       if (seen.error === "not_running") throw new OxError("not_found", `${name} isn't running on ${host}.`, "Say so, or open it only if the task needs it.");
       if (seen.error === "slow") throw new OxError("unavailable", `${name} on ${host} didn't answer in time, so nothing was read.`, "Try once more. If it stays like this, say that it couldn't be read, not that it isn't there.");
+      if (seen.error === "covered") throw new OxError("unavailable", `${name} has a window${seen.message ? ` (${seen.message})` : ""}, but nothing in it can be read while other windows cover it.`, "In a quiet look, bring it forward with ox.computer.open_app and observe with screenshot false. Otherwise say that it can't be read in the background now.");
       if (seen.error === "hidden_tab") throw new OxError("not_found", `${title ? `"${title}"` : "It"} is in a tab of ${name} that isn't shown, so it can't be read in the background.`, `In a quiet look, bring ${name} forward and observe with tab 1, then 2 and so on. With the user's permission (Settings › Host and connections on ${host}) every tab can be read where it is.`);
       if (seen.error === "no_window" || seen.error === "elsewhere") throw new OxError("not_found", `${name} has no window that can be read in the background${title ? ` called "${title}"` : ""}${seen.error === "elsewhere" ? ": it's on another desktop" : ""}${seen.message ? `. Its windows: ${seen.message}` : "."}`,
         "Name one of its windows. If none can be read, bring the app forward with ox.computer.open_app and observe.");

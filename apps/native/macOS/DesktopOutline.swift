@@ -27,6 +27,8 @@ nonisolated struct DesktopOutline {
     /// Part of the window wasn't read, since the app answers too slowly or the window holds too much.
     var unread = false
     var protectedContent = false
+    /// Hardly anything is in it. Many apps put together what a window says only once they are asked for it, or some time after the Mac was unlocked.
+    var bare: Bool { elements.count < 3 && words.count < 200 && app?.bundleIdentifier != TerminalTabs.bundleID }
     /// All that a window says, also what is left out of a long one.
     var words = ""
     /// The names of its tabs and options, also of tabs that aren't shown. They tell that something is there, not what is in it.

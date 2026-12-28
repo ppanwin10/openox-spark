@@ -119,7 +119,7 @@ final class DesktopAgent {
     /// Read away from the main actor, so an app that is slow to answer never holds up OpenOx.
     /// Decision 0300: with `place` it is the one window or tab that `named` tells from the others, or none. Terminal's tabs come from Terminal itself where macOS lets OpenOx ask, so that works on a locked Mac too.
     private func look(_ message: [String: Any], locked: Bool) async -> [String: Any] {
-        let name = (message["app"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), open = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        let name = (message["app"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), open = LookPlace.openApps()
         func called(_ app: NSRunningApplication, _ value: String?) -> Bool { value?.localizedCaseInsensitiveCompare(name) == .orderedSame }
         // An app is also found by the name of its file, which stays the same in every language.
         guard let app = open.first(where: { $0.bundleIdentifier == name || called($0, $0.localizedName) || called($0, $0.bundleURL?.deletingPathExtension().lastPathComponent) }) else {
@@ -195,7 +195,8 @@ final class DesktopAgent {
             let end = ContinuousClock.now + .seconds(6)
             func outline(_ index: Int) -> DesktopOutline {
                 if let known = read[index] { return known }
-                let fresh = DesktopOutline.read(app, limit: request.limit, visibleTerminal: request.visibleTerminal, behind: windows[index].window, whole: request.whole, named: request.named)
+                func look() -> DesktopOutline { DesktopOutline.read(app, limit: request.limit, visibleTerminal: request.visibleTerminal, behind: windows[index].window, whole: request.whole, named: request.named) }
+                let fresh = request.whole ? LookPlace.settled(look, ready: { !$0.bare || $0.unread }) : look()
                 read[index] = fresh
                 return fresh
             }
@@ -212,6 +213,9 @@ final class DesktopAgent {
                 index = DesktopOutline.pick(request.title, from: windows.map(\.title))
                 if index == nil, let found = DesktopOutline.pick(request.title, from: hidden) { return Answer(titles: [hidden[found]], error: "hidden_tab") }
             }
+            func asleep(_ index: Int) -> Answer {
+                Answer(titles: [windows[index].title], error: LookPlace.asleep(windows[index].title, elsewhere: LookPlace.elsewhere(request.pid)))
+            }
             guard let index else {
                 let words = request.named ?? request.title
                 func meant(_ title: String) -> Bool { words.map { LookPlace.holds(title, $0) } ?? true }
@@ -219,14 +223,17 @@ final class DesktopAgent {
                 let away = LookPlace.elsewhere(request.pid)
                 if !away.isEmpty, windows.isEmpty || away.contains(where: meant) { return Answer(titles: Array(away.prefix(20)), error: "elsewhere") }
                 if request.place, !windows.isEmpty {
-                    // What wasn't read in time may be there all the same.
+                    // What wasn't read in time, or can't be read now, may be there all the same.
+                    if words != nil, let bare = windows.indices.first(where: { read[$0]?.bare == true && read[$0]?.unread == false }) { return asleep(bare) }
                     let slow = read.values.contains(where: \.unread) || ContinuousClock.now >= end && read.count < min(windows.count, 6)
                     answer.error = words != nil && slow ? "slow" : "not_shown"
                     answer.titles += read.values.flatMap(\.rows).prefix(20)
                 }
                 return answer
             }
-            answer.data = outline(index).json
+            let found = outline(index)
+            if request.whole, found.bare, !found.unread { return asleep(index) }
+            answer.data = found.json
             return answer
         }
     }
