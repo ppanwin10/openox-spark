@@ -52,31 +52,67 @@ export const notices = (f: Fixture) => {
   return seen;
 };
 
-export type Command = { type: string; id: string; op: string; app?: string; window?: string; action?: string; text?: string; key?: string };
+export type Command = { type: string; id: string; op: string; app?: string; window?: string; place?: boolean; named?: string; earlier?: boolean; action?: string; text?: string; key?: string };
 type Reply = { ok: boolean; data?: unknown; error?: string; message?: string } | undefined;
 export const terminal = { name: "Terminal", bundleID: "com.apple.Terminal", pid: 202 };
-const apps = [terminal, { name: "Messages", bundleID: "com.apple.MobileSMS", pid: 303 }, { name: "WeChat", bundleID: "com.tencent.xinWeChat", pid: 404 }, { name: "Google Chrome", bundleID: "com.google.Chrome", pid: 505 }];
+const apps = [terminal, { name: "Messages", bundleID: "com.apple.MobileSMS", pid: 303 }, { name: "WeChat", bundleID: "com.tencent.xinWeChat", pid: 404 }, { name: "Google Chrome", bundleID: "com.google.Chrome", pid: 505 }, { name: "GitHub Copilot", bundleID: "com.github.githubapp", pid: 606 }];
+/** Decision 0300: what the Mac app can tell from the rest: a window, a tab of Terminal that isn't the one shown (`tab`), or a window on another desktop (`desk`). `text`: what Terminal shows; `rows` and `says`: a list's rows and the words
+ * in another app's window, in order. `before`: what has scrolled away. */
+export type Place = { app: string; title: string; text?: string; before?: string; rows?: string[]; says?: string[]; tab?: boolean; desk?: boolean };
 /** `text`: what Terminal shows. `draft`: what is typed in another app's message field, `shows`: what else its window says. `hold`: a command it never answers. `before`: what happens as each command arrives. `did`: the commands of these kinds so far. */
-type Mac = { app: typeof terminal; button: string; saved: boolean; idle: number; text: string; draft: string; shows: string[]; window: string; readable: boolean; hold: string; before?: () => void; commands: Command[];
+type Mac = { places?: Place[]; tabs: "allowed" | "ask" | "denied"; app: typeof terminal; button: string; saved: boolean; idle: number; text: string; draft: string; shows: string[]; window: string; readable: boolean; hold: string; before?: () => void; commands: Command[];
   messages: { type: string; on?: boolean; background?: boolean; id?: string }[]; send(value: unknown): void; status(locked: boolean, saved?: boolean): void; did(...ops: string[]): Command[] };
-/** The Mac app's side of the bridge, with Terminal and two apps to write messages in. `idle` is how many seconds nobody has used the Mac. */
-export async function macApp(f: Fixture, options: { locked?: boolean; unlockSaved?: boolean } = {}) {
+/** The Mac app's side of the bridge, with Terminal and two apps to write messages in. `idle` is how many seconds nobody has used the Mac. `places`: what is open, for a Mac app that tells its windows and tabs apart (decision 0300);
+ * `tabs`: whether macOS lets it read Terminal's tabs. */
+export async function macApp(f: Fixture, options: { locked?: boolean; unlockSaved?: boolean; places?: Place[]; tabs?: Mac["tabs"] } = {}) {
   await f.host.updateSettings({ computerUse: true });
   const { secret } = JSON.parse(await readFile(join(f.host.paths.data, "computer-bridge.json"), "utf8")) as { secret: string };
   const socket = new WebSocket(`${f.origin.replace("http", "ws")}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
-  const mac: Mac = { app: terminal, button: "Send", saved: options.unlockSaved === true, idle: 1, text: "Exporting 3 of 5", draft: "", shows: [], window: "Export", readable: true, hold: "", commands: [], messages: [],
+  let isLocked = options.locked === true;
+  const mac: Mac = { places: options.places, tabs: options.tabs ?? "allowed", app: terminal, button: "Send", saved: options.unlockSaved === true, idle: 1, text: "Exporting 3 of 5", draft: "", shows: [], window: "Export", readable: true, hold: "", commands: [], messages: [],
     send: value => socket.send(JSON.stringify(value)), did: (...ops) => mac.commands.filter(command => ops.includes(command.op)),
-    status: (locked, saved = mac.saved) => { mac.saved = saved; mac.send({ type: "status", version: 1, background: 1, display: { width: 1440, height: 900 }, screen: true, accessibility: true, locked, unlockSaved: saved }); } };
+    status: (locked, saved = mac.saved) => { mac.saved = saved; isLocked = locked; mac.send({ type: "status", version: 1, background: 1, ...telling(), display: { width: 1440, height: 900 }, screen: true, accessibility: true, locked, unlockSaved: saved }); } };
+  const telling = () => mac.places ? { places: 1, terminalTabs: mac.tabs } : {};
+  const has = (text: string, part: string) => { const plain = (value: string) => value.replace(/\s+/g, " ").trim().toLowerCase(); return plain(text).includes(plain(part)); };
+  const holds = (place: Place) => place.text ?? [...place.rows ?? [], ...place.says ?? []].join("\n");
+  const contents = (place: Place, limit: number, earlier = false) => { const text = `${earlier ? `${place.before ?? ""}\n` : ""}${place.text ?? ""}`.trim(); return place.app === "Terminal"
+    ? [{ id: "t1", role: "AXTextArea", label: "", value: text.slice(-limit), terminalText: text.length > limit ? "visible-tail" : "visible", x: 0, y: 0, width: 1, height: 1 }]
+    : [...(place.rows ?? []).map(label => ["AXRow", label]), ...(place.says ?? []).map(label => ["AXStaticText", label])].map(([role, label], index) => ({ id: `w${index}`, role, label, x: 0, y: index / 100, width: 0.5, height: 0.01 })); };
+  /** The window or tab in front: of the app in front, the one that is shown. */
+  const shown = () => mac.places?.find(place => place.app === mac.app.name && !place.tab && !place.desk);
+  /** What the Mac app answers when it is asked for one place (`place`) or, by the assistant, for a window it names. */
+  const lookAt = (command: Command): Reply => {
+    const app = apps.find(item => [item.name, item.bundleID].includes(command.app!) && mac.places!.some(place => place.app === item.name)), titles = (list: Place[]) => list.map(place => place.title).join("; ");
+    if (!app) return { ok: false, error: "not_running", message: [...new Set(mac.places!.map(place => place.app))].join("; ") };
+    const own = mac.places!.filter(place => place.app === app.name), scripted = app === terminal && mac.tabs === "allowed", words = command.named ?? command.window;
+    const open = own.filter(place => scripted || !isLocked && !place.tab && !place.desk), titled = words ? open.filter(place => has(place.title, words)) : open;
+    const fits = titled.length || !command.named ? titled : open.filter(place => has(holds(place), words!));
+    if (command.place && fits.length > 1) return { ok: false, error: "several", message: titles(fits) };
+    if (fits[0]) return { ok: true, data: { app, window: { title: fits[0].title }, windows: open.map(place => place.title), elements: contents(fits[0], command.earlier ? 20_000 : 4_000, command.earlier), truncated: false } };
+    const away = own.filter(place => !open.includes(place)), meant = away.filter(place => !words || has(place.title, words));
+    if (isLocked) return { ok: false, error: "locked" };
+    if (meant.some(place => place.tab)) return { ok: false, error: "hidden_tab", message: titles(meant) };
+    if (meant.length || !open.length && away.length) return { ok: false, error: "elsewhere", message: titles(away) };
+    return { ok: false, error: command.place ? "not_shown" : "no_window", message: [titles(open), ...open.flatMap(place => place.rows ?? [])].filter(Boolean).join("; ") };
+  };
   // As the Mac app does: a terminal's newest text, 500 characters of it from the window in front and 4,000 from one behind it.
   const area = (limit: number) => mac.app === terminal || limit > 500 ? [{ id: "t1", role: "AXTextArea", label: "", value: mac.text.trim().slice(-limit), terminalText: mac.text.trim().length > limit ? "visible-tail" : "visible", x: 0, y: 0, width: 1, height: 1 }]
     : [{ id: "m1", role: "AXTextArea", label: "Message", value: "", x: 0, y: 0.8, width: 0.8, height: 0.1 }, { id: "b1", role: "AXButton", label: mac.button, x: 0.85, y: 0.8, width: 0.1, height: 0.1 }];
   const answer = (command: Command): Reply => {
     if (command.op === "idle") return { ok: true, data: { seconds: mac.idle } };
+    if (mac.places && command.op === "look") return lookAt(command);
+    if (mac.places && command.op === "observe") { const place = shown(); return { ok: true, data: { app: mac.app, window: { title: place?.title ?? "" }, display: { width: 1440, height: 900 }, elements: place ? contents(place, 500) : [], truncated: false } }; }
+    if (mac.places && command.op === "act" && mac.app === terminal) {
+      const tabs = mac.places.filter(place => place.app === "Terminal" && !place.desk), at = tabs.findIndex(place => !place.tab), step = /^ControlOrMeta\+Shift\+([[\]])$/.exec(command.key ?? "")?.[1];
+      if (step) tabs.forEach((place, index) => { place.tab = index !== (at + (step === "]" ? 1 : tabs.length - 1)) % tabs.length; });
+      else if (command.action === "type") tabs[at]!.text += command.text!;
+      return { ok: true, data: { app: mac.app, window: { title: shown()?.title ?? "" }, changed: true } };
+    }
     const other = command.op === "look" && apps.find(app => app !== terminal && [app.name, app.bundleID].includes(command.app!));
     if (other) return { ok: true, data: { app: other, window: { title: "Ann" }, windows: ["Ann"], elements: [{ id: "m1", role: "AXTextArea", label: "Message", value: mac.draft, x: 0, y: 0.8, width: 0.8, height: 0.1 }, ...mac.shows.map((label, index) => ({ id: `s${index}`, role: "AXStaticText", label, x: 0, y: 0.1, width: 0.8, height: 0.1 }))], truncated: false } };
     if (command.op === "look") return mac.readable ? { ok: true, data: { app: terminal, window: { title: mac.window }, windows: [mac.window, "Another"], elements: area(4_000), truncated: false } }
       : { ok: false, error: "no_window", message: mac.window };
-    if (command.op === "open_app") { mac.app = apps.find(app => app.name === command.app || app.bundleID === command.app) ?? mac.app; return { ok: true, data: { app: mac.app } }; }
+    if (command.op === "open_app") { mac.app = apps.find(app => app.name === command.app || app.bundleID === command.app) ?? mac.app; for (const place of mac.places ?? []) if (place.app === mac.app.name) place.desk = false; return { ok: true, data: { app: mac.app } }; }
     if (command.op === "observe") return { ok: true, data: { app: mac.app, window: { title: mac.window }, display: { width: 1440, height: 900 }, elements: area(500), truncated: false } };
     // As the Mac app does, the lock's new state follows its answer.
     if (command.op === "unlock" || command.op === "lock") { setTimeout(() => mac.status(command.op === "lock"), 10); return { ok: true, data: { locked: command.op === "lock" } }; }
@@ -97,7 +133,7 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     if (reply) mac.send({ type: "result", id: message.id, ...reply });
   });
   await new Promise<void>((resolve, reject) => { socket.addEventListener("open", () => resolve()); socket.addEventListener("error", () => reject(new Error("The bridge was refused."))); });
-  mac.send({ type: "hello", version: 1, background: 1, display: { width: 1440, height: 900 }, screen: true, accessibility: true, locked: options.locked === true, unlockSaved: options.unlockSaved === true });
+  mac.send({ type: "hello", version: 1, background: 1, ...telling(), display: { width: 1440, height: 900 }, screen: true, accessibility: true, locked: options.locked === true, unlockSaved: options.unlockSaved === true });
   await f.until(async () => f.host.computer!.desktop, state => state.bridge && state.locked === (options.locked === true));
   return mac;
 }

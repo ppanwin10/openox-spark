@@ -4235,6 +4235,31 @@ A line at a shell's prompt that only looks, or does everyday work that stays on 
 | TRC-11 | The Mac's own card on a real Host, in both languages and appearances; open the command, approve | As TRC-10; the line runs once |
 | TRC-12 | Settings › Folders in both languages | It says which commands ask |
 
+## Looks packet SEE (decision 0300; gate `OPENOX_FOLLOW_THROUGH` with `OPENOX_COMPUTER_TRUST`)
+
+A look at something the agent follows, or at what a person's wait is for. The Mac app is scripted (`macApp` with `places`): windows, tabs of Terminal, windows on another desktop, and whether macOS lets OpenOx read the tabs. SEE-12 runs the Mac app's own code.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| SEE-01 | Two sessions as tabs of one Terminal window, both at work; the one followed isn't shown. It finishes while the person types in the other | First "not met", then "met", and one message. The model is asked once a look and given that tab only. Nothing is opened, switched or typed |
+| SEE-02 | The same without macOS's permission to read tabs, with the person at the Mac; then they leave | Unknown, and the model isn't asked. The chat says so once, with why and a button. Once they are gone the tab is shown, read and put back |
+| SEE-03 | The look only reads the tab that is shown, which is at work, then done; the tab meant is closed | Unknown, never "not met" or "met". A claim that it is done is refused |
+| SEE-04 | A session of the Copilot App goes from Working to Idle behind Chrome, with another session open in the app | Not met, then met. The line about that session comes first |
+| SEE-05 | A follow-up and a wait of the person's, seen once, then their tab is closed | The record, both lists and the log say `not_met` and `unknown` with why and what was seen last. Nothing says `succeeded` |
+| SEE-06 | Five looks in a row see nothing; the place is seen again and lost again | The next look comes after 1 minute, then 4, then at the usual pace; then after 1 again |
+| SEE-07 | Unknown for less, then more than the time to say it; seen and lost again; six hours later; one the person doesn't know of | Said once with the place, why, and what was seen last and when; again only after six hours; never for the last one |
+| SEE-07b | Two follow-ups in the Copilot App; the Mac is locked without a saved password, then unlocked | Said once for both. Both are looked at again at once when it is unlocked |
+| SEE-08 | Set up for an app that isn't open, a name that isn't there, one that fits two tabs, no name with two tabs, a session that isn't listed, no place, two kinds of place; the same for a wait | Nothing is set up. Each refusal says what is there. Then the right name works |
+| SEE-09 | A person's wait is called done without a look; then the model fails four times; then it works | Refused; unknown, and it goes on; then not met |
+| SEE-10 | "Can't tell" in several spellings, a plain line, an empty reply | Unknown for the first and the last, not met for a line |
+| SEE-11 | A task as version 65 left it, blind, with nine successes in its record | It is a follow-up that can look, its record says unknown, and it finds the tab by its name |
+| SEE-12 | The Mac app's choice of a place, a window of 1,000 lines, a list, macOS's answers about the permission | One place or none; first and newest lines; rows are kept |
+| SEE-13 | The line in the chat and the record, desktop English light and phone Chinese dark | What each look came to is readable. The button is there only at the Mac, and goes once macOS has agreed |
+| SEE-14 | The session finished and went straight on to other work, so its screen says Working all the time | The look is told what the last one saw and that going on to something else counts as finished |
+| SEE-15 | The Mac is locked; with permission; the report has scrolled away | Read without unlocking. What scrolled away is read when asked for |
+| SEE-16 | After OpenOx has read the place, the look opens an address with what it saw, and searches for it | Both are refused before anything leaves |
+| SEE-17 | The permission is asked for from a phone, at the Mac without and with the app; macOS agrees | Only at the Mac, never by a look. The next look comes by itself |
+
 ## Computer health packet HLT (decision 0299; gate `OPENOX_COMPUTER_TRUST`, off with `OPENOX_COMPUTER_HEALTH=0`)
 
 The computer's state is scripted (`machine.read`, or `OX_TEST_MACHINE` for a Host of its own), so no test needs a full disk. What is cleared are folders the test made.

@@ -7,49 +7,15 @@ import { taskBinding } from "../../../../../apps/linux/src/vm/task-authorization
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, textOf, useModel, view, type Model, type Wire } from "./fixtures/held-model";
 import { ask, lastUser, macApp, notices, parsed, say, sinceUser, terminal, turn, words, type Step } from "./fixtures/agent-turns";
+import { background, desk, finish, finishing, gates, lists, looked, looking, looks, ownOf, run, script, start, type Own } from "./fixtures/looks";
 import { items, lines } from "./fixtures/limits";
 
 // Decision 0296: what the agent follows up on by itself isn't a task: no card, no list, no word unless the person needs it, and never at the computer while they use it (QFU-01–QFU-28).
-const gates = { OPENOX_FOLLOW_THROUGH: "1", OPENOX_FOLLOW_THROUGH_UNTIL_DONE: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_IMPLICIT_PLANNING: "1" };
-const desk = { ...gates, OPENOX_COMPUTER_USE: "1", OPENOX_COMPUTER_OUTLINE_ONLY: "1", OPENOX_COMPUTER_VISIBLE_TERMINAL: "1", OPENOX_TERMINAL_PROGRESS: "1", OPENOX_COMPUTER_TRUST: "1", OPENOX_MAC_UNLOCK: "1",
-  OPENOX_AWAY_RETRY_MS: "0", OPENOX_AWAY_TELL_MS: "0" };
 const alone = { browser: false, name: "follow-ups" };
 const minute = 60_000, hour = 60 * minute, day = 24 * hour;
 const profilePath = (f: Fixture, ...parts: string[]) => join(f.host.paths.profiles, f.host.settings.profile.id, ...parts);
 const savedPath = (f: Fixture) => profilePath(f, "vm", "state", "schedules.json");
 
-type Look = { at: number; outcome: string; note?: string };
-type Own = { id: string; name: string; state: string; watching: boolean; endedAt: number | null; until: number; nextLookAt: number | null; lastOutcome: string | null; looks: Look[] };
-type Lists = { schedules: { id: string; name: string }[]; followUps: Own[] };
-const lists = (f: Fixture) => f.json<Lists>("/api/schedules");
-const ownOf = async (f: Fixture, id: string) => (await lists(f)).followUps.find(row => row.id === id)!;
-const looking = (request: { messages: Wire[] }) => lastUser(request).includes("quiet look at something you keep an eye on");
-const finishing = (request: { messages: Wire[] }) => lastUser(request).includes("what you were keeping an eye on for the user");
-const start = (args: Record<string, unknown> = {}): Step => ({ name: "ox_followUp_start", args: { name: "The export", lookFor: "In the Terminal window Export, the export has finished", then: "Tell the user the export is ready.", every: 60, ...args } });
-const finish = (tell: boolean, found: string): Step => ({ name: "ox_followUp_finish", args: { tell, found } });
-/** What each look does, call by call, and what it says at its end. */
-const looks = (model: Model, calls: (() => Step[]) | Step[], line = "Still exporting.", last?: () => Response | undefined) => {
-  const seen = { looks: 0, results: [] as string[] };
-  model.plan = request => {
-    if (finishing(request)) return last?.();
-    if (!looking(request)) return undefined;
-    const done = sinceUser(request), steps = typeof calls === "function" ? calls() : calls;
-    if (!done.length) seen.looks++;
-    seen.results = done.map(message => textOf(message.content));
-    const step = steps[done.length];
-    return step ? callTool(step.name, { purpose: "Look", ...step.args }) : say(line);
-  };
-  return seen;
-};
-const run = (f: Fixture, id: string) => f.json(`/api/schedules/${id}/run`, "POST");
-async function looked(f: Fixture, id: string, count: number) {
-  await run(f, id);
-  const row = await f.until(() => ownOf(f, id), value => value.looks.length >= count && value.state !== "running");
-  expect(row.looks).toHaveLength(count);
-  return row;
-}
-const background: Step = { name: "ox_computer_observe", args: { app: "Terminal", window: "Export" } };
-const script = (source: string): Step => ({ name: "execute", args: { source } });
 /** More than the Mac app sends of a window in front, less than it sends of one behind it. */
 const older = "An older line of the log\n".repeat(120);
 
