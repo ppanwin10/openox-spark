@@ -96,7 +96,7 @@ struct WorkspaceDictating: ViewModifier {
             }
             .onChange(of: session.text) { _, text in
                 guard text != spoken.shown else { return }
-                if spoken.active { spoken.keep() } else { spoken.trouble = nil }
+                if spoken.active { spoken.typed() } else { spoken.trouble = nil }
             }
             .onChange(of: session.selection) { _, _ in spoken.keep() }
             .onChange(of: covered) { _, covered in if covered { spoken.keep() } }
@@ -391,7 +391,8 @@ private struct LocalVoiceReview: View {
         .onChange(of: session.index?.liveTalk) { _, offered in if offered != true { conversation?.interrupt() } }
         .onChange(of: phase) { _, value in
             if value != .active { conversation?.interrupt() }
-            if value != .active && [.starting, .listening, .finishing].contains(stage) {
+            // The system's own question only makes the app inactive.
+            if value == .background && [.starting, .listening, .finishing].contains(stage) {
                 cancel()
                 unavailable(AppleSpeech.Failure.interrupted)
             }

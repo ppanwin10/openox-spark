@@ -52,11 +52,13 @@ final class Dictation {
     }
 
     func languages() async -> Languages {
-        let known = await engines.supported()
-        var device = false
-        if let wanted = wanted(in: known) { device = await engines.installed(wanted.first) }
-        return Languages(choice: choice.flatMap { SpokenLanguages.match($0, in: known) } ?? "",
-                         mine: SpokenLanguages.mine(keyboards: keyboards(), system: system(), choice: choice, in: known), all: known, device: device)
+        let known = await engines.supported(), chosen = choice.flatMap { SpokenLanguages.match($0, in: known) }
+        let mine = SpokenLanguages.mine(keyboards: keyboards(), system: system(), choice: choice, in: known)
+        // Automatic can become any of the person's languages with the next keyboard.
+        let heard = chosen.map { [$0] } ?? mine
+        var device = !heard.isEmpty
+        for tag in heard where device { device = await engines.installed(tag) }
+        return Languages(choice: chosen ?? "", mine: mine, all: known, device: device)
     }
 
     /// Starts to listen. What is said before this answers is given to it afterwards.

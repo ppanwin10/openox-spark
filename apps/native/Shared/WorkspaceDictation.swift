@@ -4,7 +4,7 @@ import Observation
 /// Decision 0301: the native message box while someone speaks. The words stand at the end of the draft as they come. They stay, or the draft is as it was before.
 @Observable
 final class WorkspaceDictation {
-    /// `read` gives nil once another chat's draft is in the box.
+    /// The draft of one chat, also when another one is open. `read` gives nil once it is gone.
     struct Box { let read: () -> String?; let write: (String) -> Void }
     struct Microphone { let pieces: AsyncThrowingStream<Data, any Error>; let stop: () -> Void }
     struct NoMicrophone: Error { let refused: Bool }
@@ -71,9 +71,8 @@ final class WorkspaceDictation {
                 try await ready.value
                 let text = try await dictation.finish(mine).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard id == mine else { return }
-                if !text.isEmpty { words = text }
-                if words.isEmpty { trouble = trouble ?? .nothing } else { show() }
-                if id == mine { end() }
+                if !text.isEmpty { show(text) } else if words.isEmpty, active { trouble = trouble ?? .nothing }
+                end()
             } catch { failed(mine, error) }
         }
     }
@@ -115,34 +114,44 @@ final class WorkspaceDictation {
         }
         guard listening else { kept.append(piece); return }
         let text = try dictation.append(piece, to: id)
-        if text != words { words = text; silence = 0; show() }
+        if text != words { silence = 0; show(text) }
         guard active, !finishing else { return }
         if seconds >= 300 { trouble = .limit; finish() } else if silence >= 60 { trouble = .quiet; finish() }
     }
 
-    /// Puts the words in the draft, unless someone else has changed it meanwhile.
-    private func show() {
-        guard let box, box.read() == shown else { end(); return }
+    /// Puts these words in the draft in place of those that are there. While it listens, someone else's change ends it; after ✓ the last words still find their place before what was typed.
+    private func show(_ next: String) {
+        guard let box, let now = box.read(), finishing ? now.hasPrefix(shown) : now == shown else {
+            if !finishing { end() }
+            return
+        }
+        let rest = now.dropFirst(shown.count)
+        words = next
         shown = SpokenLanguages.join(before, words)
-        box.write(shown)
+        box.write(shown + rest)
     }
 
-    /// ✓. The last words may still be on their way.
+    /// ✓. The last words may still be on their way. Only × stops them now.
     func finish() {
         guard active, !finishing else { return }
         finishing = true
         quiet()
         let mine = id
         Task {
-            try? await Task.sleep(for: .seconds(6))
-            if id == mine, active { end() }
+            try? await Task.sleep(for: .seconds(8))
+            if id == mine { end() }
         }
     }
 
     /// ×.
     func cancel() { if active { undo() } }
-    /// Someone types, or leaves the chat: the words stay.
-    func keep() { if active { end() } }
+    /// Someone types: the words stay. After ✓ that changes nothing.
+    func typed() { if active, !finishing { end() } }
+    /// The box is needed for something else: the words stay, and after ✓ the last ones still come.
+    func keep() {
+        guard active else { return }
+        if finishing { active = false } else { end() }
+    }
 
     private func undo() {
         if let box, box.read() == shown { shown = before; box.write(before) }
@@ -163,10 +172,12 @@ final class WorkspaceDictation {
     }
 
     private func failed(_ mine: UUID, _ error: any Error) {
-        guard id == mine, active else { return }
-        if !words.isEmpty { trouble = .stopped; end(); return }
-        trouble = if let none = error as? NoMicrophone { none.refused ? .microphone : .busy } else { .problem(error as? SpeechProblem ?? .failed, language: language) }
-        undo()
+        guard id == mine, active || finishing else { return }
+        // In another chat nobody waits for this any more.
+        if active {
+            trouble = if !words.isEmpty { .stopped } else if let none = error as? NoMicrophone { none.refused ? .microphone : .busy } else { .problem(error as? SpeechProblem ?? .failed, language: language) }
+        }
+        if words.isEmpty { undo() } else { end() }
     }
 
     /// In decibels, as the ear has it, and curved like the page's waveform.

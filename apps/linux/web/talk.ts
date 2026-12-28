@@ -1,7 +1,7 @@
 import { api, APIError, nativeShell, returnFocus } from "./client";
 import { h, icon } from "./dom";
 import { locale, t } from "./i18n";
-import { automaticSpeech, localSpeech, recognizer, type Recognition, type SpeechChoice } from "./local-speech";
+import { automaticSpeech, localSpeech, recognizer, refusedSpeech, type Recognition, type SpeechChoice } from "./local-speech";
 import { claimMicrophone } from "./voice";
 import { checkedSpeech, foregroundConversation, localOutput, sameSpeechTarget, speechBinding, type SpeechReceipt, type SpeechTarget } from "./live-talk";
 import type { ModelChoice } from "./settings";
@@ -53,7 +53,7 @@ export async function openTalk(parent: HTMLElement, destination?: number | First
     h("div", { className: "talk-heading" }, icon("mic", 17), title, stopButton, closeButton), status, words, actions);
   let turn: Receipt | undefined, timer: ReturnType<typeof setTimeout> | undefined, poll: ReturnType<typeof setTimeout> | undefined;
   const trial = localSpeech();
-  let recognition: Recognition | undefined, release: (() => void) | undefined;
+  let recognition: Recognition | undefined, release: (() => void) | undefined, asksItself = false;
   let submitted = false, stopping = false, revision = 0;
   const live = () => current?.root === root && root.isConnected && !lifetime.signal.aborted;
   const path = (ticket: Receipt) => `/api/talk/${encodeURIComponent(ticket.id)}`;
@@ -231,6 +231,7 @@ export async function openTalk(parent: HTMLElement, destination?: number | First
   async function start(choice: Exclude<SpeechChoice, { kind: "unavailable" }>, engine: Receipt["engine"]) {
     if (!live() || !talkAvailable() || root.getAttribute("data-state") !== "ready") return;
     state("checking", t("previewLoading"));
+    asksItself = !!choice.native;
     clearTimeout(poll);
     if (typeof chat === "object") {
       try {
@@ -270,7 +271,8 @@ export async function openTalk(parent: HTMLElement, destination?: number | First
     mic.onerror = event => {
       if (recognition !== mic) return;
       cut();
-      state("failed", t(event.error === "not-allowed" || event.error === "service-not-allowed" ? "micDenied" : event.error === "no-speech" ? "nothingHeard" : "voiceInputFailed"));
+      const refused = event.error === "not-allowed" || event.error === "service-not-allowed";
+      state("failed", refused && choice.native ? refusedSpeech(event.error === "not-allowed" ? "microphone" : "speech") : t(refused ? "micDenied" : event.error === "no-speech" ? "nothingHeard" : "voiceInputFailed"));
     };
     mic.onend = () => {
       if (recognition !== mic || !live()) return;
@@ -300,7 +302,8 @@ export async function openTalk(parent: HTMLElement, destination?: number | First
   for (const event of ["keyup", "paste", "beforeinput", "input"]) root.addEventListener(event, e => e.stopPropagation());
   document.addEventListener("visibilitychange", () => { if (document.hidden) interrupt(); }, options);
   window.addEventListener("pagehide", close, options);
-  for (const event of ["offline", "openox-background"]) window.addEventListener(event, interrupt, options);
+  // The system's question about the microphone makes the app inactive too, and the page hears of it late. An app that was left is hidden.
+  for (const event of ["offline", "openox-background"]) window.addEventListener(event, () => { if (event === "offline" || !asksItself) interrupt(); }, options);
   function failed(error: unknown) {
     if (!live()) return;
     const code = error instanceof APIError ? error.code : undefined;

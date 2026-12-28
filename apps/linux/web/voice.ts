@@ -1,5 +1,5 @@
 import { api, APIError, toast } from "./client";
-import { speakButton, type Box, type Session } from "./dictation";
+import { dropWords, speakButton, type Box, type Session } from "./dictation";
 import { h, icon } from "./dom";
 import { hostText, locale, t } from "./i18n";
 import { localSpeech, recognizer } from "./local-speech";
@@ -36,6 +36,8 @@ export function cancelDictation() {
   document.querySelector('dialog[data-testid="speech-consent"]')?.dispatchEvent(new Event("cancel"));
   active?.cancel();
 }
+/** Someone else may be using this next: nothing more of what was said comes. */
+export function forgetSpeech() { cancelDictation(); dropWords(); }
 /** A recording is starting, running or being transcribed. */
 export const dictating = () => !!active || starting || transcribing;
 let reviewingSpeech = false;

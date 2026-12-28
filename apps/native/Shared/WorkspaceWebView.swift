@@ -183,7 +183,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             self.probe = probe
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
             view.configuration.userContentController.addScriptMessageHandler(probe, contentWorld: .page, name: NativeProbe.handlerName)
-            if !offline, host.kind == .thisMac || host.kind == .remote,
+            if host.kind == .thisMac || host.kind == .remote,
                host.origin.scheme == "https" || HostAddress.isLoopback(host.origin),
                (Bundle.main.object(forInfoDictionaryKey: "OXLocalSpeech") as? String)?.uppercased() == "YES" {
                 let bridge = SpeechBridge(host: host, view: view)

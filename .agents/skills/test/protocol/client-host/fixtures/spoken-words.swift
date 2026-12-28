@@ -86,9 +86,18 @@ import Foundation
         result["typed"] = [await until { !spoken.active }, text] as [Any]
         // Someone types after ✓, before the last words are there.
         text = ""; sound = nil; start(); _ = await until { sound != nil }; give(1); _ = await until { text == "heard 1" }
+        lagging = true; give(2); spoken.finish()
+        text += " OK"; spoken.typed(); _ = await until { waiting }
+        let still = spoken.active
+        lagging = false
+        result["after"] = [still, await until { !spoken.active }, text] as [Any]
+        // The chat is left after ✓: the box is free, and the words still come into that draft.
+        text = ""; waiting = false; sound = nil; start(); _ = await until { sound != nil }; give(1); _ = await until { text == "heard 1" }
         lagging = true; spoken.finish(); _ = await until { waiting }
-        text += " OK"; spoken.typed(); lagging = false
-        result["after"] = [await until { !spoken.active }, text] as [Any]
+        spoken.keep()
+        let free = !spoken.active
+        lagging = false
+        result["left after"] = [free, await until { text == "heard 1." }, spoken.trouble == nil] as [Any]
         // The microphone is taken away; it is refused; speech recognition is; another service is chosen.
         text = ""; sound = nil; start(); _ = await until { sound != nil }; give(2); _ = await until { text == "heard 2" }
         sound?.finish()

@@ -73,7 +73,8 @@ async function openForLivePage() {
     if (pages.some(page => page.conversationId === id && page.owner.startsWith(`browser:${id}`))) showAgentPanel("activity", false);
   } finally { livePageCheck = false; }
 }
-import { cancelDictation, canDictate, canSpeak, dictating, dictationButton, loadMedia, readAloudButton, stopVoicePreview } from "./voice";
+import { awaitingWords } from "./dictation";
+import { cancelDictation, canDictate, canSpeak, dictating, dictationButton, forgetSpeech, loadMedia, readAloudButton, stopVoicePreview } from "./voice";
 import { closeTalk, interruptTalk, openTalk, talkAvailable } from "./talk";
 import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary, openNoticeDetails, personalTimeline, refreshNoticeDetails, renderPersonal, validNotice, type PersonalSummary } from "./personal-agent";
 import { closeReviewView, loadReviewSummary, memoryHash, renderReview, type MemoryTab, type ReviewSummary } from "./review";
@@ -973,6 +974,7 @@ function carryOverArrangement() {
 }
 function proactiveMode() { return museMode() && state.settings?.features?.proactiveAgent === true; }
 function reloadContent() {
+  forgetSpeech();
   closeMuseSearch(); clearSearchAnchor();
   retireQuotePreview(); clearMessageActions(); replySends.clear(); state.replyDrafts.clear(); state.editBackup = null;
   storeReplyProofs();
@@ -2844,7 +2846,7 @@ function renderPairing() {
   applyMuseAccent(false);
   closeMuseAgent();
   renderOffline();
-  cancelDictation();
+  forgetSpeech();
   closeReviewView();
   closeAutomationsView();
   closeHomeView();
@@ -4269,17 +4271,22 @@ function renderComposer(id: number | null, parked?: HTMLTextAreaElement) {
     return false;
   };
   const ready = () => !isBusy() && !editingHere() && !state.sending && state.uploading === 0 && !!state.settings?.providers.some(provider => provider.configured);
-  // Decision 0301: words that are being spoken. The chat may have been left meanwhile; they are its draft then.
+  // Decision 0301: words that are being spoken. The chat may have been left meanwhile; they are its draft then. A message that was being edited has none.
+  const spokenKey = () => state.editing && editingHere() ? `${draftKey()}\n${state.editing.entry}` : draftKey();
+  const field = (key: string) => composerRefs?.textarea.isConnected && spokenKey() === key ? composerRefs.textarea : undefined;
+  const read = (key: string) => field(key)?.value ?? (key.includes("\n") ? undefined : state.drafts.get(key) ?? "");
   const write = (text: string, key: string, fresh = false) => {
-    state.drafts.set(key, text);
-    if (composerRefs?.textarea !== textarea || !textarea.isConnected || draftKey() !== key) return;
+    const shown = field(key);
+    if (!shown && key.includes("\n")) return;
+    state.drafts.set(key.split("\n")[0]!, text);
+    if (!shown) return;
     const motion = composerMotion();
-    if (textarea.value !== text) textarea.value = text;
+    if (shown.value !== text) shown.value = text;
     // The card the words needed goes with them.
-    if (fresh) box?.removeAttribute("data-expanded");
+    if (fresh) shown.closest(".composer")?.removeAttribute("data-expanded");
     resizeComposer(); updateComposer(); motion?.();
   };
-  const makeMic = () => canDictate() ? dictationButton(row, textarea, { key: draftKey, write, insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
+  const makeMic = () => canDictate() ? dictationButton(row, textarea, { key: spokenKey, field, read, write, away: () => hostAway(), insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
     talk: () => canOpenChatTalk() && !editingHere() ? { run: chatTalk, working: isBusy() } : undefined,
     canHold: () => state.uploading === 0, send: (text, key) => { if (insert(text, key) && ready()) void send(); },
     conversation: () => state.route.name === "chat" && typeof state.route.id === "number" ? state.route.id : null }) : null;
@@ -5993,7 +6000,7 @@ function refreshBusy(reviewed?: HTMLDialogElement | HTMLFormElement, switchingHo
     || [...document.querySelectorAll("[role='dialog'][aria-modal='true']")].some(onScreen);
   const root = document.documentElement;
   return (!switchingHost && composing) || temporary || written || modal || transferring() || pendingFeedGeneration()
-    || dictating() || !!state.editBackup || root.hasAttribute("data-control-view")
+    || dictating() || awaitingWords() || !!state.editBackup || root.hasAttribute("data-control-view")
     // A phone's keyboard is up: the person is typing.
     || root.hasAttribute("data-keyboard");
 }
@@ -6982,6 +6989,7 @@ function showSignedOut(session?: PairingState) {
   if (leavingWorkspace) return leavingWorkspace;
   const connection = state.settings?.profile.id;
   state.paired = false;
+  forgetSpeech();
   events?.close();
   localEntry = false;
   closeSettings(false);
@@ -7200,6 +7208,7 @@ function route() {
   const target = settingsLocation();
   if (target) {
     closeTalk();
+    cancelDictation();
     if (!state.paired) return;
     if (!app.querySelector(".shell")) { settingsReplace = true; state.route = { name: "chat", id: null }; renderShell(); }
     else if (!settingsOpen()) settingsReplace = false;

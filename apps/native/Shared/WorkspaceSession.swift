@@ -295,6 +295,14 @@ final class WorkspaceSession {
             else { updateDraft { $0.text = newValue } }
         }
     }
+    /// The words of a chat's draft, also when another chat is open. A message that is being edited has them only while it is.
+    func draft(at place: Selection, edited: Bool) -> String? {
+        if place == selection, edited == (messageEdit != nil) { return text }
+        return edited ? nil : drafts[place]?.text
+    }
+    func setDraft(_ words: String, at place: Selection, edited: Bool) {
+        if place == selection, edited == (messageEdit != nil) { text = words } else if !edited { drafts[place]?.text = words }
+    }
     var files: [WorkspaceClient.Attachment] { drafts[selection]?.files ?? [] }
     var stagedServices: [WorkspaceClient.ChatService] { drafts[selection]?.services ?? [] }
     var quote: WorkspaceClient.Quote? { drafts[selection]?.quote }

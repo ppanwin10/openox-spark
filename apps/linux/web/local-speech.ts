@@ -65,11 +65,16 @@ export function speechLanguageName(tag: string) {
 }
 
 /** Why nobody listens, or can't go on. "update": the app is older than this; "none": there is no recognizer here. */
-export type SpeechProblem = "denied" | "restricted" | "off" | "offline" | "unsupported" | "failed" | "update" | "none";
+export type SpeechProblem = "denied" | "restricted" | "off" | "offline" | "unsupported" | "failed" | "update" | "none" | "away";
 export class SpeechTrouble extends Error {
   readonly problem: SpeechProblem;
   readonly language: string | undefined;
   constructor(problem: SpeechProblem, language?: string) { super(problem); this.problem = problem; this.language = language; }
+}
+/** Where a refused permission is given. */
+export function refusedSpeech(what: "microphone" | "speech") {
+  const shell = nativeShell(), where = shell?.platform === "macos" ? "Mac" : "Phone";
+  return t(!shell ? "speechMicBrowser" : what === "speech" ? `speechAllow${where}` : `speechMic${where}`);
 }
 /** Someone who writes down what is said. */
 export type Listener = { /** The last words. */ finish(): Promise<string>; cancel(): void };
@@ -88,20 +93,29 @@ export async function listenTo(microphone: Microphone, hearing: Hearing): Promis
   const language = listenedFor(), status = await speech({ action: "status", language, mode: "mixed" });
   if (status !== "mixed" && status !== "ready") throw new SpeechTrouble("update", language);
   await speech({ action: "start", id, language, ...status === "mixed" ? { mode: "mixed" as const } : {} });
-  // Listening for two languages, that app hands over only the last words of a long text. Its beginning stays.
   let whole = "";
-  return relay(speech, id, microphone, hearing, part => {
-    const at = whole.lastIndexOf(part.slice(0, 6));
-    whole = part && at > 0 ? whole.slice(0, at) + part : part;
-    return { text: whole };
-  }, reply => reply);
+  return relay(speech, id, microphone, hearing, part => ({ text: whole = goesOn(whole, part) }), reply => reply);
+}
+
+/** Listening for two languages, that app hands over the last 48 words each of them has, and the first of those may be guesses in the other language. What was there before stays. */
+function goesOn(whole: string, part: string) {
+  if (!part) return whole;
+  const long = whole.length >= 48;
+  if (part.startsWith(whole.slice(0, 6)) && part.length > whole.length * 0.7) return part;
+  for (let from = 0; from <= (long ? part.length - 6 : 0); from++) {
+    const at = whole.lastIndexOf(part.slice(from, from + 6));
+    if (at >= 0) return whole.slice(0, at) + part.slice(from);
+  }
+  // Without anything in common a short text is another try at the same words, and a long one has only its end corrected.
+  return long ? whole : part;
 }
 
 function relay(speech: NativeSpeech, id: string, microphone: Microphone, hearing: Hearing, read: (reply: string) => { text: string; problem?: SpeechProblem }, last: (reply: string) => string): Listener {
-  let over = false, waiting = 0, sent = Promise.resolve();
+  // `over`: it gets no more sound. `ended`: it knows that nobody listens any more.
+  let over = false, ended = false, waiting = 0, sent = Promise.resolve();
   const cancel = () => {
-    if (over) return;
-    over = true;
+    if (ended) return;
+    over = ended = true;
     void speech({ action: "cancel", id }).catch(() => console.warn("Speech cancellation was not confirmed"));
   };
   const stop = (problem: SpeechProblem) => { if (!over) { cancel(); hearing.stopped(problem); } };
@@ -121,7 +135,9 @@ function relay(speech: NativeSpeech, id: string, microphone: Microphone, hearing
     await sent;
     if (over) throw new SpeechTrouble("failed");
     over = true;
-    return last(await speech({ action: "finish", id }));
+    const reply = await speech({ action: "finish", id });
+    ended = true;
+    return last(reply);
   } };
 }
 
@@ -209,7 +225,7 @@ function oneTurn(): Recognition {
   let microphone: Microphone | undefined, listener: Listener | undefined, over = false, limit: ReturnType<typeof setTimeout> | undefined;
   const mic: Recognition = { lang: "", continuous: false, interimResults: true, onresult: null, onerror: null, onend: null,
     start() {
-      void begin().catch(error => end(error instanceof DOMException && error.name === "NotAllowedError" || error instanceof SpeechTrouble && error.problem === "denied" ? "not-allowed" : "audio-capture"));
+      void begin().catch(error => end(error instanceof DOMException && error.name === "NotAllowedError" ? "not-allowed" : error instanceof SpeechTrouble && error.problem === "denied" ? "service-not-allowed" : "audio-capture"));
     },
     stop() {
       if (over) return;

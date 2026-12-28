@@ -119,7 +119,7 @@ final class LongSpeech: SpokenCapture {
     private var clock: Task<Void, Never>?
     private var finished: CheckedContinuation<Void, Never>?
 
-    /// `limit`: how many seconds one go takes, if it isn't as long as it likes. `patience`: how long its last words are waited for.
+    /// `limit`: how many seconds one go takes, if it isn't as long as it likes. `patience`: how long its last words are waited for, each time some have come.
     init(limit: Double?, patience: Double = 2.5, start: @escaping (@escaping Heard, @escaping Failed) -> (any SpeechTurn)?) {
         self.limit = limit
         self.patience = patience
@@ -163,6 +163,12 @@ final class LongSpeech: SpokenCapture {
 
     private func end() {
         ending = true
+        wait()
+        turn?.end()
+    }
+
+    private func wait() {
+        clock?.cancel()
         let mine = number
         clock = Task { [weak self, patience] in
             try? await Task.sleep(for: .seconds(patience))
@@ -170,13 +176,15 @@ final class LongSpeech: SpokenCapture {
             self.turn?.cancel()
             self.close(mine)
         }
-        turn?.end()
     }
 
     private func heard(_ mine: Int, _ text: String, _ over: Bool, _ last: Bool) {
         guard mine == number, problem == nil else { return }
         now.hear(text, over: over)
-        guard last else { return }
+        guard last else {
+            if ending { wait() }
+            return
+        }
         if stoppedAtOnce { return }
         close(mine)
     }
