@@ -123,6 +123,10 @@ struct StepsAndQuotes {
             try await capture(view, "native-steps-\(name)-all")
         }
 
+        // A Host without the gate: the row as it was.
+        try await capture(mount(WorkspaceActivity(request: worked, told: false).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Color.workspaceBackground)
+            .workspaceLanguage(WorkspaceStrings(language: .en)), in: aside, size: NSSize(width: 390, height: 80)), "native-steps-before")
+
         // What a sent reply answers, above its bubble: a press goes there.
         let quotes = chat.blocks.filter { $0.kind.quote != nil }
         guard quotes.count == 2, let ref = quotes[0].kind.reply, let other = quotes[1].kind.reply else { throw Failure(line: #line) }

@@ -64,7 +64,7 @@ import { ProfileSearch } from "./search";
 import { RunGuard, type RunLimit, type RunPause } from "./run-guard";
 import { localMessageEntry, marksOf, messageContent, originalReply, ProfileMessageActions, reactedSources, storeMarks, type MessageMark, type MessageSubmission, type RetainedInput } from "./message-actions";
 import { deliveryNote, isReplyNote, joinsRequest, replyNoteContent, steerContent, steerKind } from "./steer";
-import { isRemark, lastRequest, onlyKeeps, readable, stepUse, unanswered } from "./shown";
+import { arrived, isRemark, onlyKeeps, sinceTheirWords, stepUse, unanswered } from "./shown";
 import { messageActionLimits, reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
 import { chatContextOwner, contextExcerpt, ownsChatContext, defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
 import { resolveLookupFollowup, stockReply, type LookupScope } from "./public-lookup";
@@ -1421,7 +1421,7 @@ export class LinuxProfile {
           const lookup = this.options.publicLookup?.(api.conversationId);
           if (!lookup) return;
           let index = request.messages.length - 1;
-          while (index >= 0 && request.messages[index]!.role !== "user") index--;
+          while (index >= 0 && (request.messages[index]!.role !== "user" || joinsRequest(request.messages[index]!))) index--;
           if (index < 0) throw new OxError("invalid_state", "The original public lookup request is unavailable.");
           const name = lookup.kind === "search" ? "ox_web_search" : "ox_web_fetch";
           const tools = getCurrentTools(request.messages).filter(tool => tool.name === name);
@@ -1452,17 +1452,20 @@ export class LinuxProfile {
     const mine = async (id: number) => {
       const { evidenceMode: mode, guard } = this.live(id);
       if (!this.sending.has(id) || !personal(this.origins.get(id)) || mode === "public" || mode === "routing" || guard?.stopped || guard?.pausing || this.options.functions?.goalTask?.(id)) return undefined;
-      return lastRequest((await this.entries(this.reference(id), 200)).flatMap(entry => entry.model ?? []));
+      // A summary the Host wrote meanwhile isn't the person's message.
+      return sinceTheirWords((await this.entries(this.reference(id), 200)).filter(displayed).flatMap(entry => entry.model!.filter(message => message.role !== "system")));
     };
     return [hook(GenerationTask, { onYield: async (answer, api) => {
       if (answer.content.some(part => part.type === "text" && part.text.trim())) return;
-      const request = await mine(api.conversationId);
-      return request && unanswered(request) ? { continue: replyNoteContent() } : undefined;
+      const request = await mine(api.conversationId), missing = request && unanswered(request);
+      return missing ? { continue: replyNoteContent(missing.has) } : undefined;
     } }), hook(ToolTask, { afterTool: async (call, result, api) => {
       const steps = stepsOf(result.details);
       if (call.parent || !onlyKeeps(call, steps)) return;
       const request = await mine(api.conversationId);
-      return request && { ...result, output: [...result.output ?? [], deliveryNote(!!readable(request, [[call.id, steps]]))] };
+      if (!request) return;
+      const { words, open } = arrived(request, [[call.id, steps]]);
+      return { ...result, output: [...result.output ?? [], deliveryNote(words.at(-1) ?? "", open)] };
     } })];
   }
 
@@ -2166,7 +2169,7 @@ export class LinuxProfile {
     if (!scope) return (await this.view(id)).blocks;
     const entries = await this.evidence.recent(id, true);
     if (!ownsChatContext(entries.at(-1), scope, id)) return [];
-    return transcript(entries.reverse(), { steps: new Map(), toolStops: this.options.directTools, quiet: this.options.clearStatus === true }).blocks;
+    return transcript(entries.reverse(), { chat: id, steps: new Map(), toolStops: this.options.directTools, quiet: this.options.clearStatus === true }).blocks;
   }
   private async recentChats(current: number) {
     const zone = await this.userTimeZone(current).catch(() => undefined), now = Date.now();
@@ -2348,6 +2351,7 @@ export class LinuxProfile {
       for (const entry of page.items) {
         place.newest = Math.max(place.newest, entry.id as number);
         if (displayed(entry)) for (const message of entry.model!) {
+          if (isReplyNote(message)) continue;
           // A turn starts with each of the person's messages, and with the agent's first after one; its later messages and results end it further on.
           const starts = message.role === "user" || message.role === "assistant" && !place.agent;
           if (starts) { place.previous = place.last; place.turns++; place.agent = message.role === "assistant"; }
@@ -3426,7 +3430,7 @@ export class LinuxProfile {
         return { outcome: "failed", error };
       }
       // Decision 0302: the person's own request comes to all they can read of it, not to an epilogue.
-      const reply = this.options.clearStatus === true && personal(origin) && readable(lastRequest(result.messages))
+      const reply = this.options.clearStatus === true && personal(origin) && arrived(sinceTheirWords(result.messages)).words.join("\n\n")
         || last.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
       const error = assistantError(last);
       if (error) {
@@ -3594,7 +3598,7 @@ export class LinuxProfile {
     const bytes = Buffer.byteLength(JSON.stringify(entries));
     if (!entries.some(item => item.id === entry) || bytes > 1_048_576) throw new OxError("limit_exceeded", "The original target window exceeds the search preview budget.");
     signal.throwIfAborted();
-    const live = this.live(id), { blocks } = transcript(entries, { steps: new Map(), quiet: this.options.clearStatus === true, personalInitiative: this.options.personalInitiative, toolStops: this.options.directTools,
+    const live = this.live(id), { blocks } = transcript(entries, { chat: id, steps: new Map(), quiet: this.options.clearStatus === true, personalInitiative: this.options.personalInitiative, toolStops: this.options.directTools,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       publicApprovalReceipts: this.options.directTools }, await this.searchOwner().marks(id), true);
     const messageActions = this.options.messageActionsEpoch ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;

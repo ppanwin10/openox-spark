@@ -446,8 +446,8 @@ function showOriginal(source: string) {
   const scroller = transcriptRoot?.parentElement;
   if (scroller) {
     unpinAnswer(); anchor = null; pendingScroll = false; leaveEnd();
-    const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 96;
-    scroller.scrollTo({ top: Math.max(0, top), behavior: reducedMotion.matches ? "auto" : "smooth" });
+    // Below the name, which covers the top of the chat. At once: until a smooth move has begun the list still counts as at its newest message, and a reply being written would keep it there.
+    scroller.scrollTop = Math.max(0, target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - Math.max(48, presenceCover(scroller) + 20));
     updateJump();
   }
   flash(target);
@@ -474,7 +474,7 @@ async function openQuoted(ref: MessageRef) {
   } finally { openingQuoted = false; }
 }
 /** What a sent reply answers, above it: plain words, two lines at most. */
-const sentQuote = (quote: { text: string }, ref: MessageRef) => h("button", { type: "button", className: "sent-quote", "data-testid": "sent-quote", "aria-label": t("mrSourceOf", { text: quote.text }), title: t("mrSource"),
+const sentQuote = (quote: { text: string }, ref: MessageRef) => h("button", { type: "button", className: "sent-quote", "data-testid": "sent-quote", "aria-label": t("mrSourceOf", { text: quote.text }), title: t("mrSource"), ...keepsCursor(),
   onclick: (event: Event) => { event.stopPropagation(); void openQuoted(ref); } }, icon("reply", 14), h("span", { dir: "auto" }, quote.text));
 async function jumpReplySource(ref: MessageRef) {
   const preview = quotePreview, original = state.route, backHash = location.hash, anchor = searchAnchor;
@@ -535,11 +535,11 @@ function renderReplyDraft() {
     const preview = quotePreview!;
     // Decision 0302: one line of plain words and ×.
     root.append(h("div", { className: "muse-reply-line" }, icon("reply", 14),
-      preview.status === "ready" ? h("button", { type: "button", className: "muse-reply-quote", "data-testid": "reply-source", "aria-label": t("mrSourceOf", { text: preview.line ?? "" }),
+      preview.status === "ready" ? h("button", { type: "button", className: "muse-reply-quote", "data-testid": "reply-source", "aria-label": t("mrSourceOf", { text: preview.line ?? "" }), ...keepsCursor(),
         disabled: !!preview.opening || state.sending, "aria-busy": String(!!preview.opening),
         onclick: () => void jumpReplySource(ref) }, preview.opening ? t("mrQuoteLoading") : preview.line ?? "") : h("p", { className: preview.status === "stale" ? "form-error" : "muted",
         "data-testid": "reply-source-status", role: preview.status === "stale" ? "alert" : "status" }, t(preview.status === "stale" ? "mrQuoteStale" : "mrQuoteLoading")),
-      h("button", { type: "button", className: "icon-button", "aria-label": t("mrCancelReply"), title: t("mrCancelReply"), "data-testid": "reply-cancel",
+      h("button", { type: "button", className: "icon-button", "aria-label": t("mrCancelReply"), title: t("mrCancelReply"), "data-testid": "reply-cancel", ...keepsCursor(),
         onclick: () => { state.replyDrafts.delete(key); retireQuotePreview(); searchAnchor?.back?.(); updateComposer(); composerRefs?.textarea.focus({ preventScroll: true }); } }, icon("close", 16))));
   }
   if (pending) root.append(h("div", { className: "muse-reply-send-status", role: pending.phase === "failed" ? "alert" : "status", "data-testid": "reply-send-status" },
@@ -5415,6 +5415,8 @@ function watchChatLayout(element: HTMLElement) {
   chatLayout.observe(wrap, { box: "border-box" }); chatLayout.observe(scroller);
 }
 /** App shell: Jump to bottom and similar buttons leave the keyboard up while the message box has focus. */
+/** On a phone, a tap beside the message box while it has the cursor would only take that away, and the keyboard with it: what was tapped gets no click. */
+const keepsCursor = () => uiPolish() && fingerOnly.matches ? { onpointerdown: keepComposerFocus, onmousedown: keepComposerFocus } : {};
 const keepComposerFocus = (event: Event) => { if (appShell() && composerRefs && document.activeElement === composerRefs.textarea) event.preventDefault(); };
 
 function leaveEnd() { leftEnd = true; atEnd = false; headingToEnd = keyboardPin = false; clearTimeout(headingTimer); clearTimeout(keyboardPinTimer); }

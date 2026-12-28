@@ -3795,6 +3795,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .shell.app-shell .conversation-header > :not(.muse-chat-header) { margin-top: var(--app-top); }
 :root[data-app-shell] .shell.app-shell .chat-stage .transcript { padding-top: calc(var(--app-top) + 6px); }
 :root[data-app-shell] .shell.app-shell .main.empty .chat-stage .transcript { padding-top: 0; }
+/* A bar under the header (the original message, a search result) moves the chat down, so the header doesn't cover it. */
+:root[data-app-shell] .shell.app-shell .conversation-header:has(> :not(.muse-chat-header)) ~ .chat-stage { --app-top: 20px; }
 :root[data-app-shell] .shell.app-shell .composer { background: var(--app-glass-strong); -webkit-backdrop-filter: var(--app-glass-filter); backdrop-filter: var(--app-glass-filter);
   border: 0.5px solid var(--app-glass-border); box-shadow: 0 6px 24px light-dark(rgba(24, 39, 75, 0.1), rgba(0, 0, 0, 0.45)), var(--app-glass-shine); }
 :root[data-app-shell] .shell.app-shell .composer-wrap { background: none; }

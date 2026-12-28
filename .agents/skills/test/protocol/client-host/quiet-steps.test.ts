@@ -407,6 +407,10 @@ test("QS-28 what goes on after the person answered a card is still their request
   const answered = { id: ++count, kind: "ox.handoff.answer", conversationId: 1, data: { prompt: "p1", answer: "Hand back to OpenOx", at: clock() } }, on1 = person("The card was answered. Go on with the request.");
   const handed = [person("看看进度"), ...look("h1", card), agent(["你用完电脑以后，点一下「交还」。"])];
   expect(shown([...handed, answered, on1, ...look("h2"), agent([])], on1)).toEqual(["你用完电脑以后，点一下「交还」。", missing]);
+  // A card says what it says: nobody is asked for more while it waits, and nothing is called missing. Without one, somebody is.
+  const { unanswered } = await import(`${dir}/shown`), messages = (entries: any[]) => entries.flatMap(entry => entry.model ?? []), waits = [person("看看进度"), ...look("h3", card), agent([])];
+  expect([unanswered(messages(waits)), shown(waits)]).toEqual([undefined, []]);
+  expect(unanswered(messages([person("看看进度"), ...look("h4"), agent([])]))).toEqual({ has: "" });
   // The agent looks again by itself later: nothing to say is nothing to say.
   expect(shown([...handed, on1, ...look("h2"), agent([])], on1)).toEqual(["你用完电脑以后，点一下「交还」。"]);
 }, 120_000);
@@ -453,6 +457,124 @@ test("QS-30 what the Host tells the agent stays between the two: a task it made 
     expect([JSON.stringify(shown), out].filter(words => /reached the person|received a reply|From OpenOx/.test(words))).toEqual([]);
   });
 }, 120_000);
+
+// Found by a second reader of the finished change (QS-31–QS-39).
+test("QS-31 what the model writes beside the routing step reaches nobody, so it doesn't count as a reply; that step reads the person's words and not the Host's question; asked back once, an unclear message goes to the agent", async () => {
+  await fixture(async f => {
+    const teller = await useTeller(f), route = (kind: string, before?: string) => [...before ? [before] : [], call("ox_evidence_route", { kind, language: "zh" })];
+    const { id, shown } = await ask(f, teller, "现在怎么样了？", [route("direct", "先想想要看什么：\n- 网站\n- 应用"), [{ think: "两边都看过了。" }, goal("等结果")], [], [reply]]);
+    expect(said(shown)).toEqual([reply]);
+    expect(lastResult(teller.requests[2]!)).toMatch(/hasn't reached the person/);
+    const before = teller.requests.length;
+    await ask(f, teller, "还有呢？", [route("direct"), ["没有了。"]], id);
+    expect(teller.requests[before]!.messages.filter(message => message.role === "user").map(message => textOf(message.content).split("\n").at(-1))).toEqual(["现在怎么样了？", "还有呢？"]);
+    const other = await ask(f, teller, "现在？", [route("clarify")]);
+    expect(said(other.shown)[0]).toStartWith("请说明要查公开资料");
+    const again = await ask(f, teller, "现在情况", [route("clarify"), ["还在跑。"]], other.id);
+    expect(said(again.shown).at(-1)).toBe("还在跑。");
+  }, { ...on, OPENOX_EVIDENCE_ONLY: "1" }, { browser: false, name: "quiet-steps" });
+}, 120_000);
+
+test("QS-32 a plan at the start doesn't stand for the outcome, and an answer to what was asked before doesn't stand for the one to what the person added: a lost reply is asked for, and the agent hears what has arrived", async () => {
+  await withModel(async (f, teller) => {
+    const plan = "我这样来：\n1. 先看两边的进度\n2. 再告诉你结果";
+    const { shown } = await ask(f, teller, "看看两边的进度", [[plan, list("看进度")], [{ think: "两边都看过了。" }, goal("等结果")], [], [reply]]);
+    expect(said(shown)).toEqual([plan, reply]);
+    expect(lastResult(teller.requests[2]!)).toMatch(/hasn't reached the person.*我这样来/);
+    const note = textOf(teller.requests[3]!.messages.at(-1)!.content);
+    expect(note).toContain("我这样来");
+    expect(note).not.toContain("haven't received a reply");
+    // The reply itself did arrive: nothing is asked, and the agent hears which words they have.
+    const second = await ask(f, teller, "再看看", [[list("看进度")], [reply, goal("再等等")], []]);
+    expect([said(second.shown), teller.requests.length]).toEqual([[reply], 7]);
+    expect(lastResult(teller.requests.at(-1)!)).toMatch(/has what you wrote.*两边都看过了/);
+  });
+  const { sinceTheirWords, unanswered } = await import(`${dir}/shown`), { steerContent } = await import(`${dir}/steer`), { transcript } = await import(`${dir}/transcript`);
+  const kept = (id: string) => [agent([[id, "ox_goal_update", { purpose: "记一下" }]]), result(id, "ox_goal_update", [step("ox.goal.update", "记一下")])];
+  const steered = [person("看看两边的进度"), agent([reply, ["s1", "ox_web_fetch", { purpose: "看价格", url: "https://a.example/" }]]), result("s1", "ox_web_fetch", [step("ox.web.fetch", "看价格")]),
+    { ...entry("ox.user.steer", { role: "user", content: steerContent("那价格呢？"), timestamp: clock() }) }, ...kept("s2"), agent([])];
+  expect(unanswered(sinceTheirWords(steered.flatMap(row => row.model as any[])))).toEqual({ has: "" });
+  expect(said({ blocks: transcript(steered, { steps: new Map(), quiet: true }).blocks })).toEqual([reply, "这次没有收到回复。可以再问一句。"]);
+  // The steps before and after what they added belong to one request still.
+  expect(listed({ blocks: transcript(steered, { steps: new Map(), quiet: true }).blocks })).toEqual(["看价格"]);
+}, 120_000);
+
+test("QS-33 a summary the Host writes while a request runs doesn't make it forget what the person has, or that it has asked", async () => {
+  await withModel(async (f, teller) => {
+    const profile = f.host.profile as any, entries = profile.entries.bind(profile), summary = { id: 999_999, kind: "pi.compaction", model: [{ role: "user", content: "The conversation history before this point was compacted into the following summary:\n\nThey asked for the progress.", timestamp: Date.now() }] };
+    const { id } = await ask(f, teller, "你好", [["你好！"]]);
+    // Only for what the Host reads to decide this; the chat itself stays as it is.
+    profile.entries = async (reference: unknown, limit?: number) => limit === 200 ? [...await entries(reference, limit), summary] : entries(reference, limit);
+    try {
+      const arrived = await ask(f, teller, "看看进度", [[list("看进度")], [reply, goal("等结果")], []], id);
+      expect([said(arrived.shown).at(-1), teller.requests.length]).toEqual([reply, 4]);
+      const never = await ask(f, teller, "再看看", [[list("看进度")], [], [], []], id);
+      expect([said(never.shown).at(-1), teller.requests.length]).toEqual(["这次没有收到回复。可以再问一句。", 7]);
+    } finally { profile.entries = entries; }
+  });
+}, 120_000);
+
+test("QS-34 nothing that was shown is taken back: short words wait until the message is finished, and a script is judged by what it may do", async () => {
+  const { transcript } = await import(`${dir}/transcript`), words = "我记一下，再去看网站。";
+  const at = (parts: Parameters<typeof agent>[0], more: object = {}) => { const [asked, partial] = [person("看看网站"), agent(parts).model[0]]; const shown = { blocks: transcript([asked], { steps: new Map(), quiet: true, working: true, partial, ...more }).blocks }; return [said(shown), remarks(shown)]; };
+  const note: [string, string, object] = ["w1", "ox_goal_update", { purpose: "记一下" }], look: [string, string, object] = ["w2", "ox_web_fetch", { purpose: "看网站", url: "https://a.example/" }];
+  expect([at([words]), at([words, note]), at([words, note, look])]).toEqual([[[], []], [[], []], [[], [words]]]);
+  // Finished, and its script is still running: one that only notes something down doesn't hold the words back, one that does more keeps them as a remark.
+  const running = (source: string, ...steps: object[]) => { const shown = { blocks: transcript([person("看看网站"), agent([words, ["w3", "execute", { purpose: "记一下", source }]])], { steps: new Map([["w3", steps]]), quiet: true, working: true }).blocks }; return [said(shown), remarks(shown)]; };
+  const only = `const { goals } = await x; return await ox.goal.update({ purpose: "记一下", id: goals[0].id });`, both = `await ox.goal.update({ purpose: "记一下" }); return await ox.web.fetch({ purpose: "看网站", url: "https://a.example/" });`;
+  expect([running(only), running(only, step("ox.goal.update", "记一下", "running"))]).toEqual([[[words], []], [[words], []]]);
+  expect([running(both, step("ox.goal.update", "记一下", "running")), running(both, step("ox.goal.update", "记一下"), step("ox.web.fetch", "看网站", "running"))]).toEqual([[[], [words]], [[], [words]]]);
+}, 60_000);
+
+test("QS-35 the line about a missing reply and the last words stand where their request ended, before what the Host notes down later, and don't blink when the next message is sent", async () => {
+  const { transcript, followNoticeKind } = await import(`${dir}/transcript`), missing = "这次没有收到回复。可以再问一句。", words = "好的，我去看看。";
+  const look = (id: string, before?: string) => [agent([...before ? [before] : [], [id, "ox_web_fetch", { purpose: "看网站", url: "https://a.example/" }]]), result(id, "ox_web_fetch", [step("ox.web.fetch", "看网站")])];
+  const later = () => ({ id: ++count, kind: followNoticeKind, conversationId: 1, data: { followThrough: { id: "n9", kind: "finished", name: "备份", at: clock() + 14_400_000 } } });
+  const order = (entries: any[], live: object = {}) => (transcript(entries, { steps: new Map(), quiet: true, personalInitiative: true, ...live }).blocks as any[]).map(block => block.kind.type === "agentContent" ? block.kind.items[0].text ?? "notice" : block.kind.type);
+  const silent = [person("看看网站"), ...look("p1"), agent([]), later()], short = [person("看看网站"), ...look("p2", words), agent([]), later()];
+  expect(order(silent)).toEqual(["userText", "thinking", missing, "notice"]);
+  expect(order(short)).toEqual(["userText", "thinking", words, "notice"]);
+  expect(order([...silent, person("在吗"), agent(["在。"])])).toEqual(["userText", "thinking", missing, "notice", "userText", "在。"]);
+  const [line, notice] = (transcript(silent, { steps: new Map(), quiet: true, personalInitiative: true }).blocks as any[]).slice(-2);
+  expect(line.createdAt).toBeLessThan(notice.createdAt);
+  // The next message has been sent and isn't written yet: the request before it is over all the same.
+  const next = { working: true, runs: true, startedAt: clock() + 100_000_000 };
+  expect(order(short.slice(0, -1), next).slice(0, 3)).toEqual(["userText", "thinking", words]);
+  expect(order(short.slice(0, -1), { working: true, runs: true })).toEqual(["userText", "thinking"]);
+}, 60_000);
+
+test("QS-36 on This iPhone an answer before the card that asks for a computer stays a message", async () => {
+  const { transcript } = await import(`${dir}/transcript`), { stepUse } = await import(`${dir}/shown`), answer = "明天多云，最高 12 度。";
+  expect(stepUse("ox_phone_needsComputer", { kind: "scheduled" })).toEqual({ use: "own" });
+  const shown = { blocks: transcript([person("明天天气怎么样，每天早上告诉我"), agent([answer, ["c1", "ox_phone_needsComputer", { purpose: "需要电脑", kind: "scheduled" }]]), result("c1", "ox_phone_needsComputer", [step("ox.phone.needsComputer", "需要电脑")]), agent(["好的。"])], { steps: new Map(), quiet: true }).blocks };
+  expect(said(shown)).toEqual([answer, "好的。"]);
+}, 30_000);
+
+test("QS-37 a failed step isn't hidden by another job of the same tool; a list is a list however it is written; a request that ends with nothing at all says so", async () => {
+  const { transcript } = await import(`${dir}/transcript`), { isRemark } = await import(`${dir}/shown`);
+  const shown = (...calls: [purpose: string, name: string, state?: string][]) => listed({ blocks: transcript([person("把合同发出去，再看日历"), ...calls.flatMap(([purpose, name, state]) => { const id = `f${++count}`;
+    return [agent([[id, "execute", { purpose, source: "" }]]), result(id, "execute", [step(name, purpose, state ?? "ok")], state === "error")]; }), agent(["好了。"])], { steps: new Map(), quiet: true }).blocks });
+  expect(shown(["发合同", "ox.service.invoke", "error"], ["读日历", "ox.service.invoke"])).toEqual(["发合同", "读日历"]);
+  expect(shown(["发合同", "ox.service.invoke", "error"], ["再发一次合同", "ox.service.invoke"])).toEqual(["再发一次合同"]);
+  expect(shown(["存到桌面", "ox.fs.write", "error"], ["换个办法存", "ox.fs.write"])).toEqual(["换个办法存"]);
+  for (const text of ["1、网站\n2、应用", "1.网站\n2.应用", "· 网站\n· 应用", "• 网站"]) expect([text, isRemark(text)]).toEqual([text, false]);
+  for (const text of ["3.5 is installed; moving on.", "v3.4 好了，接着看。", "2/3 done."]) expect([text, isRemark(text)]).toEqual([text, true]);
+  // A model without tools, or a Host without the routing step.
+  expect(said({ blocks: transcript([person("你好吗，最近怎么样"), agent([])], { steps: new Map(), quiet: true }).blocks })).toEqual(["这次没有收到回复。可以再问一句。"]);
+  // Two messages in a row, as in an imported chat: nobody has tried to answer the first.
+  expect(said({ blocks: transcript([person("你好吗，最近怎么样"), person("在吗"), agent(["在。"])], { steps: new Map(), quiet: true }).blocks })).toEqual(["在。"]);
+}, 30_000);
+
+test("QS-38 short words beside a script that only notes something down are found by the search, as they are shown; the Host's question isn't counted as something the person wrote", async () => {
+  await withModel(async (f, teller) => {
+    const { id, shown } = await ask(f, teller, "记住我喜欢绿茶", [["Pistachio noted.", script("记一下", `return await ox.goal.create({ purpose: "记目标", title: "绿茶", outcome: "绿茶" });`)], ["好了。"]]);
+    expect(said(shown)).toEqual(["Pistachio noted.", "好了。"]);
+    expect(JSON.stringify(await search(f, "Pistachio"))).toContain("Pistachio noted");
+    const place = () => (f.host.profile as any).packagePlace(id), before = await place();
+    await ask(f, teller, "看看进度", [[list("看进度")], [], [reply]], id);
+    expect([before.turns, (await place()).turns]).toEqual([2, 4]);
+  });
+}, 60_000);
 
 const search = (f: Fixture, q: string) => f.json<any>(`/api/search?${new URLSearchParams({ q, requestId: crypto.randomUUID() })}`);
 let count = 0;

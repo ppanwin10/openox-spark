@@ -3,6 +3,7 @@ import { ToolResultEntry, type ConversationId, type Cursor, type EntryId, type E
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { ProfileRuntime } from "../../profile/runtime";
+import { joinsRequest } from "./steer";
 
 const tickerPattern = "^[A-Z]{1,5}(?:[.-][A-Z])?$";
 const enginesSchema = Type.Array(Type.String({ pattern: "^[a-z0-9.-]{1,100}$" }), { maxItems: 3 });
@@ -49,7 +50,7 @@ async function adjacentLookup(runtime: ProfileRuntime, id: number, followSourceA
         if (entry.kind === "pi.compaction") continue;
         const record = lookupRecord(entry, id);
         if (record) return record;
-        if (entry.model?.some(message => message.role === "user")) {
+        if (entry.model?.some(message => message.role === "user" && !joinsRequest(message))) {
           const ref = followSourceAnswer && localLookupAnswer(entry)?.sourceEntry;
           if (ref && ref < entry.id) return lookupRecord((await tx.scanEntries({ conversationId: id as ConversationId,
             minEntryId: ref as EntryId, maxEntryId: ref as EntryId }, 1)).items[0], id);

@@ -10,7 +10,7 @@ import { ConversationPresentation } from "../../profile/conversations";
 import type { DiscoveryStore } from "./discovery";
 import { OxError } from "./functions";
 import { checkFareExcerpts, checkFareSearch, relatedFareExcerpts, requestedFareItinerary } from "./fare-query";
-import { joinsRequest, requestUser } from "./steer";
+import { isReplyNote, joinsRequest, requestUser } from "./steer";
 
 const strict = { additionalProperties: false };
 const integer = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
@@ -356,7 +356,7 @@ export function contextExcerpt(text: string, marker: string) {
 }
 
 function routingMessages(messages: readonly Message[], light: boolean) {
-  const users = messages.filter(message => message.role === "user").slice(-3);
+  const users = messages.filter((message): message is Extract<Message, { role: "user" }> => message.role === "user" && !isReplyNote(message)).slice(-3);
   if (!light) return users;
   return users.map((message, index) => {
     if (index === users.length - 1) return message;
@@ -840,7 +840,8 @@ export class PublicEvidence {
   /** Whether the agent has said anything in this chat before the message sent then. */
   private async answeredBefore(id: number, at: number) {
     const { items } = await this.runtime.harness.commit(tx => tx.scanEntries({ conversationId: id as ConversationId }, 100), context);
-    return items.some(entry => entry.model?.some(message => message.role === "assistant" && (message.timestamp ?? 0) < at && message.content.some(part => part.type === "text" && part.text.trim())) === true || entry.kind === "pi.compaction");
+    return items.some(entry => entry.kind === "pi.compaction" || entry.model?.some(message => (message.timestamp ?? 0) < at
+      && (!!evidenceReply(message) || message.role === "assistant" && message.content.some(part => part.type === "text" && part.text.trim()))) === true);
   }
   async ownedGeneration(id: number) {
     const requests = await this.discovery.forConversation(id);

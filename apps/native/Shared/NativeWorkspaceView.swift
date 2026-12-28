@@ -1140,7 +1140,7 @@ private struct WorkspaceChat: View {
                         let replyText = session.index?.richPages == true ? request.replyText : ""
                         if let header = request.header { row(header, in: chat) }
                         if request.recorded {
-                            WorkspaceActivity(request: request, shown: request.holds(remark: quoted) ? quoted : nil)
+                            WorkspaceActivity(request: request, shown: request.holds(remark: quoted) ? quoted : nil, told: session.index?.clearStatus == true)
                                 .id("activity." + request.id)
                         }
                         if let client = session.client {

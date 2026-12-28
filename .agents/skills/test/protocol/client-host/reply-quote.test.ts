@@ -5,7 +5,7 @@ import { newChat, view } from "./fixtures/held-model";
 import { ask, script, useTeller, type Teller } from "./fixtures/telling";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
-// Decision 0302: a reply shows what it answers (QR-01–QR-08).
+// Decision 0302: a reply shows what it answers (QR-01–QR-12).
 const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
 const withModel = (work: (f: Fixture, teller: Teller) => Promise<void>, extra: Record<string, string> = on) => fixture(async f => work(f, await useTeller(f)), extra, { name: "reply-quote" });
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
@@ -163,3 +163,116 @@ test("QR-06 a long original is shortened to two lines, and a person's own messag
     await shot(page, "quote-long");
   });
 }, 120_000);
+
+test("QR-09 on a phone a tap on the line works with the cursor in the message box, right after sending too, and leaves it there: the box doesn't take the tap for itself", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "测试怎么样", [[answerWith]]);
+    const page = await opened(f, id, 390, { touch: true, language: "zh" });
+    await replyTo(page, "都过了", true);
+    teller.answers = [["好，明天早上发。"]];
+    await send(page, "那就明天发");
+    await page.getByText("好，明天早上发。").waitFor();
+    const quote = page.getByTestId("sent-quote"), box = page.getByTestId("composer-input"), typing = () => page.evaluate(() => (document.activeElement as HTMLElement).dataset.testid);
+    await box.tap();
+    expect(await typing()).toBe("composer-input");
+    await quote.tap();
+    await page.locator("[data-flash]").waitFor({ timeout: 5_000 });
+    expect(await page.locator("[data-flash]").innerText()).toContain("都过了");
+    expect(await typing()).toBe("composer-input");
+    // The line and × in the box, where the cursor always is by then.
+    await replyTo(page, "明天早上发", true);
+    await box.tap();
+    const pressed = (id: string) => page.getByTestId(id).evaluate(button => { const event = new PointerEvent("pointerdown", { bubbles: true, cancelable: true }); button.dispatchEvent(event); return event.defaultPrevented; });
+    expect([await pressed("reply-source"), await pressed("reply-cancel")]).toEqual([true, true]);
+    await page.getByTestId("reply-cancel").tap();
+    await page.getByTestId("reply-draft").waitFor({ state: "hidden" });
+    expect(await typing()).toBe("composer-input");
+    await page.context().close();
+  });
+}, 60_000);
+
+test("QR-10 under an iPhone's status bar the original comes to rest where it can be read, not behind the name or in the fade below it: from the sent line, from the line in the message box, and fetched from further up", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "测试怎么样", [[answerWith]]);
+    for (let n = 0; n < 6; n++) await ask(f, teller, `第 ${n} 个问题`, [[`第 ${n} 个回答。\n\n${"说明。".repeat(60)}`]], id);
+    const shown = await view(f, id), words = "第 3 个回答", original = shown.blocks.find((block: any) => block.kind.items?.[0]?.text?.startsWith(words)).kind.items[0].source as string;
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "那就明天发", requestId: crypto.randomUUID(), reply: shown.messageActions.targets[original].ref });
+    await f.until(() => view(f, id), value => !value.busy);
+    const page = await opened(f, id, 390, { touch: true, language: "zh" });
+    const statusBar = async () => { await page.addStyleTag({ content: ":root { --app-safe-top: 59px !important }" }); await page.waitForTimeout(300); };
+    /** Once the chat has come to rest: how far the original's first line is below everything that covers or fades the top, and whether it is near it or in view as a whole. */
+    const rests = async (how: string) => {
+      await page.waitForTimeout(300);
+      const { below, whole } = await page.evaluate(async words => {
+        const list = document.querySelector('[data-testid="transcript"]')!.parentElement!; let last = -1;
+        for (let still = 0; still < 6;) { await new Promise(done => setTimeout(done, 50)); still = list.scrollTop === last ? still + 1 : 0; last = list.scrollTop; }
+        const box = [...document.querySelectorAll('[data-testid="agent-message"]')].find(node => node.textContent!.includes(words))!.querySelector(".bubble, .message-text")!.getBoundingClientRect(), { top } = box;
+        const covers = [...document.querySelectorAll(".app-presence, [data-testid=search-anchor-status]")].map(node => node.getBoundingClientRect().bottom), style = getComputedStyle(list);
+        const fade = parseFloat(/rgb\(0, 0, 0\) ([\d.]+)px/.exec(style.maskImage || style.webkitMaskImage)?.[1] ?? "0");
+        return { below: Math.round(top - Math.max(...covers, list.getBoundingClientRect().top + fade)), whole: box.bottom <= document.querySelector(".composer")!.getBoundingClientRect().top + 2 };
+      }, words);
+      await shot(page, `quote-rest-${how.replaceAll(" ", "-")}`);
+      expect({ how, below: below >= 0 && (below < 120 || whole) ? "can be read" : below }).toEqual({ how, below: "can be read" });
+    };
+    await statusBar();
+    await page.getByTestId("sent-quote").tap();
+    await rests("sent");
+    await page.getByTestId("scroll-bottom").tap(); await page.waitForTimeout(700);
+    await replyTo(page, words, true);
+    await page.getByTestId("reply-source").tap();
+    await rests("box");
+    await page.getByTestId("reply-cancel").tap();
+    // The page holds only the chat's end, as with a long one.
+    await page.route(url => url.pathname === `/api/conversations/${id}`, async route => { const response = await route.fetch(), whole = await response.json(); await route.fulfill({ response, json: { ...whole, blocks: whole.blocks.slice(-4) } }); });
+    await page.reload(); await page.getByTestId("sent-quote").waitFor(); await statusBar();
+    await page.getByTestId("sent-quote").tap();
+    await rests("fetched");
+    await page.context().close();
+  });
+}, 120_000);
+
+test("QR-11 a tap while a reply is being written goes to the original and stays there, and the reply doesn't pull the chat back to its end", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "测试怎么样", [[answerWith]]);
+    for (let n = 0; n < 4; n++) await ask(f, teller, `第 ${n} 个问题`, [[`第 ${n} 个回答。\n\n${"说明。".repeat(60)}`]], id);
+    const shown = await view(f, id), first = shown.blocks.find((block: any) => block.kind.type === "agentContent").kind.items[0].source as string;
+    const page = await opened(f, id, 390, { touch: true, language: "zh" });
+    let finish = () => {}; const writing = new Promise<void>(resolve => { finish = resolve; });
+    // Line after line for as long as the test looks.
+    teller.answers = [[`好的，慢慢说：\n\n${Array.from({ length: 40 }, (_, line) => `${line + 1}. 这是第 ${line + 1} 点，说得详细一些。`).join("\n")}`, { until: writing }, "\n\n说完了。"]];
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "那就明天发", requestId: crypto.randomUUID(), reply: shown.messageActions.targets[first].ref });
+    const quote = page.getByTestId("sent-quote"); await quote.waitFor();
+    await page.getByText("这是第 2 点", { exact: false }).first().waitFor();
+    await quote.evaluate(button => (button as HTMLElement).click());
+    const flashed = page.locator("[data-flash]"); await flashed.waitFor();
+    await page.waitForTimeout(900);
+    const seen = () => page.evaluate(() => { const original = [...document.querySelectorAll('[data-testid="agent-message"]')].find(node => node.textContent!.includes("都过了"))!.getBoundingClientRect(); return original.top > 0 && original.bottom < innerHeight; });
+    expect(await seen()).toBe(true);
+    finish();
+    await f.until(() => view(f, id), value => !value.busy);
+    await page.waitForTimeout(600);
+    expect(await seen()).toBe(true);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("QR-12 after an edit, Try again or a branch, which go on in a chat of their own, the line still leads to its original there", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "测试怎么样", [[answerWith]]), shown = await view(f, id), first = shown.blocks.find((block: any) => block.kind.type === "agentContent").kind.items[0].source as string;
+    teller.answers = [["好，明天早上发。"]];
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "那就明天发", requestId: crypto.randomUUID(), reply: shown.messageActions.targets[first].ref });
+    const after = await f.until(() => view(f, id), value => !value.busy && value.blocks.length > 2), mine = after.blocks.findLast((block: any) => block.kind.type === "userText").kind;
+    teller.answers = [["好，后天早上发。"]];
+    const rerun = await f.json<{ id: number }>(`/api/conversations/${id}/rerun`, "POST", { entry: mine.entry, text: "那就后天发" });
+    expect(rerun.id).not.toBe(id);
+    const edited = await f.until(() => view(f, rerun.id), value => !value.busy && value.blocks.some((block: any) => block.kind.text === "那就后天发"));
+    const again = edited.blocks.findLast((block: any) => block.kind.type === "userText").kind;
+    expect([again.quote?.text.slice(0, 7), again.reply.conversationId]).toEqual(["测试都过了：", rerun.id].map((value, index) => index ? value : "测试都过了： "));
+    const page = await opened(f, rerun.id, 390, { touch: true, language: "zh" });
+    await page.getByTestId("sent-quote").tap();
+    await page.locator("[data-flash]").waitFor({ timeout: 5_000 });
+    expect(await page.locator("[data-flash]").innerText()).toContain("都过了");
+    expect(page.url()).toEndWith(`#/c/${rerun.id}`);
+    await page.context().close();
+  });
+}, 60_000);

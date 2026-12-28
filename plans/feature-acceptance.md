@@ -4272,7 +4272,15 @@ What the chat shows of a request, and what a reply answers. The model is scripte
 | QS-28 | A card is answered and the request goes on: its reply is lost, comes with an epilogue, or never comes; the Mac is unlocked in between; the agent looks again by itself | Asked for once; the whole reply is what is told; the line if nothing comes, a notice of the Host's is no answer. The agent's own look stays silent |
 | QS-29 | Labels about tabs, windows, input boxes, scrolling, waiting or a function; an app under two names | A click or key that only gets there isn't listed. A look is called by what it looks at. What was typed, sent, saved or run keeps its words. One app is one place |
 | QS-30 | A task is made and the reply is lost; open the chat and export it | The task is still read from its result. The Host's words to the agent are in neither |
-| QS-S1–S3 | iPhone Simulator: a request with remarks, one whose reply doesn't arrive, one that quotes a remark | As QS-20, QS-06 and QR-04 |
+| QS-31 | A list beside the routing step, then a lost reply; the next message; an unclear message after the canned question | Those words don't count as a reply. The routing step reads the person's messages only. Asked back once, the next one goes to the agent |
+| QS-32 | A plan, then a lost outcome; a reply, then a correction whose answer is lost | Asked for, with the beginning of what they have. A reply that arrived isn't asked for again |
+| QS-33 | The Host writes a summary in the middle of a request | Nothing is asked twice |
+| QS-34 | The stages of a message with a goal and then a page; a running script that only notes, and one that does more | Nothing that was shown is taken back |
+| QS-35 | A Host line hours after a request that ended silently or with short words; the next message sent and not written yet | The line and the words stand where the request ended, before the Host's, and don't blink |
+| QS-36 | This iPhone: an answer, then the card that asks for a computer | The answer is a message |
+| QS-37 | A contract that failed and a calendar that worked, both through a service; lists in Chinese style; a request without any step that ends silently | Both are listed; a list is no remark; the line |
+| QS-38 | Short words beside a script that only notes something down; the count of turns after a hidden question | Found by the search; not counted |
+| QS-S1–S5 | iPhone Simulator: a request with remarks; one whose reply is lost and one without any; a reply to a message and to a remark; the first filmed; the line in the box and a message far up | As QS-20, QS-06, QR-02, QR-04, QS-23 and QR-10 |
 | QR-01 | Reply to a formatted message; × | One line of plain words over the box. Taken back, nothing is quoted |
 | QR-02 | Send it; reload | The same line above the bubble. No fields, signs or links. The agent is given the quote as before |
 | QR-03 | Tap the line; the original is far up | It is in view and marked for a moment. By keyboard as well |
@@ -4281,6 +4289,10 @@ What the chat shows of a request, and what a reply answers. The model is scripte
 | QR-06 | A very long original; one's own message | Two lines at most, nothing runs out of the window |
 | QR-07 | The app's own views: press the line of a message, of a remark near the top of 14 steps, of one that is gone | The original itself is in view and marked for a moment, told by the colour of the mark in the picture; the last says it was changed or deleted |
 | QR-08 | The original is further up than what is shown | It is fetched with what stands around it and marked; the newest messages are one tap away |
+| QR-09 | Phone, the cursor in the message box: tap the sent line; the line and × in the box | It goes there at the first tap, and the cursor stays. On an iPhone the first tap was lost |
+| QR-10 | Under an iPhone's status bar: from the sent line, from the box, fetched | The first line of the original can be read: not behind the name, nor in the fade. No blank band under the bar |
+| QR-11 | Tap while a reply is being written | The original stays in view; the reply doesn't pull the chat back |
+| QR-12 | After an edit, which goes on in a chat of its own | The line leads to the original there |
 
 ## Speaking packet STT (decision 0301; gate `OPENOX_LOCAL_SPEECH`)
 

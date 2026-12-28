@@ -252,8 +252,8 @@ export function visibleMessageParts(entry: EntryRecord, note?: { schedule?: stri
 type Invocation = { id: string; name: string; purpose: string; args: JsonValue; outcome: JsonValue; preview?: JsonValue; quiet?: true; label?: string };
 type Call = { id: string; name: string; purpose: string; args: Record<string, unknown>; invocation: Invocation };
 /** Decision 0302, of one request: its calls, the remarks kept with its steps, whether the person can read anything of the agent's, whether it was stopped or failed, and whether it has to be answered;
- * a thumbs-up and a card handed over to the person may be the answer. */
-const newRequest = () => ({ calls: [] as Call[], remarks: [] as { entry: JsonValue; trace: Trace; seed: string; item: JsonValue }[], spoken: false, broken: false, asked: false, liked: false, handed: undefined as "waits" | "answered" | undefined });
+ * a thumbs-up and a card handed over to the person may be the answer. `since`: the calls before what the person last wrote; `tried`: the agent has begun with it; `end`, `at`: where and when its own blocks ended, once the Host noted something down after them. */
+const newRequest = () => ({ calls: [] as Call[], remarks: [] as { entry: JsonValue; trace: Trace; seed: string; item: JsonValue }[], spoken: false, broken: false, asked: false, liked: false, handed: undefined as "waits" | "answered" | undefined, since: 0, tried: false, end: undefined as number | undefined, at: 0 });
 const noReply = { zh: "这次没有收到回复。可以再问一句。", en: "No reply came this time. You can ask again." };
 /** `shown`: the trace as written into its block, once closed. */
 type Trace = { id: string; createdAt: number; sealedAt?: number; entries: JsonValue[]; invocations: Map<string, Invocation>; nested: Map<string, Invocation[]>;
@@ -291,7 +291,7 @@ class Blocks {
   private endRequest(over: boolean) {
     if (!this.live.quiet) return;
     const { remarks, spoken, broken, asked, liked, handed } = this.request, language = this.language;
-    const calls = this.request.calls.map(({ id, name, purpose, args, invocation }) => ({ name, purpose, args, invocation, steps: this.stepsAt(id) ?? [], failed: "failed" in (invocation.outcome as object) }));
+    const { since, tried, end, at } = this.request, calls = this.request.calls.map(({ id, name, purpose, args, invocation }) => ({ name, purpose, args, invocation, steps: this.stepsAt(id) ?? [], failed: "failed" in (invocation.outcome as object) }));
     listedCalls(calls, language).forEach((label, index) => {
       const { invocation } = calls[index]!;
       if (label === undefined) invocation.quiet = true;
@@ -300,10 +300,14 @@ class Blocks {
     if (over && !spoken && !broken) {
       // A page or a file it handed over is an answer; what the Host noted down in between isn't.
       const last = remarks.at(-1), shows = (block: JsonValue) => (block as { kind: { items?: object[] } }).kind.items?.some(item => "page" in item || "downloadedText" in item || "combineCard" in item) === true;
-      const empty = asked && calls.length > 0 && !handed && !(liked && calls.every(onlyMinds)) && !this.blocks.slice(this.requestStart).some(shows);
+      const empty = asked && tried && !handed && !(liked && calls.slice(since).every(onlyMinds)) && !this.blocks.slice(this.requestStart).some(shows), time = this.time, from = this.blocks.length;
+      this.time = at || time;
       if (last) { last.trace.entries.splice(last.trace.entries.indexOf(last.entry), 1); this.item(last.seed, last.item); }
       else if (empty) this.item(`silent:${this.runSeed}`, { text: noReply[language === "zh" ? "zh" : "en"], silent: true });
       this.closeContent();
+      this.time = time;
+      // Where the request ended, not after what the Host has noted down since.
+      if (end !== undefined) this.blocks.splice(end, 0, ...this.blocks.splice(from));
     }
     this.request = newRequest();
   }
@@ -327,6 +331,8 @@ class Blocks {
     this.trace = undefined;
   }
   private closeContent() { this.content = undefined; }
+  /** What the Host notes down comes after the request's own blocks. */
+  private aside() { this.closeTrace(); this.closeContent(); this.request.end ??= this.blocks.length; }
   private openTrace(seed: string, at: number) {
     this.closeContent();
     this.trace ??= { id: stableID(`trace:${seed}`), createdAt: at, entries: [], invocations: new Map(), nested: new Map() };
@@ -394,7 +400,9 @@ class Blocks {
   user(message: UserMessage, seed: string, record: EntryRecord, note?: { schedule?: string; skill?: { name: string; argument: string }; continuation?: true }, source?: string) {
     if (isReplyNote(message)) return;
     if (this.live.quiet) {
-      if (!isSteerMessage(message)) {
+      // What was said before doesn't answer what they add. Its steps are one request's still.
+      if (isSteerMessage(message)) this.request = { ...newRequest(), calls: this.request.calls, since: this.request.calls.length };
+      else {
         // What a card's answer starts goes on with the person's request.
         const goesOn = !!note?.continuation && this.request.handed === "answered";
         this.closeTrace(); this.closeContent(); this.endRequest(true);
@@ -423,7 +431,7 @@ class Blocks {
     const input = record.data && typeof record.data === "object" && !Array.isArray(record.data) ? record.data.openoxInput : undefined;
     const reply = input && typeof input === "object" && !Array.isArray(input) ? input.reply : undefined;
     const quote = quoteOf(message, record);
-    this.push(`user:${seed}`, { type: "userText", text, attachments: [], files, entry: record.id, ...(reply ? { reply, ...(quote ? { quote } : {}) } : {}),
+    this.push(`user:${seed}`, { type: "userText", text, attachments: [], files, entry: record.id, ...(reply ? { reply: this.live.chat === undefined || typeof reply !== "object" || Array.isArray(reply) ? reply : { ...reply, conversationId: this.live.chat }, ...(quote ? { quote } : {}) } : {}),
       // Decision 0120: a steer is not a request of its own, so the page does not offer to edit it.
       ...(isSteerMessage(message) ? { steer: true } : {}),
       ...(generationRequest ? { generationRequest } : {}),
@@ -436,8 +444,9 @@ class Blocks {
   assistant(message: AssistantMessage, seed: string, live = false, source?: string, hideText = false) {
     const start = message.timestamp || this.time;
     const sealedAt = message.durationMs !== undefined ? start + message.durationMs : live ? undefined : start;
-    // Decision 0302: short words with a step beside them are a remark. While they are written, nobody knows yet whether a step follows.
-    const calls = message.content.some(part => part.type === "toolCall"), beside = !!this.live.quiet && calls && stepsBeside(message, this.stepsAt), held = !!this.live.quiet && live && !calls;
+    // Decision 0302: short words with a step beside them are a remark. While they are written, nobody knows yet whether a step follows, and nothing that was shown is taken back.
+    const beside = !!this.live.quiet && stepsBeside(message, call => this.steps.get(call)), held = !!this.live.quiet && live;
+    Object.assign(this.request, { tried: true, at: start, end: undefined });
     message.content.forEach((part, index) => {
       if (part.type === "thinking" && part.thinking.trim()) {
         const trace = this.openTrace(seed, start);
@@ -477,6 +486,7 @@ class Blocks {
     if (message.stopReason === "aborted") this.item(`${seed}:aborted`, { text: "Stopped." }, true);
   }
   result(message: ToolResultMessage, source?: string, aborted = false) {
+    Object.assign(this.request, { at: this.time, end: undefined });
     const call = this.calls.get(message.toolCallId), trace = call?.trace, invocation = call?.invocation;
     const steps = stepsOf(message.details).map((step): Step => step.status === "running" ? { ...step, status: "error",
       error: "The execution ended before this operation's outcome was recorded. Verify state before retrying." } : step);
@@ -519,7 +529,7 @@ class Blocks {
     if (!data || typeof data !== "object" || Array.isArray(data)) return;
     // Decision 0302: it used up its allowance, and this says so.
     if (data.kind === "limit") this.request.broken = true;
-    this.closeTrace(); this.closeContent();
+    this.aside();
     this.at(typeof data.at === "number" ? data.at : undefined);
     const open = this.live.openNotice, shown = data.kind !== "health" || data.id === open?.id ? data : Object.fromEntries(Object.entries(data).filter(([key]) => !["press", "button", "buttonZh"].includes(key))) as typeof data;
     this.item(`notice:${record.id}`, data.kind === "automaticHelp" && typeof data.message === "string" ? { text: data.message }
@@ -531,7 +541,7 @@ class Blocks {
     this.showWaiting();
     const note = skillNoteOf(record);
     if (!note || note.change === "undone") return;
-    this.closeTrace(); this.closeContent();
+    this.aside();
     this.at(note.at);
     this.item(`skill:${record.id}`, { skillNote: { change: note.change, name: note.name, title: note.title, entry: record.id as number, undone: undone.has(record.id as number) } });
     this.closeContent();
@@ -541,7 +551,7 @@ class Blocks {
     this.showWaiting();
     const card = phoneCardOf(record);
     if (!card || card.type === "answer") return;
-    this.closeTrace(); this.closeContent();
+    this.aside();
     this.at(card.at);
     const answer = answers.get(record.id as number);
     const { at: _at, of: _of, action: _action, todo: _todo, notifications: _notifications, ...fields } = card;
@@ -554,7 +564,7 @@ class Blocks {
     this.showWaiting();
     const card = combineCardOf(record)?.card;
     if (!card) return;
-    this.closeTrace(); this.closeContent();
+    this.aside();
     this.at(card.at);
     const at = undone.get(card.import);
     this.item(`combine:${record.id}`, { combineCard: { ...card, entry: record.id as number, undone: at !== undefined, ...at !== undefined ? { undoneAt: at } : {} } });
@@ -565,7 +575,7 @@ class Blocks {
     this.showWaiting();
     const card = reviewCardOf(record)?.card;
     if (!card) return;
-    this.closeTrace(); this.closeContent();
+    this.aside();
     this.at(card.at);
     const answer = answers.get(record.id as number), kept = keeps.get(record.id as number);
     const { repos, seen: _kept, ...fields } = card;
@@ -594,7 +604,9 @@ class Blocks {
   }
   finish() {
     this.closeTrace();
-    this.endRequest(!this.live.working && !this.live.failed);
+    // The next message has been sent and isn't written yet: the request before it is over all the same.
+    const next = this.live.startedAt !== undefined && !this.startSeen;
+    this.endRequest(next || !this.live.working && !this.live.failed);
     // A turn the Host continued that hasn't shown anything yet still starts here; so does a request whose message isn't written yet.
     if (this.runStart) this.blocks.push({ id: stableID(`run:${this.runSeed}`), createdAt: date(this.time), kind: this.marked({ type: "run" }) });
     else if (this.live.runs && this.live.startedAt !== undefined && !this.startSeen) {

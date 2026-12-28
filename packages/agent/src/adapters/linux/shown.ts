@@ -1,12 +1,12 @@
 import type { Message, ToolCall } from "@earendil-works/pi-ai";
-import { evidenceReply } from "./evidence";
-import { isReplyNote, joinsRequest } from "./steer";
+import { evidenceReply, isEvidenceModelMessage } from "./evidence";
+import { isReplyNote } from "./steer";
 import { stepsOf, type Step } from "./transcript";
 
 /** Decision 0302: what the person is shown of a request: its reply, and the steps that matter, in the language of their messages. */
 
 const wide = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/;
-const structured = /\n\s*\n|^\s*(?:[-*+•|>]|\d+[.)]|#{1,6})\s|```/m;
+const structured = /\n\s*\n|^\s*(?:[-*+|>]\s|[•·▪◦●]|\d+[.)](?!\d)|\d+[、．）]|#{1,6}\s)|```/m;
 /** A character of Chinese says about as much as two of English. */
 const remarkWidth = 160;
 /** Short and plain: beside a step it is a remark of the agent's to itself. In the owner's chats remarks had 126 characters at most and replies 1,000 at least. */
@@ -21,9 +21,9 @@ export type StepUse = "own" | "look" | "move" | "tap" | "do";
 /** A function's name with dots only, so that a direct tool and a script name the same one. */
 const dotted = (name: string) => name.replaceAll("_", ".");
 /** What the agent keeps for itself or on the person's own pages, and how it finds its way. */
-const own = /^ox\.(?:react$|evidence\.(?!search$|fetch$|shop$)|(?:goal|todo|schedule|followUp|watch|memory|discovery|idea|feed|library|identity|plan|provider|app)\.|skill\.(?!run$)|settings\.(?:models|open)$|conversation\.(?:model|setModel|rename|children|wait)$|secret\.list$|computer\.(?:health|plan)$|service\.(?:list|listAttached|inspect|attach|detach|validate)$)/;
+const own = /^ox\.(?:react$|evidence\.(?!search$|fetch$|shop$)|(?:goal|todo|schedule|followUp|watch|memory|discovery|idea|feed|library|identity|plan|provider|app)\.|skill\.(?!run$)|settings\.(?:models|open)$|conversation\.(?:model|setModel|rename|children|wait)$|secret\.list$|computer\.(?:health|plan)$|service\.(?:list|listAttached|inspect|attach|detach|validate)$|phone\.needsComputer$)/;
 /** Of that, what changes something: words before it are not on the way to anything, so they may be the reply. */
-const kept = /^ox\.(?:react|(?:goal|todo|schedule|followUp|watch|memory|discovery|idea|library|identity|plan)\.(?!(?:list|get|report|event)$)\w+)$/;
+const kept = /^ox\.(?:react|phone\.needsComputer|(?:goal|todo|schedule|followUp|watch|memory|discovery|idea|library|identity|plan)\.(?!(?:list|get|report|event)$)\w+)$/;
 const looks = /^ox\.(?:computer\.(?:observe|open\.app)|(?:web|evidence)\.fetch|web\.downloadText|web\.browser\.(?:navigate|readText|getPageState|list|getNavigationHistory|listCapturedEvents|readCapturedEvent)|fs\.(?:read|list|stat|glob|grep|attach|convert)|conversation\.(?:get|search)|space\.(?:list|data\.read|source\.read)|repository\.(?:list|conflicts)|network\.\w+)$/;
 const moves = /^ox\.(?:computer\.unlock|web\.browser\.(?:goBack|goForward|reload|stopLoading|waitForNavigation|startCapture|stopCapture|markCapture|clearScripts|injectScript))$/;
 const site = (url: unknown) => { try { return new URL(String(url)).hostname.replace(/^www\./, ""); } catch { return undefined; } };
@@ -49,40 +49,45 @@ export function stepUse(name: string, args: unknown): { use: StepUse; at?: strin
   return { use: "do" };
 }
 
-/** Whether a call only noted something down. A script counts by what it did, so it has to have ended. */
-export function onlyKeeps(call: Pick<ToolCall, "name">, steps: readonly Pick<Step, "name">[] | undefined) {
+/** Whether a call only noted something down. A script counts by what it did and, until that is known, by the functions it names. */
+export function onlyKeeps(call: Pick<ToolCall, "name"> & { arguments?: unknown }, steps: readonly Pick<Step, "name">[] | undefined) {
   if (call.name !== "execute") return kept.test(dotted(call.name));
-  return !!steps?.length && steps.every(step => kept.test(dotted(step.name)));
+  const names = steps?.length ? steps.map(step => step.name) : String((call.arguments as { source?: unknown } | undefined)?.source ?? "").match(/\box\.[\w.]+(?=\s*\()/g) ?? [];
+  return names.length > 0 && names.every(name => kept.test(dotted(name)));
 }
 type Said = { content: Message["content"] };
 const callsOf = (message: Said) => typeof message.content === "string" ? [] : message.content.flatMap(part => part.type === "toolCall" ? [part] : []);
 /** Whether the agent took a step in the same breath, so that short words with it are a remark. */
 export const stepsBeside = (message: Said, stepsAt: (call: string) => readonly Step[] | undefined) => callsOf(message).some(call => !onlyKeeps(call, stepsAt(call.id)));
 
-/** The messages of the newest request, from the person's own on. */
-export function lastRequest(messages: readonly Message[]) {
+/** The messages since the person last wrote: their request, or what they added to it while the agent worked. */
+export function sinceTheirWords(messages: readonly Message[]) {
   let start = messages.length - 1;
-  while (start > 0 && (messages[start]!.role !== "user" || joinsRequest(messages[start]!))) start--;
+  while (start > 0 && (messages[start]!.role !== "user" || isReplyNote(messages[start]!))) start--;
   return messages.slice(Math.max(0, start));
 }
-/** What the person can read of the agent's in a request: its words without the remarks, or nothing. */
-export function readable(request: readonly Message[], ending: readonly (readonly [string, readonly Step[]])[] = []) {
-  const steps = new Map([...ending, ...request.flatMap(message => message.role === "toolResult" ? [[message.toolCallId, stepsOf(message.details)] as const] : [])]);
-  return request.flatMap(message => {
+type Ended = readonly (readonly [string, readonly Step[]])[];
+const stepsIn = (messages: readonly Message[], ending: Ended = []) => new Map([...ending, ...messages.flatMap(message => message.role === "toolResult" ? [[message.toolCallId, stepsOf(message.details)] as const] : [])]);
+/** What has reached the person of the agent's words, without its remarks to itself, and whether it did more after them (`open`), so that they don't know what came of that. */
+export function arrived(messages: readonly Message[], ending?: Ended) {
+  const steps = stepsIn(messages, ending), words: string[] = [];
+  let open = false;
+  for (const message of messages) {
     const reply = evidenceReply(message);
-    if (reply) return [reply.text];
-    if (message.role !== "assistant") return [];
-    const beside = stepsBeside(message, call => steps.get(call));
-    return message.content.flatMap(part => part.type === "text" && part.text.trim() && !(beside && isRemark(part.text)) ? [part.text] : []);
-  }).join("\n\n");
+    if (reply) { words.push(reply.text); open = false; }
+    if (message.role !== "assistant" || isEvidenceModelMessage(message)) continue;
+    const beside = stepsBeside(message, call => steps.get(call)), said = message.content.flatMap(part => part.type === "text" && part.text.trim() && !(beside && isRemark(part.text)) ? [part.text] : []);
+    if (said.length) { words.push(...said); open = false; }
+    if (callsOf(message).some(call => call.name !== "ox_react" && !minds(call, steps))) open = true;
+  }
+  return { words, open };
 }
-/** Whether a request of the person's is ending without a word for them, and the agent hasn't been asked for one yet. A thumbs-up is an answer if nothing else was done, and a card says what it says. */
-export function unanswered(request: readonly Message[]) {
-  if (readable(request) || request.some(isReplyNote)) return false;
-  const steps = new Map(request.flatMap(message => message.role === "toolResult" ? [[message.toolCallId, stepsOf(message.details)] as const] : []));
-  if ([...steps.values()].flat().some(step => step.handoff !== undefined)) return false;
-  const calls = request.flatMap(message => message.role === "assistant" ? callsOf(message) : []);
-  return !calls.some(call => call.name === "ox_react") || !calls.every(call => onlyMinds({ name: call.name, args: call.arguments, steps: steps.get(call.id) ?? [] }));
+const minds = (call: ToolCall, steps: ReadonlyMap<string, readonly Step[]>) => onlyMinds({ name: call.name, args: call.arguments, steps: steps.get(call.id) ?? [] });
+/** The last the person has heard if a request of theirs is ending without the word they wait for; undefined if it isn't, or if the agent has been asked for it. A thumbs-up is an answer if nothing else was done, and a card says what it says. */
+export function unanswered(messages: readonly Message[]) {
+  const { words, open } = arrived(messages), steps = stepsIn(messages), calls = messages.flatMap(message => message.role === "assistant" ? callsOf(message) : []);
+  if (words.length && !open || messages.some(isReplyNote) || [...steps.values()].flat().some(step => step.handoff !== undefined)) return undefined;
+  return calls.some(call => call.name === "ox_react") && calls.every(call => minds(call, steps)) ? undefined : { has: words.at(-1) ?? "" };
 }
 
 export type Words = "zh" | "en" | "other";
@@ -127,7 +132,7 @@ function plainLabel(name: string, at: string | undefined, use: StepUse, language
 const mechanics = /菜单|输入框|侧边?栏|标签页?|窗口|弹窗|滚|往[上下左右]|[上下]翻|翻[到页回]|切换?[到回]|切回|[关退]掉|关闭?设置|收起|展开|光标|焦点|点到|末尾|回到|^(?:移到(?!废纸篓|回收|归档)|[上下]一|选第.项)|等(?:待|一下|它|结果|页面|窗口|\d)|日志|截[图屏]|^tab$|^(?:move (?:to|down|up)|leave|dismiss)\b|\b(?:menu|sidebar|tabs?|window|scroll|focus|cursor|composer|input (?:box|field)|text ?(?:box|field)|switch (?:to|back)|close (?:the )?(?:dialog|popup|menu)|collapse|expand|wait(?:ing)?|logs?|screenshot)\b/i;
 const inApp = /^ox\.(?:computer|web\.browser)\./, internal = /\box\.\w|__ox/;
 const again = /^(?:再|重新|又|接着|继续)|重试|换[个种](?:办法|方式|方法)|\b(?:again|retry(?:ing)?|once more|another (?:try|way))\b/i;
-const searches = /search|\.shop$/i;
+const searches = /search|\.shop$/i, broad = /^ox\.(?:service\.invoke|code\.run|skill\.run|computer\.act|web\.browser\.(?:interact|executeScript))$/;
 
 export interface ShownCall { name: string; purpose: string; args: Record<string, unknown>; steps: readonly Step[]; failed: boolean }
 type Part = { name: string; purpose: string; failed: boolean; use: StepUse; at?: string };
@@ -167,8 +172,8 @@ export function listedCalls(calls: readonly ShownCall[], language?: Words): (str
     if (call.saw) looked = true;
     for (const place of call.places) seen.add(place);
     if (!call.label || labels.has(call.label)) return undefined;
-    // What failed and then worked is told by what worked. A look or a search that failed for good shows in the reply, if it matters.
-    if (call.failed && (call.use !== "do" || call.search || read.slice(index + 1).some(later => !later.failed && (later.label === call.label || [...call.names].some(name => later.names.has(name)))))) return undefined;
+    // What failed and then worked is told by what worked: the same thing again, or another try with the same tool, unless the tool is one for everything. A look or a search that failed for good shows in the reply, if it matters.
+    if (call.failed && (call.use !== "do" || call.search || read.slice(index + 1).some(later => !later.failed && (later.label === call.label || [...call.names].some(name => later.names.has(name) && (later.again || !broad.test(name))))))) return undefined;
     if (call.use !== "do" && !(call.use === "look" && fresh) || call.search && searched && call.again) return undefined;
     labels.add(call.label);
     searched ||= call.search;

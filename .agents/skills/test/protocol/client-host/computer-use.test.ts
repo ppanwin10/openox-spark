@@ -5976,6 +5976,8 @@ test("Status UI ST-10 (decision 0074) chat 52's request reads the same on a desk
         await shot("st-done");
         await page.getByTestId("activity-toggle").click();
         await page.locator(".activity-steps > .step").first().waitFor();
+        // Asked in Chinese, the agent's English label gives way to a plain one, with the name of the app it saw.
+        expect((await page.locator(".activity-steps > .step").first().innerText()).trim()).toBe(words.thinking === "Thinking" ? "Check if Terminal Copilot is ready" : "查看 QA Notes");
         await shot("st-steps");
         await context.close();
       }));

@@ -10,6 +10,8 @@ struct WorkspaceActivity: View {
     let request: WorkspaceClient.Request
     /// The message a sent reply answers, if that is a remark kept here.
     var shown: String?
+    /// Whether the Host says which steps matter. An older one, or one without the gate, has them all in one list.
+    var told = true
     @State private var expanded = false
     @State private var all = false
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -31,7 +33,11 @@ struct WorkspaceActivity: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "list.bullet")
-                    Text(verbatim: title)
+                    if told { Text(verbatim: title) }
+                    else {
+                        Text(ui("Activity"))
+                        if !request.steps.isEmpty { Text("\(request.steps.count)").monospacedDigit() }
+                    }
                     Image(systemName: "chevron.right").font(.caption).rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .font(.callout.weight(.medium))
