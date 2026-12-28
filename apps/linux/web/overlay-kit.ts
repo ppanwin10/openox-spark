@@ -90,7 +90,8 @@ export function dragToClose(sheet: HTMLElement, zone: string | ((event: PointerE
 }
 
 const textField = 'textarea, input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="range"], [type="file"]), [contenteditable]:not([contenteditable="false"])';
-const activeField = () => {
+/** The text field that has the focus. */
+export const activeField = () => {
   const active = document.activeElement;
   return active instanceof HTMLElement && active !== document.body && active.matches(textField) ? active : null;
 };

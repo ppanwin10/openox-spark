@@ -1920,20 +1920,36 @@ private struct WorkspaceChat: View {
     }
     #endif
 
-    // Decision 0301: a tap on the microphone and this box listens. ✓ keeps the words, × puts the draft back.
+    // Decision 0301: a tap on the microphone and this box listens. ✓ keeps the words, × puts the draft back. Return and Escape do the same while the cursor is in the box; another field has its own.
     private func speak() {
         guard let client = session.client, session.uses(client), !chatCovered, !session.sending else { return }
         session.reader.stop()
         UsedKeyboard.settle()
+        #if os(macOS)
+        if !editing { typeOn(in: NSApp.currentEvent?.window ?? NSApp.keyWindow) }
+        #endif
         let place = session.selection, chat = session.chatID, known = spoken.engine
         let edited = session.messageEdit != nil, model = session.route
         spoken.start(.init(read: { session.draft(at: place, edited: edited) }, write: { session.setDraft($0, at: place, edited: edited, model: model) }),
                      engine: { if let known { known } else { try await client.voiceEngine(in: chat) } }, open: WorkspaceDictation.microphone)
     }
 
+    #if os(macOS)
+    /// The box gets the cursor, at the end of the draft. AppKit selects everything in a field that gets it from code, and the next letter would replace that.
+    private func typeOn(in window: NSWindow?) {
+        editing = true
+        Task {
+            for _ in 0..<20 {
+                if let editor = window?.firstResponder as? NSTextView { editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0)); return }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+    }
+    #endif
+
     private var spokenCancel: some View {
         WorkspaceAction(title: ui("Cancel"), icon: "xmark", id: "dictation-cancel", size: 34) { spoken.cancel() }
-            .keyboardShortcut(.cancelAction)
+            .keyboardShortcut(editing ? .cancelAction : nil)
             #if os(macOS)
             .frame(width: matchedBox ? 34 : 44)
             #else
@@ -1956,7 +1972,7 @@ private struct WorkspaceChat: View {
             disc { mark }
             #endif
         }
-        .buttonStyle(WorkspacePress()).disabled(spoken.finishing).keyboardShortcut(.defaultAction)
+        .buttonStyle(WorkspacePress()).disabled(spoken.finishing).keyboardShortcut(editing ? .defaultAction : nil)
         .help(ui("Done")).accessibilityLabel(ui("Done")).accessibilityIdentifier("workspace.dictation-done")
     }
 

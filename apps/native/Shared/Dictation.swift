@@ -70,6 +70,12 @@ final class Dictation {
     func listen(_ id: UUID) async -> Answer {
         cancel()
         preparing = id
+        let answer = await prepare(id)
+        if preparing == id { preparing = nil }
+        return answer
+    }
+
+    private func prepare(_ id: UUID) async -> Answer {
         let known = await engines.supported()
         guard let wanted = wanted(in: known) else { return Answer(state: SpeechProblem.unsupported.rawValue) }
         if let (capture, languages) = await engines.device(wanted.first, wanted.second) {

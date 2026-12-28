@@ -174,6 +174,8 @@ for (const look of looks) test(`STT-05 ✓ keeps the words to be edited and send
   await listening(page); await live(page);
   await say(page, words);
   await set(page, { final: whole, slow: 700 });
+  // Someone has clicked on the page meanwhile.
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   if (zh) await press(page, look, "dictation-done"); else await page.keyboard.press("Enter");
   // The last words may take a moment: ✓ says so and can't be pressed twice.
   await page.waitForTimeout(400);
@@ -239,7 +241,7 @@ test("STT-05c after ✓ one can type on at once, or leave: the last words still 
   await say(page, "look at this");
   await set(page, { final: "Look at this plan.", slow: 700 });
   await press(page, desktop, "dictation-done");
-  await page.keyboard.press("Home"); await page.keyboard.type("Hi, ");
+  await field(page).evaluate(node => { (node as HTMLTextAreaElement).setSelectionRange(0, 0); }); await page.keyboard.type("Hi, ");
   await over(page);
   expect((await seen(page)).words).toBe("Hi, look at this plan.");
 }), 60_000);
@@ -548,6 +550,12 @@ test("STT-09b a phone's keyboard that is closed stays closed, also where setting
   await press(page, phone, "dictate");
   await listening(page); await press(page, phone, "dictation-cancel"); await over(page); await look();
   expect([(await seen(page)).words, [...new Set(focused)]]).toEqual(["买牛奶两盒热的和面包", [""]]);
+  // Whoever has put the cursor somewhere else since means that place.
+  await field(page).evaluate(node => { (node as HTMLTextAreaElement).focus(); (node as HTMLTextAreaElement).setSelectionRange(0, 0); (node as HTMLTextAreaElement).blur(); });
+  await set(page, { words: "" });
+  await press(page, phone, "dictate");
+  await listening(page); await live(page);
+  await say(page, "明天", "明天买牛奶两盒热的和面包");
 }), 60_000);
 
 test("STT-10b with a mouse, holding the button down offers them too", () => inApp(desktop, async (_f, { page }) => {
@@ -1165,7 +1173,8 @@ test("STT-20b with two languages an older app hands over the last words of each:
     await press(page, phone, "dictate");
     await listening(page); await live(page);
     const first = "今天早上我先去了一趟银行，办完事以后去了公园，天气很好，人也不多，我走了一个小时，然后在湖边坐了一会儿";
-    await say(page, "今天早上我现去"); await say(page, first);
+    // A short text is there as a whole every time, so its beginning can still be put right.
+    await say(page, "今天早上我现去了一趟"); await say(page, "今天早上我先去了一趟"); await say(page, first);
     // First a wrong guess, then a part that has nothing in common with what is there, then one that goes on.
     await set(page, { tail: ["june ten 天气很好，人也不多，我走了一个小时，然后在湖边坐了一会儿，还拍了照片", "june ten lake", "june ten 然后在湖边坐了一会儿，还拍了照片，中午才回家"] });
     const whole = `${first}，还拍了照片，中午才回家`;
@@ -1204,6 +1213,26 @@ test("STT-18i words that a service is still writing follow their chat when it ge
   answer({ text: "And this." });
   await text(page, "And this.");
 }), 90_000);
+
+test("STT-18j words that arrive while an edited message is on its way are in the chat's draft afterwards", () => inApp(desktop, async (f, { page, chat }) => {
+  let answer = () => {}, go = () => {};
+  const uploads = await service(page, async () => { await new Promise<void>(resolve => { answer = resolve; }); return { text: "Said meanwhile." }; });
+  await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Old words" });
+  await f.until(() => f.json<any>(`/api/conversations/${chat}`), value => !value.busy);
+  await field(page).fill("My draft");
+  await press(page, desktop, "dictate"); await listening(page); await page.waitForTimeout(700); await press(page, desktop, "dictation-done");
+  expect(await f.until(async () => uploads.length, count => count === 1)).toBe(1);
+  const mine = page.locator(".turn.user").filter({ hasText: "Old words" }).last();
+  await mine.hover(); await mine.getByTestId("message-more").click(); await page.getByTestId("edit-message").click();
+  await text(page, "Old words"); await over(page);
+  await field(page).fill("New words");
+  await page.route(/\/rerun/, async route => { await new Promise<void>(resolve => { go = resolve; }); await route.continue(); });
+  await press(page, desktop, "send"); await text(page, "");
+  answer(); await page.waitForTimeout(300);
+  go();
+  await page.waitForFunction(id => /\/c\/\d+$/.test(location.hash) && !location.hash.endsWith(`/${id}`), chat, { timeout: 8000 });
+  await text(page, "My draft Said meanwhile.");
+}), 60_000);
 
 /** Four minutes of someone who says some things again and again. */
 const longWords = {
@@ -1459,6 +1488,24 @@ test("STT-24 it doesn't listen to its own voice: a tap on the microphone stops r
   await reading(true);
   expect(await field(page).inputValue()).toBe("note this");
   expect((await heard(page)).open).toBe(0);
+}), 60_000);
+
+test("STT-26b after a click on the microphone Return is ✓ and Escape is ×, whatever button was used last", () => inApp(desktop, async (_f, { page }) => {
+  await page.evaluate(() => {
+    const other = document.createElement("button");
+    other.id = "elsewhere"; other.textContent = "Copy"; other.onclick = () => { Reflect.set(window, "__pressed", (Reflect.get(window, "__pressed") ?? 0) + 1); };
+    document.body.append(other);
+  });
+  for (const key of ["Enter", "Escape"]) {
+    await page.locator("#elsewhere").focus();
+    await set(page, { words: "" });
+    await press(page, desktop, "dictate");
+    await listening(page); await live(page);
+    await say(page, "Done", key === "Enter" ? "Done" : "Done Done");
+    await page.keyboard.press(key);
+    await over(page);
+    expect([(await seen(page)).words, await page.evaluate(() => Reflect.get(window, "__pressed"))]).toEqual(["Done", undefined]);
+  }
 }), 60_000);
 
 test("STT-26 it can be used from the keyboard and is named for a screen reader", () => inApp(desktop, async (_f, { page }) => {

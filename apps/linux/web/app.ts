@@ -73,7 +73,7 @@ async function openForLivePage() {
     if (pages.some(page => page.conversationId === id && page.owner.startsWith(`browser:${id}`))) showAgentPanel("activity", false);
   } finally { livePageCheck = false; }
 }
-import { awaitingWords } from "./dictation";
+import { awaitingWords, moveWords } from "./dictation";
 import { localSpeech } from "./local-speech";
 import { cancelDictation, canDictate, canSpeak, dictating, dictationButton, forgetSpeech, loadMedia, readAloudButton, stopVoicePreview } from "./voice";
 import { closeTalk, interruptTalk, openTalk, talkAvailable } from "./talk";
@@ -999,6 +999,7 @@ function enterMain() {
   if (id === null || route.name !== "chat" || !route.main || route.id !== null || transferring() || !app.querySelector(".shell")) return;
   const key = draftKey();
   for (const kept of [state.drafts, state.draftModels] as Map<string, unknown>[]) if (kept.has(key)) { kept.set(String(id), kept.get(key)); kept.delete(key); }
+  moveWords(key, String(id));
   state.route = { ...route, id };
   if (moveComposerDown()) transcriptRoot?.replaceChildren();
   renderConversationHeader();
@@ -3261,10 +3262,11 @@ function clearChatView() {
   unpinAnswer(); pendingIn = undefined; clearTimeout(resyncTimer); endPositions = [];
   chatLayout?.disconnect(); chatLayout = undefined;
   chatChrome?.disconnect(); chatChrome = undefined; openingCard = undefined;
+  // The route may be another chat's already: the box isn't that chat's.
+  composerRefs = undefined;
   cancelDictation();
   blockCache.clear();
   transcriptRoot = undefined;
-  composerRefs = undefined;
 }
 function renderMain(parked?: HTMLTextAreaElement) {
   if (!main) return;
@@ -4274,15 +4276,15 @@ function renderComposer(id: number | null, parked?: HTMLTextAreaElement) {
   const ready = () => !isBusy() && !editingHere() && !state.sending && state.uploading === 0 && !!state.settings?.providers.some(provider => provider.configured);
   // Decision 0301: words that are being spoken. The chat may have been left meanwhile; they are its draft then. A message that was being edited has none.
   const spokenKey = () => state.editing && editingHere() ? `${draftKey()}\n${state.editing.entry}` : draftKey();
-  const field = (key: string) => composerRefs?.textarea.isConnected && spokenKey() === key ? composerRefs.textarea : undefined;
-  // While a sent message is being edited, the chat's draft is what was in the box before.
-  const aside = (key: string) => state.editing && String(state.editBackup?.conversation) === key ? state.editBackup : null;
+  // While a sent message is being edited, or sent again, the chat's draft is what was in the box before.
+  const aside = (key: string) => String(state.editBackup?.conversation) === key ? state.editBackup : null;
+  const field = (key: string) => composerRefs?.textarea.isConnected && spokenKey() === key && !aside(key) ? composerRefs.textarea : undefined;
   const read = (key: string) => field(key)?.value ?? (key.includes("\n") ? undefined : aside(key)?.text ?? state.drafts.get(key) ?? "");
   const write = (text: string, key: string, fresh = false) => {
     const shown = field(key), kept = shown ? null : aside(key);
     if (!shown && key.includes("\n")) return;
     if (kept) kept.text = text; else state.drafts.set(key.split("\n")[0]!, text);
-    if (!shown) { updateComposer(); return; }
+    if (!shown) { if (offlineStart()) carryOver(true); else keepDrafts(); return; }
     const motion = composerMotion();
     if (shown.value !== text) shown.value = text;
     // The card the words needed goes with them.
@@ -4674,6 +4676,7 @@ async function rerunFrom(id: number, entry: number, text?: string, checked?: Inp
   if (backup && !destinationUsed && !keepSource) {
     state.drafts.set(String(created), backup.text); state.attachmentDrafts.set(String(created), [...backup.attachments]);
     if (backup.reply) state.replyDrafts.set(String(created), backup.reply);
+    moveWords(String(id), String(created));
     state.drafts.delete(String(id)); state.attachmentDrafts.delete(String(id)); state.replyDrafts.delete(String(id)); state.unavailableChats.delete(id);
     if (shownId() === id) { if (composerRefs) composerRefs.textarea.value = ""; state.attachments = []; retireQuotePreview(); }
   } else if (editingBackup && keepSource) {
@@ -4937,6 +4940,7 @@ async function ensureConversation(text: string, busy = true) {
     state.drafts.delete(pendingKey);
     if (pendingKey === "space-new") state.untouchedSpaceStarter = false;
     if (draft) state.drafts.set(String(created.id), draft);
+    moveWords(pendingKey, String(created.id));
     if (state.view?.summary.id === PENDING) state.view = { ...state.view, summary: { ...state.view.summary, id: created.id } };
     if (state.optimistic?.id === PENDING) state.optimistic.id = created.id;
     if (anchor?.id === PENDING) anchor.id = created.id;

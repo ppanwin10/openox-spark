@@ -99,16 +99,23 @@ export async function listenTo(microphone: Microphone, hearing: Hearing): Promis
 
 /** Listening for two languages, that app hands over only the last 48 words each of them has, and the first of those may be guesses in the other language. This puts them where they belong in the whole text. */
 function goingOn() {
-  let whole = "", began = 0;
+  let whole = "";
+  const short = (text: string) => (text.match(oneWord)?.length ?? 0) < 48;
   return (part: string) => {
-    // As long as the text is short, it is all there every time.
-    if (whole.length < 48 || part.startsWith(whole.slice(0, 24))) { began = 0; return whole = part || whole; }
-    // Its words begin where those of the last reply did, or a little later. That is looked for from there on, so that something said twice isn't mistaken for it.
-    for (let from = 0; from + 8 <= part.length; from++) {
-      const at = whole.indexOf(part.slice(from, from + 8), began);
-      if (at >= 0) { began = at; return whole = whole.slice(0, at) + part.slice(from); }
+    // A short text is all there every time.
+    if (short(part) && short(whole)) return whole = part || whole;
+    // Otherwise its first words that are in the text already say where it goes on. Things are said twice, so the place counts where the two agree for longest.
+    let best = { from: 0, at: 0, length: 0 };
+    for (let from = 0; from + 8 <= part.length && best.length < 24; from++) {
+      const start = part.slice(from, from + 8);
+      for (let at = whole.indexOf(start); at >= 0; at = whole.indexOf(start, at + 1)) {
+        let length = 8;
+        while (at + length < whole.length && whole[at + length] === part[from + length]) length++;
+        if (length >= best.length) best = { from, at, length };
+      }
     }
-    return whole;
+    if (best.length) return whole = whole.slice(0, best.at) + part.slice(best.from);
+    return part.length > whole.length ? whole = part : whole;
   };
 }
 
@@ -145,6 +152,7 @@ function relay(speech: NativeSpeech, id: string, microphone: Microphone, hearing
 
 const spaceless = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}";
 const wide = "\\u3000-\\u303f\\uff00-\\uffef";
+const oneWord = new RegExp(`[${spaceless}]|[^\\s${spaceless}]+`, "gu");
 const spacelessEnd = new RegExp(`[${spaceless}]$`, "u"), spacelessStart = new RegExp(`^[${spaceless}]`, "u");
 const closedEnd = new RegExp(`(?:[\\s(\\[{“‘"'\`/@#${wide}]|^)$`, "u"), openStart = new RegExp(`^(?:[\\s\\p{Pe}\\p{Pf}.,;:!?…%${wide}]|$)`, "u");
 /** Whether two pieces of text need a space between them: Chinese, Japanese and Thai have none between words, and nothing needs one next to a bracket or a full-width mark. */

@@ -3,7 +3,7 @@ import { h, icon } from "./dom";
 import { hostText, locale, t } from "./i18n";
 import { browserListener, chooseSpeechLanguage, listenTo, refusedSpeech, spaceBetween, speechLanguageName, speechLanguages, speechPath, SpeechTrouble, wordEnd, type Listener, type SpeechProblem } from "./local-speech";
 import { openMicrophone, prepareMicrophone, type Microphone } from "./microphone";
-import { haptic } from "./overlay-kit";
+import { activeField, haptic } from "./overlay-kit";
 
 // Decision 0301: a tap on the microphone and the message box listens. The words appear in it as they are spoken; ✓ keeps them, × puts the box back.
 
@@ -33,7 +33,11 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 const longest = 5 * 60_000, patience = 60_000;
 
 /** Words that were spoken and are still on their way: how to give them up, and whose draft they are for. */
-const coming = new Map<() => void, string>();
+const coming = new Map<() => void, { key: string }>();
+/** The same for a recording that waits to be sent again, and for someone who is speaking now. */
+let places: { key: string }[] = [];
+/** A chat has got another number. Its draft moved there, and so do the words for it. */
+export function moveWords(from: string, to: string) { for (const place of places) if (place.key === from) place.key = to; }
 export const awaitingWords = () => coming.size > 0;
 export function dropWords() { for (const drop of [...coming.keys()]) drop(); }
 
@@ -102,8 +106,26 @@ function swallowReturns(ms = 0) {
   document.addEventListener("keydown", again, true);
   if (ms) setTimeout(stop, ms); else document.addEventListener("keyup", stop, true);
 }
-/** Nobody is typing anywhere else. */
-const noFieldBut = (field: HTMLElement) => !document.activeElement || document.activeElement === document.body || document.activeElement === field;
+/** What comes in `words` after the part that is `written` already, however that was spelled. */
+function after(words: string, written: string) {
+  const letter = /[\p{L}\p{N}]/u, plain = (text: string) => [...text].filter(one => letter.test(one)).join("").toLowerCase();
+  if (!plain(words).startsWith(plain(written))) return "";
+  let left = plain(written).length, at = 0;
+  for (const one of words) { if (left <= 0) break; at += one.length; if (letter.test(one)) left -= one.toLowerCase().length; }
+  return words.slice(at).trimStart();
+}
+
+/** Where the cursor is to be in a field that doesn't have the focus. Setting it would move the focus there in WebKit before iOS 18.4, and open a phone's keyboard. */
+const cursors = new WeakMap<HTMLTextAreaElement, { text: string; at: [number, number] }>();
+function cursorIn(field: HTMLTextAreaElement): [number, number] {
+  const kept = cursors.get(field);
+  return document.activeElement !== field && kept?.text === field.value ? kept.at : [field.selectionStart, field.selectionEnd];
+}
+function setCursor(field: HTMLTextAreaElement, start: number, end: number) {
+  if (document.activeElement === field) { field.setSelectionRange(start, end); return; }
+  if (!cursors.has(field)) field.addEventListener("focus", () => cursors.delete(field), { once: true });
+  cursors.set(field, { text: field.value, at: [start, end] });
+}
 
 let lastNote: string | undefined;
 /** One line about how it went. The next tap on the microphone clears it. */
@@ -156,7 +178,7 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     engine.catch(() => {});
     if (lastNote) { clearToast(lastNote); lastNote = undefined; }
     // The last recording for this box is still being written down, and its words come first.
-    const earlier = [...coming].find(([, draft]) => draft === box.key())?.[0];
+    const earlier = [...coming].find(([, place]) => place.key === box.key())?.[0];
     if (earlier) { asking.abort(); note(t("transcribing"), "info", { label: t("cancelDictation"), run: earlier }); return; }
     if (path === "browser" && !stored("ox.dictation-browser")) {
       const first = await engine.catch(() => undefined);
@@ -166,8 +188,8 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     // Letters of an input method that aren't confirmed yet become text.
     if (composing) { textarea.blur(); textarea.focus({ preventScroll: true }); }
 
-    let key = box.key();
-    const before = textarea.value, start = textarea.selectionStart, end = textarea.selectionEnd, hint = textarea.placeholder, typing = document.activeElement === textarea;
+    const place = { key: box.key() }, before = textarea.value, [start, end] = cursorIn(textarea), hint = textarea.placeholder, typing = document.activeElement === textarea;
+    places = [...coming.values(), place];
     const card = !!box.area()?.hasAttribute("data-expanded");
     // `over`: the box is an ordinary one again. `deaf`: nobody listens any more, and nothing more comes.
     let over = false, deaf = false, finishing = false, open = false, shown = before, said = "", written = "", lastWord = performance.now();
@@ -191,15 +213,12 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     row.classList.add("listening");
     textarea.placeholder = t("talkListening");
     setTimeout(() => { status.textContent = t("talkListening"); }, 50);
-    box.write(before, key);
-    textarea.setSelectionRange(start, end);
+    box.write(before, place.key);
+    setCursor(textarea, start, end);
 
     const tick = setInterval(() => {
-      const name = box.key();
       // It is gone, or a message is being edited in it now.
-      if (!row.isConnected || name !== key && `${name}${key}`.includes("\n")) { vacate(); return; }
-      // A new chat has got its number.
-      if (name !== key) { key = name; if (coming.has(undo)) coming.set(undo, key); }
+      if (!row.isConnected || box.key() !== place.key) { vacate(); return; }
       if (!still.matches) {
         levels.shift(); levels.push(finishing ? 0 : sound());
         for (const [index, bar] of bars.entries()) bar.style.transform = `scaleY(${Math.max(0.12, levels[index]!).toFixed(2)})`;
@@ -212,7 +231,9 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     }, 70);
     const onkeys = (event: KeyboardEvent) => {
       if (event.isComposing || document.querySelector("dialog[open], .menu")) return;
-      const undoes = event.key === "Escape";
+      const undoes = event.key === "Escape", at = document.activeElement;
+      // Another text field has keys of its own, and another button its Return.
+      if (at && at !== document.body && !row.contains(at) && (!undoes || activeField())) return;
       if (!undoes && (event.key !== "Enter" || event.shiftKey || document.activeElement === cancel)) return;
       event.preventDefault(); event.stopPropagation();
       if (undoes) { undo(); return; }
@@ -231,39 +252,41 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     document.addEventListener("keydown", onkeys, true);
     for (const event of ["beforeinput", "compositionstart", "pointerdown"]) textarea.addEventListener(event, taken);
     if (keys) done.focus({ preventScroll: true });
+    // On a computer Return is ✓ from now on and Escape is ×, whatever button was used last.
+    else if (!activeField() && matchMedia("(pointer: fine)").matches) { textarea.focus({ preventScroll: true }); setCursor(textarea, start, end); }
 
     /** Recognizers hand over several words at once. They come in one after the other, as they were spoken; a correction comes at once. */
     function reveal() {
       if (written === said) return;
       const more = said.length - written.length;
       settle(still.matches || !said.startsWith(written) || more < 3 ? said : said.slice(0, wordEnd(said, written.length + Math.ceil(more / 4))));
-      if (textarea.selectionEnd === shown.length) textarea.scrollTop = textarea.scrollHeight;
+      if (cursorIn(textarea)[1] === shown.length) textarea.scrollTop = textarea.scrollHeight;
     }
     /** Puts these words in place of those that are there, whatever has been written around them since, and also when the chat was left. */
     function settle(words: string) {
-      const now = box.read(key), was = placed(before, start, end, written), field = box.field(key);
+      const now = box.read(place.key), was = placed(before, start, end, written), field = box.field(place.key);
       if (now === undefined || words === written) return;
       let from = start, to = written ? was.start : end, more = words;
       if (!words) {
         // A guess that is taken back: the box is as it was.
-        if (now === was.text) { written = ""; shown = before; box.write(before, key); field?.setSelectionRange(start, end); }
+        if (now === was.text) { written = ""; shown = before; box.write(before, place.key); if (field) setCursor(field, start, end); }
         return;
       }
       if (written ? !now.startsWith(was.text.slice(0, to)) : now !== before) {
         // Somebody has changed the text. The spoken words stay as they are now, and those that aren't there yet are never lost.
         const rest = was.text.slice(to);
         if (written) {
-          more = [words, said].find(text => text.startsWith(written))?.slice(written.length).trimStart() ?? "";
+          more = after(words, written) || after(said, written);
           from = to = now.length - (now.endsWith(rest) ? rest.length : 0);
         } else from = to = now.startsWith(before.slice(0, start)) ? start : now.length;
       }
       written = words;
       if (!more) return;
       const next = placed(now, from, to, more);
-      const caret = field ? [field.selectionStart, field.selectionEnd].map(place => place < from ? place : place > to ? place + next.text.length - now.length : next.start) : undefined;
+      const cursor = field && cursorIn(field).map(at => at < from ? at : at > to ? at + next.text.length - now.length : next.start);
       shown = next.text;
-      box.write(next.text, key);
-      if (caret) field!.setSelectionRange(caret[0]!, caret[1]!);
+      box.write(next.text, place.key);
+      if (cursor) setCursor(field, cursor[0]!, cursor[1]!);
     }
 
     /** Nobody listens any more. */
@@ -285,7 +308,7 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
       textarea.placeholder = hint;
       void awake?.then(lock => lock?.release());
       give!();
-      box.write(box.read(key) ?? "", key);
+      box.write(box.read(place.key) ?? "", place.key);
     }
     function quit() { deafen(); free(); }
     /** ×: the box as it was before the tap. */
@@ -294,9 +317,9 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
       const mine = !over && textarea.value === shown;
       quit();
       if (!mine) return;
-      box.write(before, key, !card);
+      box.write(before, place.key, !card);
       if (!textarea.isConnected) return;
-      textarea.setSelectionRange(start, end);
+      setCursor(textarea, start, end);
       if (keys) button.focus({ preventScroll: true });
     }
     /** The words that are there stay. Those of a service are still to come. */
@@ -313,17 +336,20 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
     function vacate() { leave(); free(); }
     /** On a computer someone goes on typing; a phone's keyboard comes when they ask for it. */
     function resume() {
-      if (textarea.isConnected && noFieldBut(textarea) && (keys || !typing && matchMedia("(pointer: fine)").matches)) textarea.focus({ preventScroll: true });
+      const at = document.activeElement;
+      if (!textarea.isConnected || at && at !== document.body || !keys && (typing || !matchMedia("(pointer: fine)").matches)) return;
+      const cursor = cursorIn(textarea);
+      textarea.focus({ preventScroll: true });
+      setCursor(textarea, ...cursor);
     }
     /** ✓. The last words may still be on their way. Only × stops them now. */
     async function finish(why?: string) {
       if (deaf || finishing) return;
       const nothing = () => note(why ?? t("nothingHeard"), "info", why ? undefined : { label: t("speechOther"), run: () => void languages() });
-      if (why) swallowReturns(1_200);
       // Nobody has listened yet.
       if (!open && !listener) { undo(); nothing(); return; }
       finishing = true;
-      coming.set(undo, key);
+      coming.set(undo, place);
       done.disabled = true;
       // It takes in nothing more, also while it isn't known yet who writes it down.
       (listener ?? tape)?.stop?.();
@@ -335,6 +361,7 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
       const text = (await Promise.race([last, sleep(service ? 600_000 : said ? 8_000 : 60_000).then(() => undefined)]) || said).trim();
       clearTimeout(waiting);
       if (deaf) return;
+      if (why) swallowReturns(1_200);
       if (text) { settle(text); quit(); resume(); if (why) note(why); return; }
       const again = service && listener;
       if (textarea.value === shown) undo(); else quit();
@@ -347,7 +374,7 @@ export function speakButton(row: HTMLElement, textarea: HTMLTextAreaElement, box
       note(trouble instanceof APIError ? hostText(trouble.message) : t("speechUnsent"), "error", { label: t("connTryAgain"), run: () => {
         let given = false;
         const drop = () => { given = true; coming.delete(drop); };
-        coming.set(drop, key);
+        coming.set(drop, place);
         note(t("transcribing"));
         void from.finish().then(words => {
           if (given) return;
