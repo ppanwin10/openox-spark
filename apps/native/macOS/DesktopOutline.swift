@@ -24,6 +24,8 @@ nonisolated struct DesktopOutline {
     var windowTitle: String?
     var elements: [Element] = []
     var truncated = false
+    /// Part of the window wasn't read, since the app answers too slowly or the window holds too much.
+    var unread = false
     var protectedContent = false
     /// All that a window says, also what is left out of a long one.
     var words = ""
@@ -43,7 +45,7 @@ nonisolated struct DesktopOutline {
     /// Walks the focused window of `app`: at most `limit` elements and a bounded number of visits, so a huge window can't stall the bridge.
     /// IDs carry `prefix`, unique per observation, so the Host can tell an ID from an older observation.
     /// `behind`: this window of the app, read where it is (decision 0296), so nothing about it depends on what is in front. An app that answers slowly is read for a few seconds at most.
-    /// `whole`: read for what it says (decision 0300). Of a long one its start and its end are kept, and what holds `named`: what a chat or a log says last comes last.
+    /// `whole`: read for what it says (decision 0300). Of a long one its start and its end are kept, and what holds `named`: what a chat or a log says last comes last. Where time runs out, the end is read before what stands between.
     static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e", checked: Bool = false,
                      visibleTerminal: Bool = false, reviewWindow: Bool = false, terminalProgress: Bool = false, watchWindow: Bool = false,
                      behind: AXUIElement? = nil, whole: Bool = false, named: String? = nil) -> DesktopOutline {
@@ -58,13 +60,39 @@ nonisolated struct DesktopOutline {
         outline.windowTitle = string(window, kAXTitleAttribute)
         let display = CGDisplayBounds(CGMainDisplayID())
         var visits = 0
-        let end = behind == nil ? nil : ContinuousClock.now + .seconds(4)
+        if let behind {
+            // Terminal's text is everything it still keeps, so the part that shows is asked for on its own.
+            let names = asked + (terminal ? [] : [kAXValueAttribute]), begin = ContinuousClock.now
+            var count = 0, silent = 0
+            let found = LookPlace.sweep(behind, first: { silent < 2 && visits < 4_000 && ContinuousClock.now < begin + .seconds(5) && (whole || count < limit) },
+                                        last: { silent < 2 && whole && visits < 8_000 && ContinuousClock.now < begin + .seconds(10) }) { node -> (item: Element?, children: [AXUIElement]) in
+                visits += 1
+                AXUIElementSetMessagingTimeout(node, 3)
+                guard let known = answers(node, names) else { silent += 1; return (nil, []) }
+                guard known[kAXRoleAttribute] as? String != kAXApplicationRole else { return (nil, []) }
+                let item = describe(node, display: display, id: "\(prefix)\(count + 1)", checked: checked, terminal: terminal, terminalProgress: terminalProgress, behind: true, whole: whole) {
+                    names.contains($0) ? known[$0] : attribute(node, $0)
+                }
+                if item != nil { count += 1 }
+                return (item, known[kAXChildrenAttribute] as? [AXUIElement] ?? [])
+            }
+            outline.elements = found.items
+            outline.unread = found.cut || silent > 0
+            outline.truncated = outline.unread
+            if whole {
+                outline.words = found.items.filter { !$0.secure && says($0.role) }.map { "\($0.label) \($0.value ?? "")" }.joined(separator: "\n")
+                outline.tabs = found.items.filter { !says($0.role) && !$0.label.isEmpty }.map(\.label)
+                let kept = LookPlace.keep(found.items, limit: limit) { element in named.map { says(element.role) && LookPlace.holds("\(element.label) \(element.value ?? "")", $0) } ?? false }
+                outline.elements = kept.items
+                if kept.cut { outline.truncated = true }
+            }
+            return outline
+        }
         // Some apps report an element among its own descendants (even the application itself), so each element is visited once.
         var seen = Set<AXUIElement>()
         func walk(_ node: AXUIElement, depth: Int) {
             guard depth < 40, visits < 4000 else { if reviewWindow { outline.truncated = true }; return }
             guard !outline.truncated, seen.insert(node).inserted else { return }
-            if let end, ContinuousClock.now > end { outline.truncated = true; return }
             let role = string(node, kAXRoleAttribute)
             if watchWindow, role == kAXScrollAreaRole,
                let bar = element(node, kAXVerticalScrollBarAttribute), string(bar, kAXRoleAttribute) == kAXScrollBarRole,
@@ -78,20 +106,13 @@ nonisolated struct DesktopOutline {
             guard role != kAXApplicationRole else { return }
             visits += 1
             if let entry = describe(node, display: display, id: "\(prefix)\(outline.elements.count + 1)", checked: checked,
-                                    terminal: terminal, terminalProgress: terminalProgress, behind: behind != nil, whole: whole) {
-                guard whole || outline.elements.count < limit else { outline.truncated = true; return }
+                                    terminal: terminal, terminalProgress: terminalProgress, behind: false, whole: whole, get: { attribute(node, $0) }) {
+                guard outline.elements.count < limit else { outline.truncated = true; return }
                 outline.elements.append(entry)
             }
             for child in attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(child, depth: depth + 1) }
         }
         walk(window, depth: 0)
-        if whole {
-            outline.words = outline.elements.filter { !$0.secure && says($0.role) }.map { "\($0.label) \($0.value ?? "")" }.joined(separator: "\n")
-            outline.tabs = outline.elements.filter { !says($0.role) && !$0.label.isEmpty }.map(\.label)
-            let kept = LookPlace.keep(outline.elements, limit: limit) { element in named.map { says(element.role) && LookPlace.holds("\(element.label) \(element.value ?? "")", $0) } ?? false }
-            outline.elements = kept.items
-            if kept.cut { outline.truncated = true }
-        }
         if visits >= 4000 { outline.truncated = true }
         return outline
     }
@@ -106,24 +127,34 @@ nonisolated struct DesktopOutline {
             .map { ($0, string($0, kAXTitleAttribute) ?? "") }
     }
 
+    /// Whether the app is too busy to say which windows it has, so that none is said to be missing then.
+    static func silent(_ pid: pid_t) -> Bool {
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 3)
+        return answers(root, [kAXWindowsAttribute]) == nil
+    }
+
     /// The window a title means: the same words first, then one that contains them; without a title, the one in use.
     static func pick(_ title: String?, from titles: [String]) -> Int? {
         guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return titles.isEmpty ? nil : 0 }
         return titles.firstIndex { $0.localizedCaseInsensitiveCompare(title) == .orderedSame } ?? titles.firstIndex { $0.localizedCaseInsensitiveContains(title) }
     }
 
-    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool, terminal: Bool, terminalProgress: Bool, behind: Bool, whole: Bool) -> Element? {
-        guard let role = string(node, kAXRoleAttribute), takes(role, checked: checked, whole: whole),
-              let frame = frame(of: node), frame.width > 1, frame.height > 1 else { return nil }
-        let secure = string(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
+    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool, terminal: Bool, terminalProgress: Bool, behind: Bool, whole: Bool, get: (String) -> AnyObject?) -> Element? {
+        guard let role = get(kAXRoleAttribute) as? String, takes(role, checked: checked, whole: whole),
+              let frame = frame(position: get(kAXPositionAttribute), size: get(kAXSizeAttribute)), frame.width > 1, frame.height > 1 else { return nil }
+        let secure = get(kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole
         let sample = terminal && role == kAXTextAreaRole && !secure ? terminalSample(node, limit: behind ? 4_000 : 500, compact: terminalProgress || behind, behind: behind) : nil
-        let text = secure || sample != nil ? sample?.text : (attribute(node, kAXValueAttribute) as? String).map { String($0.prefix(500)) }
-        let named = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute].lazy.compactMap { string(node, $0) }.first { !$0.isEmpty }
+        let text = secure || sample != nil ? sample?.text : (get(kAXValueAttribute) as? String).map { String($0.prefix(500)) }
+        var named: String?
+        for name in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute] where named == nil {
+            if let words = get(name) as? String, !words.isEmpty { named = words }
+        }
         let label = String((named ?? (role == "AXStaticText" ? text : nil) ?? "").prefix(200))
         let editable = role == "AXTextField" || role == "AXTextArea" || role == "AXComboBox"
         if label.isEmpty, !editable, role != "AXCell" { return nil }
         return Element(id: id, element: node, role: role, label: label, value: secure || !editable ? nil : text, terminalText: sample?.status, secure: secure,
-                       enabled: (attribute(node, kAXEnabledAttribute) as? Bool) ?? !checked,
+                       enabled: (get(kAXEnabledAttribute) as? Bool) ?? !checked,
                        frame: CGRect(x: (frame.minX - display.minX) / display.width, y: (frame.minY - display.minY) / display.height,
                                      width: frame.width / display.width, height: frame.height / display.height))
     }
@@ -154,6 +185,20 @@ nonisolated struct DesktopOutline {
         return AXUIElementCopyAttributeValue(node, name as CFString, &value) == .success ? value : nil
     }
 
+    /// What is asked of each element behind other work, but for its value.
+    private static let asked = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+                                kAXPlaceholderValueAttribute, kAXHelpAttribute, kAXEnabledAttribute, kAXChildrenAttribute]
+
+    /// Several attributes with one question. Each question waits until the app has time for it, which on a busy computer is long for one behind others. Nothing where the app didn't answer in time.
+    static func answers(_ node: AXUIElement, _ names: [String]) -> [String: AnyObject]? {
+        var values: CFArray?
+        let status = AXUIElementCopyMultipleAttributeValues(node, names as CFArray, AXCopyMultipleAttributeOptions(), &values)
+        guard status != .cannotComplete else { return nil }
+        guard status == .success, let values = values as? [AnyObject], values.count == names.count else { return [:] }
+        // What an element doesn't have comes back as an error in its place.
+        return Dictionary(uniqueKeysWithValues: zip(names, values).filter { !($0.1 is NSNull) && !(CFGetTypeID($0.1) == AXValueGetTypeID() && AXValueGetType($0.1 as! AXValue) == .axError) })
+    }
+
     static func element(_ node: AXUIElement, _ name: String) -> AXUIElement? {
         guard let value = attribute(node, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
@@ -162,8 +207,10 @@ nonisolated struct DesktopOutline {
     static func string(_ node: AXUIElement, _ name: String) -> String? { attribute(node, name) as? String }
 
     /// The element's frame in global display points (top-left origin), or nil once it is gone.
-    static func frame(of node: AXUIElement) -> CGRect? {
-        guard let position = attribute(node, kAXPositionAttribute), let size = attribute(node, kAXSizeAttribute),
+    static func frame(of node: AXUIElement) -> CGRect? { frame(position: attribute(node, kAXPositionAttribute), size: attribute(node, kAXSizeAttribute)) }
+
+    private static func frame(position: AnyObject?, size: AnyObject?) -> CGRect? {
+        guard let position, let size,
               CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero, extent = CGSize.zero
         guard AXValueGetValue(position as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }

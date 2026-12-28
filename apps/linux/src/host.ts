@@ -1382,15 +1382,16 @@ export class Host {
   /** Decision 0092: an answer to a card that waited on its own has its turn waiting or running in this chat. */
   answersWaiting(id: number) { return this.answers.has(id); }
   private async answerTurns(id: number) {
+    const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));
     for (let next = this.answers.get(id)?.[0]; next && !this.answersClosed; next = this.answers.get(id)?.[0]) {
-      while (this.profile.busy(id) && !this.answersClosed) await Bun.sleep(250);
+      while ((this.profile.busy(id) || approvals.scopeOpen(id)) && !this.answersClosed) await Bun.sleep(250);
       if (this.answersClosed) break;
       try {
         const result = await this.submitTask(false, id, next.text, [], { continuation: true, handoff: true }, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: next.title });
         if (result.outcome === "failed") this.logs.warning("handoff", `answer turn failed conversation=${id}: ${result.error}`);
       } catch (error) {
         // The person sent something in the same moment: wait for it, then try again.
-        if (this.profile.busy(id)) continue;
+        if (this.profile.busy(id) || approvals.scopeOpen(id)) continue;
         this.logs.warning("handoff", `answer turn not started conversation=${id}: ${describe(error)}`);
       }
       this.answers.get(id)?.shift();

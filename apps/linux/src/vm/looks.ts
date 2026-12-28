@@ -12,7 +12,8 @@ const reasons = ["locked", "bridge", "screen", "accessibility", "off", "old", "r
 export type Unseen = typeof reasons[number];
 /** `again`: how long until it can be tried again, where that is known. `from`: where what it saw came from, if that isn't public. */
 export type LookEnd = { result: Verdict; why?: Unseen; saw?: string; again?: number; from?: string[] };
-export type Sight = { app: { name: string; bundleID: string; pid: number }; title: string; text: string };
+/** `cut`: what stands between the start and the end of a long window is missing. */
+export type Sight = { app: { name: string; bundleID: string; pid: number }; title: string; text: string; cut?: true };
 /** `there`: what is there instead. */
 export type Missing = { why: Unseen; there?: string };
 export const isMissing = (value: Sight | Missing): value is Missing => "why" in value;

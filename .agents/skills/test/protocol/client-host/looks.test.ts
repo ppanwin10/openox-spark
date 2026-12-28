@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import { happenedNote, lastStep, unseenNote, whyUnseen, type Unseen, type Where } from "../../../../../apps/linux/src/vm/looks";
+import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
 import { FollowThroughRuns } from "../../../../../apps/linux/src/vm/follow-through";
 import { ScheduleStore, type Schedule } from "../../../../../apps/linux/src/vm/schedules-store";
 import { taskBinding } from "../../../../../apps/linux/src/vm/task-authorization";
@@ -13,7 +14,7 @@ import { ask, lastUser, macApp, notices, parsed, say, sinceUser, turn, words, ty
 import { items, lines } from "./fixtures/limits";
 import { desk, finish, finishing, lists, looked, looking, looks, ownOf, run, start } from "./fixtures/looks";
 
-// Decision 0300: each look is aimed at one place, which OpenOx reads by itself behind the person's work. It ends as met, not met or unknown, and what nobody could see is said (SEE-01–SEE-29).
+// Decision 0300: each look is aimed at one place, which OpenOx reads by itself behind the person's work. It ends as met, not met or unknown, and what nobody could see is said (SEE-01–SEE-31).
 const alone = { browser: false, name: "looks" };
 const at = (env: Record<string, string> = {}) => ({ ...desk, OPENOX_UNSEEN_TELL_MS: "0", ...env });
 const minute = 60_000, hour = 60 * minute;
@@ -373,6 +374,7 @@ test.if(process.platform === "darwin")("SEE-12 the Mac app finds the one place m
       // A title, whatever its case and spacing; words inside; two that fit; none; the only one there is; several and none named.
       picks: ["one 1", "one 0", "several 0,1", "none", "one 0", "several 0,1", "none"],
       // 1,000 lines: the first 100 and the last 200, in order. A short window is whole.
+      swept: [[1000, 1001, 10100, true, false], [295, 1001, 10100, true, true], [1000, 1001, 10100, true, false], [1000, 1001, 10100, true, false], [147, 1001, 2047, true, true]],
       kept: [300, "line 0", "line 99", "line 800", "line 999", true], whole: [3, false], says: [false, true, true], rows: [true, false], named: ["line 9", "line 500", "line 980"],
       // Terminal's own numbers for "ask first", "no" and "not running".
       access: ["allowed", "ask", "denied", "closed", "ask"],
@@ -587,7 +589,8 @@ test("SEE-19 Settings says how reading Terminal's tabs stands and, at the Mac, a
         await row.waitFor();
         expect([state, (await row.innerText()).includes(says), await button.count()]).toEqual([state, true, !look.phone && press ? 1 : 0]);
         if (!look.phone && press) { expect((await button.innerText()).trim()).toBe(press); const before = asked(); await button.click(); expect(await f.until(async () => asked(), value => value > before)).toBe(before + 1); }
-        await row.scrollIntoViewIfNeeded();
+        // The page is drawn anew when the rest of the settings arrives.
+        expect(await f.until(() => row.scrollIntoViewIfNeeded().then(() => true, () => false), done => done)).toBe(true);
         await shot(page, `see-settings-${state}-${look.name}`);
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -899,3 +902,49 @@ test("SEE-29 nothing is saved as over without what was seen: a restart in betwee
     expect(over).toEqual(over.map(row => { const [id] = row as [string]; return [id, "met", notes.get(id), false]; }));
   }, at(), alone);
 });
+
+test("SEE-30 an app that answers too slowly isn't taken for one without the place: nobody has seen it, and why is said; and a look is told when the middle of a window is missing", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), place: Place = { app: "GitHub Copilot", title: "GitHub Copilot", rows: ["Garden plan. Working."], says: ["Writing the plan"], slow: true }, mac = await macApp(f, { places: [place] });
+    mac.idle = 0;
+    const own = await made(f, model, chat, start({ name: "Garden plan", where: { app: "GitHub Copilot", named: "Garden plan" }, lookFor: "The garden plan has finished", then: "Tell the user." }));
+    expect(own).toMatchObject({ state: "watching", cannotSee: expect.stringContaining("it took too long") });
+    const seen = looks(model, [], "NOT YET: Working."), slow = await settled(f, own.id, 1);
+    expect([slow.watching, slow.looks, seen.looks]).toMatchObject([true, [{ result: "unknown", why: "failed", because: expect.stringMatching(/took too long\.$/), becauseZh: expect.stringMatching(/花的时间太长。$/) }], 0]);
+    // The assistant hears the same when it looks from the chat.
+    const [asked] = await ask(f, model, chat, [{ name: "ox_computer_observe", args: { app: "GitHub Copilot", window: "GitHub Copilot" } }]);
+    expect(asked).toContain("didn't answer in time, so nothing was read");
+    place.slow = false;
+    const told: boolean[] = [];
+    for (const cut of [true, false]) { place.cut = cut; await settled(f, own.id, told.length + 2); told.push(given(model).at(-1)!.includes("Only its start and its end are here")); }
+    expect([told, (await ownOf(f, own.id)).lastOutcome, seen.looks]).toEqual([[true, false], "not_met", 2]);
+  }, at({ OPENOX_UNSEEN_TELL_MS: "3600000" }), alone);
+}, 60_000);
+
+test("SEE-31 nothing is lost that is to start right after a reply, when the chat is free but the permissions of that request aren't closed yet: a last step, or what follows the person's answer to a card", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), places = sessions(), mac = await macApp(f, { places }), policy = Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state"));
+    mac.idle = 0;
+    /** What still belongs to the last request, for a second. */
+    const closing = async (chat: number) => {
+      await f.until(async () => policy.scopeOpen(chat), open => !open);
+      void policy.withTask(chat, crypto.randomUUID(), undefined, () => Bun.sleep(1_000));
+    };
+    for (const theirs of [false, true]) {
+      places[1]!.text = clearing;
+      const chat = await newChat(f), task = await made(f, model, chat, theirs ? wait() : cleanup());
+      places[1]!.text = report;
+      if (theirs) waitDone(model, () => say("56.7 GB are free now.")); else looks(model, [finish(true, free)], "", () => say("56.7 GB are free now."));
+      await closing(chat);
+      await run(f, task.id);
+      await f.until(async () => theirs ? await taskOf(f, task.id) : await ownOf(f, task.id), row => row.state === "completed" && row.lastOutcome === "met");
+      expect([theirs, await said(f, chat, "56.7 GB are free now."), lines(await view(f, chat))]).toEqual([theirs, 1, []]);
+      model.plan = undefined;
+    }
+    const chat = await newChat(f);
+    model.plan = request => lastUser(request).includes("Then the blue one.") ? say("The blue one it is.") : undefined;
+    await closing(chat);
+    f.host.handoffAnswered(chat, "Then the blue one.", "Which one?");
+    expect(await f.until(() => said(f, chat, "The blue one it is."), count => count > 0)).toBe(1);
+  }, at({ OPENOX_AWAY_TELL_MS: "60000" }), alone);
+}, 60_000);

@@ -185,7 +185,9 @@ final class DesktopAgent {
         /// A window on the desktop in use, through Accessibility.
         static func window(_ request: LookRequest) -> Answer {
             guard let app = NSRunningApplication(processIdentifier: request.pid) else { return Answer() }
-            let windows = DesktopOutline.windows(of: app), hidden = app.bundleIdentifier == TerminalTabs.bundleID ? windows.flatMap { LookPlace.hiddenTabs(in: $0.window) } : []
+            let windows = DesktopOutline.windows(of: app)
+            if windows.isEmpty, DesktopOutline.silent(request.pid) { return Answer(error: "slow") }
+            let hidden = app.bundleIdentifier == TerminalTabs.bundleID ? windows.flatMap { LookPlace.hiddenTabs(in: $0.window) } : []
             // A tab that isn't shown is there as well, so the one that is shown can't be taken for it.
             let titles = windows.map(\.title) + hidden
             var answer = Answer(titles: Array(titles.filter { !$0.isEmpty }.prefix(20)))
@@ -217,7 +219,9 @@ final class DesktopAgent {
                 let away = LookPlace.elsewhere(request.pid)
                 if !away.isEmpty, windows.isEmpty || away.contains(where: meant) { return Answer(titles: Array(away.prefix(20)), error: "elsewhere") }
                 if request.place, !windows.isEmpty {
-                    answer.error = "not_shown"
+                    // What wasn't read in time may be there all the same.
+                    let slow = read.values.contains(where: \.unread) || ContinuousClock.now >= end && read.count < min(windows.count, 6)
+                    answer.error = words != nil && slow ? "slow" : "not_shown"
                     answer.titles += read.values.flatMap(\.rows).prefix(20)
                 }
                 return answer

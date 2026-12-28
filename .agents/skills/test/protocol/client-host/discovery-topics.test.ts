@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
 import { callTool, lastUser, textOf, view, type Wire } from "./fixtures/held-model";
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { completions, openrouter } from "./fixtures/provider-fakes";
@@ -56,7 +58,9 @@ async function scripted(f: Fixture, untaggedBody?: string) {
   });
   const send = async (id: number, text: string) => {
     await f.json(`/api/conversations/${id}/messages`, "POST", { text });
-    expect(await f.until(() => view(f, id), row => !row.busy || row.pendingPrompt)).toMatchObject({ busy: false, error: null });
+    // What these cases submit themselves doesn't wait in the queue, so the last request has to be closed as well.
+    const open = () => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).scopeOpen(id);
+    expect(await f.until(() => view(f, id), row => !row.busy && !open() || row.pendingPrompt)).toMatchObject({ busy: false, error: null });
   };
   const chat = async (text: string, connection?: string, temporary = false) => {
     const { id } = await f.json<{ id: number }>("/api/conversations", "POST", { model: route(connection), temporary });

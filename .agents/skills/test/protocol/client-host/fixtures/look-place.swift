@@ -13,7 +13,18 @@ import Foundation
         }
         let picks = [pick("storage cleanup", titles), pick("running  TESTS", titles), pick("assistant", titles), pick("Tax return", titles), pick(nil, ["Only"]), pick(nil, titles), pick(nil, [])]
         let long = LookPlace.keep((0..<1_000).map { "line \($0)" }, limit: 300), short = LookPlace.keep(["a", "b", "c"], limit: 300)
+        // A window as a tree: ten parts with a hundred lines each. `first` and `last`: how many of its elements there is time for from the start, then from the end.
+        func swept(_ first: Int, _ last: Int, loop: Bool = false) -> [Any] {
+            var read = 0
+            let found = LookPlace.sweep(0, first: { read < first }, last: { read < first + last }) { node -> (item: Int?, children: [Int]) in
+                read += 1
+                return node == 0 ? (nil, (1...10).map { $0 * 1_000 }) : node % 1_000 == 0 ? (nil, (1...100).map { node + $0 }) : (node, loop ? [0, node - node % 1_000] : [])
+            }
+            return [found.items.count, found.items.first ?? -1, found.items.last ?? -1, found.items == Array(Set(found.items)).sorted(), found.cut]
+        }
         let result: [String: Any] = [
+            // All of it; its start and its end; both until they meet, with nothing twice; an element among its own descendants; only its start.
+            "swept": [swept(5_000, 0), swept(150, 150), swept(600, 5_000), swept(5_000, 0, loop: true), swept(150, 0)],
             "picks": picks,
             "kept": [long.items.count, long.items[0], long.items[99], long.items[100], long.items[299], long.cut],
             "whole": [short.items.count, short.cut],

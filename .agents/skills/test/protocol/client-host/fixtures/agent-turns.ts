@@ -57,8 +57,8 @@ type Reply = { ok: boolean; data?: unknown; error?: string; message?: string } |
 export const terminal = { name: "Terminal", bundleID: "com.apple.Terminal", pid: 202 };
 const apps = [terminal, { name: "Messages", bundleID: "com.apple.MobileSMS", pid: 303 }, { name: "WeChat", bundleID: "com.tencent.xinWeChat", pid: 404 }, { name: "Google Chrome", bundleID: "com.google.Chrome", pid: 505 }, { name: "GitHub Copilot", bundleID: "com.github.githubapp", pid: 606 }];
 /** Decision 0300: what the Mac app can tell from the rest: a window, a tab of Terminal that isn't the one shown (`tab`), or a window on another desktop (`desk`). `text`: what Terminal shows; `rows` and `says`: a list's rows and the words
- * in another app's window, in order. `before`: what has scrolled away. */
-export type Place = { app: string; title: string; text?: string; before?: string; rows?: string[]; says?: string[]; tab?: boolean; desk?: boolean };
+ * in another app's window, in order. `before`: what has scrolled away. `slow`: its app doesn't answer in time. `cut`: only the start and the end of it could be read. */
+export type Place = { app: string; title: string; text?: string; before?: string; rows?: string[]; says?: string[]; tab?: boolean; desk?: boolean; slow?: boolean; cut?: boolean };
 /** `text`: what Terminal shows. `draft`: what is typed in another app's message field, `shows`: what else its window says. `hold`: a command it never answers. `before`: what happens as each command arrives. `did`: the commands of these kinds so far. */
 type Mac = { places?: Place[]; tabs: "allowed" | "ask" | "denied"; app: typeof terminal; button: string; saved: boolean; idle: number; text: string; draft: string; shows: string[]; window: string; readable: boolean; hold: string; before?: () => void; commands: Command[];
   messages: { type: string; on?: boolean; background?: boolean; id?: string }[]; send(value: unknown): void; status(locked: boolean, saved?: boolean): void; did(...ops: string[]): Command[] };
@@ -92,8 +92,9 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     const own = mac.places!.filter(place => place.app === app.name), scripted = app === terminal && mac.tabs === "allowed", words = command.named ?? command.window;
     const open = own.filter(place => scripted || !isLocked && !place.tab && !place.desk), titled = words ? open.filter(place => has(place.title, words)) : open;
     const fits = titled.length || !command.named ? titled : open.filter(place => has(holds(place), words!));
+    if (!isLocked && own.some(place => place.slow)) return { ok: false, error: "slow" };
     if (command.place && fits.length > 1) return { ok: false, error: "several", message: titles(fits) };
-    if (fits[0]) return { ok: true, data: { app, window: { title: scripted ? fits[0].title : windowTitle(fits[0]) }, windows: open.map(place => place.title), elements: [...scripted ? [] : bar(fits[0]), ...contents(fits[0], command.earlier ? 20_000 : 4_000, command.earlier)], truncated: false } };
+    if (fits[0]) return { ok: true, data: { app, window: { title: scripted ? fits[0].title : windowTitle(fits[0]) }, windows: open.map(place => place.title), elements: [...scripted ? [] : bar(fits[0]), ...contents(fits[0], command.earlier ? 20_000 : 4_000, command.earlier)], truncated: fits[0].cut === true } };
     const away = own.filter(place => !open.includes(place)), meant = away.filter(place => !words || has(place.title, words));
     if (isLocked) return { ok: false, error: "locked" };
     if (meant.some(place => place.tab)) return { ok: false, error: "hidden_tab", message: titles(meant) };

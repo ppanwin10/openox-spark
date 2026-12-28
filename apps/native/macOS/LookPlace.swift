@@ -33,6 +33,36 @@ nonisolated enum LookPlace {
         return (Array(items.prefix(first)) + items.dropFirst(first).dropLast(last).filter(names).prefix(10) + items.suffix(last), true)
     }
 
+    /// Reads a tree from its start for as long as `first` allows, then for as long as `last` does from its end back to where that got: what a chat or a log says last stands last.
+    /// `cut`: something between the two wasn't read. Some apps report an element among its own descendants, so each one is read once.
+    static func sweep<Node: Hashable, Item>(_ root: Node, first: () -> Bool, last: () -> Bool, read: (Node) -> (item: Item?, children: [Node])) -> (items: [Item], cut: Bool) {
+        var known: [Node: [Node]] = [:], start: [Item] = [], full = false
+        func down(_ node: Node, _ depth: Int) {
+            guard !full, depth < 40, known[node] == nil else { return }
+            guard first() else { full = true; return }
+            let found = read(node)
+            known[node] = found.children
+            if let item = found.item { start.append(item) }
+            for child in found.children { down(child, depth + 1) }
+        }
+        down(root, 0)
+        guard full else { return (start, false) }
+        var end: [Item] = [], tried = Set<Node>(), over = false, met = false
+        func up(_ node: Node, _ depth: Int) {
+            guard !over, depth < 40, tried.insert(node).inserted else { return }
+            let children: [Node], item: Item?, before = known[node]
+            if let before { (children, item) = (before, nil) } else {
+                guard last() else { over = true; return }
+                (item, children) = read(node)
+            }
+            for child in children.reversed() { up(child, depth + 1) }
+            guard !over else { return }
+            if before != nil { (over, met) = (true, true) } else if let item { end.append(item) }
+        }
+        up(root, 0)
+        return (start + end.reversed(), !met)
+    }
+
     /// Titles of the app's windows that aren't on the desktop in use. macOS tells them only with Screen Recording.
     static func elsewhere(_ pid: pid_t) -> [String] {
         let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []

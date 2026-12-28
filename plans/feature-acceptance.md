@@ -4254,7 +4254,7 @@ A look at something the agent follows, or at what a person's wait is for. The Ma
 | SEE-09b | Follow-ups on a file, a page and a list. A look first reads something else: a file that isn't there, another site, the site's home page, a page that fails; then the right one. The model also tries the locked computer | Unknown for those, not met once the right one was read. The locked computer keeps no page from being read |
 | SEE-10 | "Can't tell" in several spellings, a plain line, an empty reply | Unknown for the first and the last, not met for a line |
 | SEE-11 | A task as version 65 left it, blind, with nine successes in its record | It is a follow-up that can look, its record says unknown, and it finds the tab by its name |
-| SEE-12 | The Mac app's choice of a place, a window of 1,000 lines, a list, macOS's answers about the permission | One place or none; first and newest lines; rows are kept |
+| SEE-12 | The Mac app's choice of a place, a window of 1,000 lines, also with time for a part of it, a list, macOS's answers about the permission | One place or none; first and newest lines, the end read before the middle; rows are kept |
 | SEE-13 | The line in the chat and the record, desktop English light and phone Chinese dark | What each look came to is readable, and looks within one minute have one time. The button is there only at the Mac, and goes once macOS has agreed |
 | SEE-13b | Each sentence on why something can't be seen, for Latin and Chinese names of the place and the computer | Complete in both languages. In Chinese a space stands only between Latin and Chinese letters and after a Latin full stop |
 | SEE-14 | The session finished and went straight on to other work, so its screen says Working all the time | The look is told what the last one saw and that going on to something else counts as finished |
@@ -4273,6 +4273,8 @@ A look at something the agent follows, or at what a person's wait is for. The Ma
 | SEE-27 | A window with 300 long paragraphs and the news in the last one | The look gets the news and the line with the name |
 | SEE-28 | The tab is renamed and another mentions its old name; a look that has read a file fills in a page, and asks for a card after it has happened; a line the person asked for can't be typed, then its tab is closed or the time is up | Gone, not the other one. Nothing is filled in. It has happened, whatever the card. The chat hears first that it happened, then what is left |
 | SEE-29 | A follow-up ends without a word, one with a message, and a person's wait; every version of the list that is saved meanwhile is read | None says that it is over without saying what was seen, so a restart in between loses nothing |
+| SEE-30 | The app answers too slowly to be read, as it is set up, at a look and when the assistant looks from the chat; then only the start and the end of its window could be read; then all of it | It is set up, and the assistant hears why it can't be seen. Unknown because it took too long, never "gone"; the model isn't asked. A look is told that the middle is missing, and only then |
+| SEE-31 | Right after a reply the chat is free, but the permissions of that request aren't closed yet. Just then a follow-up and a person's wait have come true, and the person answers a card | Each last step is done as if nothing were, and the answer gets its turn. Nothing says that a step failed |
 
 ## Computer health packet HLT (decision 0299; gate `OPENOX_COMPUTER_TRUST`, off with `OPENOX_COMPUTER_HEALTH=0`)
 
