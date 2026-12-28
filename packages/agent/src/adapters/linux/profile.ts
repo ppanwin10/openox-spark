@@ -64,7 +64,7 @@ import { ProfileSearch } from "./search";
 import { RunGuard, type RunLimit, type RunPause } from "./run-guard";
 import { localMessageEntry, marksOf, messageContent, originalReply, ProfileMessageActions, reactedSources, storeMarks, type MessageMark, type MessageSubmission, type RetainedInput } from "./message-actions";
 import { deliveryNote, isReplyNote, joinsRequest, replyNoteContent, steerContent, steerKind } from "./steer";
-import { arrived, isRemark, onlyKeeps, sinceTheirWords, stepUse, unanswered } from "./shown";
+import { arrived, hadBefore, isRemark, onlyKeeps, sinceTheirWords, stepUse, unanswered } from "./shown";
 import { messageActionLimits, reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
 import { chatContextOwner, contextExcerpt, ownsChatContext, defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
 import { resolveLookupFollowup, stockReply, type LookupScope } from "./public-lookup";
@@ -1453,19 +1453,20 @@ export class LinuxProfile {
       const { evidenceMode: mode, guard } = this.live(id);
       if (!this.sending.has(id) || !personal(this.origins.get(id)) || mode === "public" || mode === "routing" || guard?.stopped || guard?.pausing || this.options.functions?.goalTask?.(id)) return undefined;
       // A summary the Host wrote meanwhile isn't the person's message.
-      return sinceTheirWords((await this.entries(this.reference(id), 200)).filter(displayed).flatMap(entry => entry.model!.filter(message => message.role !== "system")));
+      const messages = (await this.entries(this.reference(id), 200)).filter(displayed).flatMap(entry => entry.model!.filter(message => message.role !== "system"));
+      return { since: sinceTheirWords(messages), before: hadBefore(messages) };
     };
     return [hook(GenerationTask, { onYield: async (answer, api) => {
       if (answer.content.some(part => part.type === "text" && part.text.trim())) return;
-      const request = await mine(api.conversationId), missing = request && unanswered(request);
-      return missing ? { continue: replyNoteContent(missing.has) } : undefined;
+      const request = await mine(api.conversationId), missing = request && unanswered(request.since);
+      return missing ? { continue: replyNoteContent(missing.has, request.before) } : undefined;
     } }), hook(ToolTask, { afterTool: async (call, result, api) => {
       const steps = stepsOf(result.details);
       if (call.parent || !onlyKeeps(call, steps)) return;
       const request = await mine(api.conversationId);
       if (!request) return;
-      const { words, open } = arrived(request, [[call.id, steps]]);
-      return { ...result, output: [...result.output ?? [], deliveryNote(words.at(-1) ?? "", open)] };
+      const { words, fresh } = arrived(request.since, [[call.id, steps]]);
+      return { ...result, output: [...result.output ?? [], deliveryNote(words.at(-1) ?? "", !fresh.length, request.before)] };
     } })];
   }
 
@@ -2192,15 +2193,15 @@ export class LinuxProfile {
       if (cached?.at === at && cached.scope === scope) { if (cached.line) lines.push(`- ${when(at)} · ${cached.line}`); continue; }
       let line = "";
       try {
-        const blocks = await this.recentBlocks(item.id, scope) as unknown as { kind: { type: string; text?: string; run?: string; items?: { text?: string }[] } }[];
+        const blocks = await this.recentBlocks(item.id, scope) as unknown as { kind: { type: string; text?: string; run?: string; items?: { text?: string; silent?: boolean }[] } }[];
         const newest = [...blocks].reverse();
         const request = newest.find(block => block.kind.type === "userText" || this.options.personalInitiative && block.kind.run === "scheduled");
         if (this.options.personalInitiative && request?.kind.type !== "userText") continue;
         const answer = newest.find(block => block.kind.type === "agentContent" && (block.kind.items ?? []).some(part => part.text?.trim()));
         const asked = (request?.kind.text ?? "").replace(/\s+/g, " ").trim();
-        const text = (answer?.kind.items ?? []).map(part => part.text ?? "").join(" ")
+        const text = (answer?.kind.items ?? []).map(part => part.silent ? "" : part.text ?? "").join(" ")
           .replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
-        if (asked || text) line = `You asked: "${(asked || (scope ? "" : item.title)).slice(0, 100)}" · I answered: ${text.slice(0, 220)}`;
+        if (asked || text) line = `You asked: "${(asked || (scope ? "" : item.title)).slice(0, 100)}"${text ? ` · I answered: ${text.slice(0, 220)}` : ""}`;
       } catch (error) { this.options.onReport?.(error); continue; }
       this.recentLines.set(item.id, { at, scope, line });
       if (line) lines.push(`- ${when(at)} · ${line}`);
@@ -3429,8 +3430,9 @@ export class LinuxProfile {
         live.error = error;
         return { outcome: "failed", error };
       }
-      // Decision 0302: the person's own request comes to all they can read of it, not to an epilogue.
-      const reply = this.options.clearStatus === true && personal(origin) && arrived(sinceTheirWords(result.messages)).words.join("\n\n")
+      // Decision 0302: the person's own request comes to what they can read of it since its last step, not to an epilogue or a plan.
+      const read = this.options.clearStatus === true && personal(origin) ? arrived(sinceTheirWords(result.messages)) : undefined;
+      const reply = read && (read.fresh.length ? read.fresh : read.words).join("\n\n")
         || last.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
       const error = assistantError(last);
       if (error) {

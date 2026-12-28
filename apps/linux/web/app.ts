@@ -446,8 +446,9 @@ function showOriginal(source: string) {
   const scroller = transcriptRoot?.parentElement;
   if (scroller) {
     leaveEnd();
-    // Below the name, which covers the top of the chat. At once: until a smooth move has begun the list still counts as at its newest message, and a reply being written would keep it there.
-    scroller.scrollTop = Math.max(0, target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - Math.max(48, presenceCover(scroller) + 20));
+    // Where a chat's first message stands: clear of the name, a card, a notice and the fade at the top. At once: until a smooth move has begun the list still counts as at its newest message, and a reply being written would keep it there.
+    const clear = Math.max(48, parseFloat(getComputedStyle(transcriptRoot!).paddingTop));
+    scroller.scrollTop = Math.max(0, target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - clear);
     updateJump();
   }
   flash(target);

@@ -1881,7 +1881,8 @@ test("Hand-back cards HO-12 (decision 0076) on a phone the sign-in card waits af
       const card = page.getByTestId("pending-page");
       await card.waitFor({ timeout: 15_000 });
       await page.getByText("then tap Hand back", { exact: false }).waitFor({ timeout: 10_000 });
-      const status = language === "en" ? "Waiting for you" : "等你操作";
+      // In the language of their message, whatever the interface has (decision 0302).
+      const status = "Waiting for you";
       await page.waitForFunction(text => document.querySelector('[data-testid="agent-presence-status"]')?.textContent === text, status, { timeout: 10_000 });
       expect(await page.locator('[data-testid="working"]').count()).toBe(0);
       await page.waitForFunction(label => document.querySelector('[data-testid="send"]')?.getAttribute("aria-label") === label, language === "en" ? "Send" : "发送", { timeout: 5_000 });

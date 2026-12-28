@@ -4280,6 +4280,13 @@ What the chat shows of a request, and what a reply answers. The model is scripte
 | QS-36 | This iPhone: an answer, then the card that asks for a computer | The answer is a message |
 | QS-37 | A contract that failed and a calendar that worked, both through a service; lists in Chinese style; a request without any step that ends silently | Both are listed; a list is no remark; the line |
 | QS-38 | Short words beside a script that only notes something down; the count of turns after a hidden question | Found by the search; not counted |
+| QS-39 | A full reply beside a file being saved, then an end without a word; the same with a goal after it; a reply beside next steps to tap, or beside a note that broke before it began | Shown once. The agent is told what they have and may end there, or write what is missing. After the last two nothing is asked |
+| QS-40 | A reply, then something the person adds while the agent works, whose answer is lost; the same where nothing had been said before | Asked for the answer to that, with the beginning of what they had. Where they had nothing, the note says so |
+| QS-41 | A plan beside a look at the agent's own goals, then nothing | Asked for the answer |
+| QS-42 | A long plan and a short outcome; a full reply beside a file being saved | The notification says the outcome; in the second case the reply |
+| QS-43 | One file can't be saved, another is; the same file is saved at the second try; another tool does something again | The first stays listed. The second try takes its place. The third says nothing about it |
+| QS-44 | A chat without a reply; then a new chat | The new one is told what was asked, not the line as the agent's answer |
+| QS-45 | A result with the Host's note; a page that begins like it | Only the note is taken out |
 | QS-S1–S5 | iPhone Simulator: a request with remarks; one whose reply is lost and one without any; a reply to a message and to a remark; the first filmed; the line in the box and a message far up | As QS-20, QS-06, QR-02, QR-04, QS-23 and QR-10 |
 | QR-01 | Reply to a formatted message; × | One line of plain words over the box. Taken back, nothing is quoted |
 | QR-02 | Send it; reload | The same line above the bubble. No fields, signs or links. The agent is given the quote as before |
@@ -4295,6 +4302,9 @@ What the chat shows of a request, and what a reply answers. The model is scripte
 | QR-12 | After an edit, which goes on in a chat of its own; fetched with what stands around it | The line leads to the original there |
 | QR-13 | A card waits at the chat's end, or was just answered there | The chat stays at the original, whatever changes below |
 | QR-14 | A message quotes one of another chat; the same after an edit | The line leads to that other chat |
+| QR-15 | A wide window, with the agent's panel closed and open, which takes the name away | The original's first line can be read, not in the fade |
+| QR-16 | The card of a running command over the chat; the computer is away | It comes to rest below both |
+| QR-17 | A Host without the app's layout | It comes to rest below the agent's picture and the fade |
 
 ## Speaking packet STT (decision 0301; gate `OPENOX_LOCAL_SPEECH`)
 

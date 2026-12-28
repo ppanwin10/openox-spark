@@ -13,11 +13,13 @@ export function isSteerMessage(message: Message): boolean {
   return words?.type === "text" && note?.type === "text" && note.text === steerNote;
 }
 
-const noteHead = "(From OpenOx, not from the person.) ", resultHead = "(Note from OpenOx: ";
+const noteHead = "(From OpenOx, not from the person.) ";
 const beginning = (text: string) => { const letters = Array.from(text.replace(/\s+/g, " ").trim()); return `“${letters.slice(0, 80).join("")}${letters.length > 80 ? "…" : ""}”`; };
-/** Decision 0302: what the Host asks the agent, once, when a request would end without the word the person waits for; `has`: the last they have heard. It is part of the request, and nobody but the agent sees it. */
-export const replyNoteContent = (has = "") => [{ type: "text" as const, text: noteHead + (has
-  ? `All they have from you is ${beginning(has)}. They don't know what came of what you did after that: your last message was empty, and whatever you wrote beside a tool call since hasn't reached them. Write them the outcome now, complete in itself, `
+/** Decision 0302: what the Host asks the agent, once, when a request would end without the word the person waits for; `has`: the last they have heard, `before`: the last they had heard when they added to the request. It is part of the request, and nobody but the agent sees it. */
+export const replyNoteContent = (has = "", before = "") => [{ type: "text" as const, text: noteHead + (has
+  // It may have said everything before its last step. Only the agent knows, so it isn't made to say it twice.
+  ? `All they have from you is ${beginning(has)}. Your last message was empty, and whatever you wrote beside a tool call since hasn't reached them. If that is your complete reply, end here without another word. Otherwise write what they are still missing now, `
+  : before ? `They have what you wrote before their last message, ${beginning(before)}, but no answer to that message: your last one was empty, and whatever you wrote beside a tool call since hasn't reached them. Answer it now, without repeating what they have, `
   : "They haven't received a reply. They only see your last message, and it was empty; whatever you wrote before or beside a tool call hasn't reached them. Write your complete reply to them now, ")
   + "in the language of their message. Don't mention this note, and don't call any tools." }];
 /** A person's own message is one string, a reply to a message has two parts, and so does a steer, so none of them can have this shape. */
@@ -27,10 +29,19 @@ export function isReplyNote(message: Message): boolean {
   return note?.type === "text" && note.text.startsWith(noteHead);
 }
 /** Decision 0302: what the Host adds to the result of the agent's own bookkeeping: whether its words have reached the person, and which. It is for the agent alone, so whoever reads the result leaves it out. */
-export const deliveryNote = (has: string, open: boolean) => ({ type: "text" as const, text: resultHead + (has && !open
-  ? `the person has what you wrote: ${beginning(has)}. If that is your complete reply, end here without another word.)`
-  : `whatever you wrote with this call hasn't reached the person${has ? `; all they have is ${beginning(has)}` : ""}. When all steps are done, write your complete reply as your last message.)`) });
-export const ownResult = <T extends { type: string }>(content: readonly T[]) => content.filter(part => !(part.type === "text" && (part as unknown as { text: string }).text.startsWith(resultHead)));
+export const deliveryNote = (has: string, open: boolean, before = "") => ({ type: "text" as const, text: `(Note from OpenOx: ${!has
+  ? before ? "nothing you wrote since their last message has reached the person. When all steps are done, answer it completely in your last message."
+    : "whatever you wrote with this call hasn't reached the person. When all steps are done, write your complete reply as your last message."
+  : open ? `all the person has from you is ${beginning(has)}; whatever you wrote beside a tool call since hasn't reached them. Finish all steps first. If that is your complete reply, end without another word; otherwise write what they are still missing as your last message.`
+  : `the person has what you wrote: ${beginning(has)}. If that is your complete reply, end here without another word.`})` });
+/** Every form of that note, whatever it quotes. */
+const deliveryNotes = [deliveryNote("", false), deliveryNote("", false, "\0"), deliveryNote("\0", true), deliveryNote("\0", false)]
+  .map(({ text }) => new RegExp(`^${text.split("\0").map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".{0,81}")}$`, "u"));
+/** A result without the Host's own note at its end. What a page or a file says stays, even if it begins like one. */
+export const ownResult = <T extends { type: string }>(content: readonly T[]) => {
+  const last = content.at(-1) as { type: string; text?: string } | undefined;
+  return content.slice(0, last?.type === "text" && deliveryNotes.some(note => note.test(last.text ?? "")) ? -1 : undefined);
+};
 /** Whether a user message belongs to the request before it instead of beginning one. */
 export const joinsRequest = (message: Message) => isSteerMessage(message) || isReplyNote(message);
 

@@ -5,7 +5,7 @@ import { newChat, view } from "./fixtures/held-model";
 import { ask, script, useTeller, type Teller } from "./fixtures/telling";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
-// Decision 0302: a reply shows what it answers (QR-01–QR-14).
+// Decision 0302: a reply shows what it answers (QR-01–QR-17).
 const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
 const withModel = (work: (f: Fixture, teller: Teller) => Promise<void>, extra: Record<string, string> = on) => fixture(async f => work(f, await useTeller(f)), extra, { name: "reply-quote" });
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
@@ -19,6 +19,20 @@ const replyTo = async (page: Page, words: string, touch = false) => {
   await page.getByTestId("reply-source").waitFor();
 };
 const send = async (page: Page, text: string) => { await page.getByTestId("composer-input").fill(text); await page.getByTestId("send").click(); await page.getByTestId("user-message").filter({ hasText: text }).waitFor(); };
+/** Once the chat has come to rest: whether the original's first line is clear of everything that covers or fades the top, and near it or in view as a whole. */
+const rests = async (page: Page, words: string, how: string) => {
+  await page.waitForTimeout(300);
+  const { below, whole } = await page.evaluate(async words => {
+    const list = document.querySelector('[data-testid="transcript"]')!.parentElement!; let last = -1;
+    for (let still = 0; still < 6;) { await new Promise(done => setTimeout(done, 50)); still = list.scrollTop === last ? still + 1 : 0; last = list.scrollTop; }
+    const box = [...document.querySelectorAll('[data-testid="agent-message"]')].find(node => node.textContent!.includes(words))!.querySelector(".bubble, .message-text")!.getBoundingClientRect(), { top } = box;
+    const covers = [...document.querySelectorAll(".app-presence, .agent-presence, .connection-pill, .run-card:not([hidden]), [data-testid=search-anchor-status]")].map(node => node.getBoundingClientRect().bottom), style = getComputedStyle(list);
+    const fade = parseFloat(/rgb\(0, 0, 0\) ([\d.]+)px/.exec(style.maskImage || style.webkitMaskImage)?.[1] ?? "0");
+    return { below: Math.round(top - Math.max(...covers, list.getBoundingClientRect().top + fade)), whole: box.bottom <= document.querySelector(".composer")!.getBoundingClientRect().top + 2 };
+  }, words);
+  await shot(page, `quote-rest-${how.replaceAll(" ", "-")}`);
+  expect({ how, below: below >= 0 && (below < 120 || whole) ? "can be read" : below }).toEqual({ how, below: "can be read" });
+};
 const answerWith = "**测试**都过了：\n\n- 共 `81` 项，详见 [报告](https://example.com/report)。\n- 明天上线。";
 
 test("QR-01 the message box shows one line of what is being answered, in plain words, with × to take it back", async () => {
@@ -29,7 +43,8 @@ test("QR-01 the message box shows one line of what is being answered, in plain w
       await replyTo(page, "都过了", !!options.touch);
       const bar = page.getByTestId("reply-draft"), line = page.getByTestId("reply-source");
       expect(await line.innerText()).toBe("测试都过了： 共 81 项，详见 报告。 明天上线。");
-      const size = await line.evaluate(node => ({ height: node.getBoundingClientRect().height, line: parseFloat(getComputedStyle(node).lineHeight), bar: node.closest("[data-testid=reply-draft]")!.getBoundingClientRect().height }));
+      const size = await page.evaluate(() => { const [bar, node] = ["reply-draft", "reply-source"].map(id => document.querySelector(`[data-testid=${id}]`)!) as [Element, Element];
+        return { height: node.getBoundingClientRect().height, line: parseFloat(getComputedStyle(node).lineHeight), bar: bar.getBoundingClientRect().height }; });
       expect(size.height).toBeLessThan(size.line * 1.6 + 26); expect(size.bar).toBeLessThanOrEqual(56);
       await shot(page, `quote-box-${width}`);
       await page.getByTestId("reply-cancel").click();
@@ -200,33 +215,19 @@ test("QR-10 under an iPhone's status bar the original comes to rest where it can
     await f.until(() => view(f, id), value => !value.busy);
     const page = await opened(f, id, 390, { touch: true, language: "zh" });
     const statusBar = async () => { await page.addStyleTag({ content: ":root { --app-safe-top: 59px !important }" }); await page.waitForTimeout(300); };
-    /** Once the chat has come to rest: how far the original's first line is below everything that covers or fades the top, and whether it is near it or in view as a whole. */
-    const rests = async (how: string) => {
-      await page.waitForTimeout(300);
-      const { below, whole } = await page.evaluate(async words => {
-        const list = document.querySelector('[data-testid="transcript"]')!.parentElement!; let last = -1;
-        for (let still = 0; still < 6;) { await new Promise(done => setTimeout(done, 50)); still = list.scrollTop === last ? still + 1 : 0; last = list.scrollTop; }
-        const box = [...document.querySelectorAll('[data-testid="agent-message"]')].find(node => node.textContent!.includes(words))!.querySelector(".bubble, .message-text")!.getBoundingClientRect(), { top } = box;
-        const covers = [...document.querySelectorAll(".app-presence, [data-testid=search-anchor-status]")].map(node => node.getBoundingClientRect().bottom), style = getComputedStyle(list);
-        const fade = parseFloat(/rgb\(0, 0, 0\) ([\d.]+)px/.exec(style.maskImage || style.webkitMaskImage)?.[1] ?? "0");
-        return { below: Math.round(top - Math.max(...covers, list.getBoundingClientRect().top + fade)), whole: box.bottom <= document.querySelector(".composer")!.getBoundingClientRect().top + 2 };
-      }, words);
-      await shot(page, `quote-rest-${how.replaceAll(" ", "-")}`);
-      expect({ how, below: below >= 0 && (below < 120 || whole) ? "can be read" : below }).toEqual({ how, below: "can be read" });
-    };
     await statusBar();
     await page.getByTestId("sent-quote").tap();
-    await rests("sent");
+    await rests(page, words, "sent");
     await page.getByTestId("scroll-bottom").tap(); await page.waitForTimeout(700);
     await replyTo(page, words, true);
     await page.getByTestId("reply-source").tap();
-    await rests("box");
+    await rests(page, words, "box");
     await page.getByTestId("reply-cancel").tap();
     // The page holds only the chat's end, as with a long one.
     await page.route(url => url.pathname === `/api/conversations/${id}`, async route => { const response = await route.fetch(), whole = await response.json(); await route.fulfill({ response, json: { ...whole, blocks: whole.blocks.slice(-4) } }); });
     await page.reload(); await page.getByTestId("sent-quote").waitFor(); await statusBar();
     await page.getByTestId("sent-quote").tap();
-    await rests("fetched");
+    await rests(page, words, "fetched");
     await page.context().close();
   });
 }, 120_000);
@@ -337,3 +338,63 @@ test("QR-14 a quote of a message in another chat leads to that chat, after an ed
     await page.context().close();
   });
 }, 60_000);
+
+test("QR-15 on a wide window the original's first line can be read as well, with the agent's panel open, where the name isn't over the chat, and with it closed", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "测试怎么样", [["都过了。"]]);
+    for (let n = 0; n < 6; n++) await ask(f, teller, `第 ${n} 个问题`, [[`第 ${n} 个回答。`, `\n\n${"说明。".repeat(400)}`]], id);
+    const short = await ask(f, teller, "还有吗", [["没有了，都在上面。"]], id), words = "没有了，都在上面";
+    for (let n = 6; n < 9; n++) await ask(f, teller, `第 ${n} 个问题`, [[`第 ${n} 个回答。\n\n${"说明。".repeat(400)}`]], id);
+    const source = short.shown.blocks.findLast((block: any) => block.kind.type === "agentContent").kind.items[0].source as string;
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "那就明天发", requestId: crypto.randomUUID(), reply: (await view(f, id)).messageActions.targets[source].ref });
+    await f.until(() => view(f, id), value => !value.busy);
+    const page = await opened(f, id, 1280, { language: "zh" });
+    expect(await page.locator(".app-presence").isVisible()).toBe(true);
+    await page.getByTestId("sent-quote").click();
+    await rests(page, words, "wide");
+    await page.getByTestId("scroll-bottom").click(); await page.waitForTimeout(700);
+    await page.getByTestId("agent-presence-avatar").click();
+    await page.locator(".app-presence").waitFor({ state: "hidden" });
+    await page.getByTestId("sent-quote").click();
+    await rests(page, words, "wide with the panel");
+    await page.context().close();
+  });
+}, 120_000);
+
+test("QR-16 the original comes to rest below what lies over the top of the chat: the card of a running command, and the notice that the computer is away", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "测试怎么样", [["都过了。"]]);
+    for (let n = 0; n < 5; n++) await ask(f, teller, `第 ${n} 个问题`, [[`第 ${n} 个回答。\n\n${"说明。".repeat(120)}`]], id);
+    const shown = await view(f, id), words = "第 2 个回答", source = shown.blocks.find((block: any) => block.kind.items?.[0]?.text?.startsWith(words)).kind.items[0].source as string;
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "那就明天发", requestId: crypto.randomUUID(), reply: shown.messageActions.targets[source].ref });
+    await f.until(() => view(f, id), value => !value.busy);
+    const page = await opened(f, id, 390, { touch: true, language: "zh" });
+    // The page's own card, as it is while a command runs.
+    const card = (shown: boolean) => page.locator(".run-card").evaluate((node, shown) => { (node as HTMLElement).hidden = !shown; }, shown);
+    await card(true);
+    await page.getByTestId("sent-quote").tap();
+    await rests(page, words, "with a card");
+    await card(false);
+    await page.getByTestId("scroll-bottom").tap(); await page.waitForTimeout(700);
+    await page.context().setOffline(true);
+    await page.locator(".connection-pill").waitFor({ timeout: 25_000 });
+    await page.getByTestId("sent-quote").tap();
+    await rests(page, words, "away");
+    await page.context().close();
+  }, { ...on, OPENOX_SAFE_SPACE: "1", OPENOX_FOLDER_ACCESS: "1", OPENOX_CODING_WORK: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1" });
+}, 90_000);
+
+test("QR-17 without the app's layout the original comes to rest below the agent's picture and the fade as well", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "测试怎么样", [["都过了。"]]);
+    for (let n = 0; n < 5; n++) await ask(f, teller, `第 ${n} 个问题`, [[`第 ${n} 个回答。\n\n${"说明。".repeat(120)}`]], id);
+    const shown = await view(f, id), words = "第 2 个回答", source = shown.blocks.find((block: any) => block.kind.items?.[0]?.text?.startsWith(words)).kind.items[0].source as string;
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "那就明天发", requestId: crypto.randomUUID(), reply: shown.messageActions.targets[source].ref });
+    await f.until(() => view(f, id), value => !value.busy);
+    const page = await opened(f, id, 390, { touch: true, language: "zh" });
+    expect(await page.evaluate(() => [!!document.querySelector(".app-presence"), !!document.querySelector(".chat-stage > .agent-presence")])).toEqual([false, true]);
+    await page.getByTestId("sent-quote").tap();
+    await rests(page, words, "old layout");
+    await page.context().close();
+  }, { ...on, OPENOX_MUSE_APP_SHELL: "0", OPENOX_AGENT_PRESENCE: "1" });
+}, 90_000);
