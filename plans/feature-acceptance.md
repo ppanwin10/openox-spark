@@ -4288,6 +4288,7 @@ What the chat shows of a request, and what a reply answers. The model is scripte
 | QS-44 | A chat without a reply; then a new chat | The new one is told what was asked, not the line as the agent's answer |
 | QS-45 | A result with the Host's note; a page that begins like it | Only the note is taken out |
 | QS-46 | Short words beside a page the agent shows; a message it sends along the way, then nothing; a step on which the Host noted something | The words are its reply. The message counts as one the person has: the agent is asked with it, and no line says that nothing came. The Host's note is no word of the agent's |
+| QS-47 | A test passes, then fails; a contract is saved but not sent, then something else is saved; two jobs whose English labels get the same plain one; a file refused in one folder and saved in another | Each failure stays in the list, beside what worked. Only the last is told by what worked: it is the same file |
 | QS-S1–S5 | iPhone Simulator: a request with remarks; one whose reply is lost and one without any; a reply to a message and to a remark; the first filmed; the line in the box and a message far up | As QS-20, QS-06, QR-02, QR-04, QS-23 and QR-10 |
 | QR-01 | Reply to a formatted message; × | One line of plain words over the box. Taken back, nothing is quoted |
 | QR-02 | Send it; reload | The same line above the bubble. No fields, signs or links. The agent is given the quote as before |

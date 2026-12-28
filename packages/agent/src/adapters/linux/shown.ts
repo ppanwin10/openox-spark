@@ -172,15 +172,17 @@ export function listedCalls(calls: readonly ShownCall[], language?: Words): (str
     const main = does.filter(part => part.use === "do").at(-1) ?? does.at(-1) ?? saw[0] ?? looked[0] ?? parts[0];
     const label = says(call.purpose, main) ? call.purpose : [main, ...does, ...looked].find(part => part?.purpose && says(part.purpose, part))?.purpose
       ?? plainLabel(main?.name ?? call.name, places[0] ?? main?.at, main?.use ?? "do", language === "zh" || !language && /\p{Script=Han}/u.test(call.purpose) ? "zh" : "en", call.args.action === "type");
-    return { label, again: again.test(call.purpose), names: new Set(parts.map(part => part.name)), files: new Set(does.flatMap(part => part.at && !part.failed ? [part.at] : [])), lost: new Set(does.flatMap(part => part.at && part.failed ? [part.at] : [])), places: places.map(place => place.toLowerCase()), saw: saw.length > 0,
+    const broken = parts.filter(part => part.failed);
+    return { label, own: call.purpose, again: again.test(call.purpose), names: new Set(parts.map(part => part.name)), broken: new Set((broken.length ? broken : parts).map(part => part.name)), files: new Set(does.flatMap(part => part.at && !part.failed ? [part.at] : [])), lost: new Set(does.flatMap(part => part.at && part.failed ? [part.at] : [])), places: places.map(place => place.toLowerCase()), saw: saw.length > 0,
       // A script that called nothing worked something out; one that only sent a message has shown it.
       use: does.length || !parts.length && !call.steps.length && !internal.test(call.purpose) ? "do" : looked.length ? "look" : parts.some(part => part.use === "move") ? "move" : "own",
       search: does.length > 0 && does.every(part => searches.test(part.name)), failed: call.failed || (does.length ? does.at(-1)!.failed : looked.length > 0 && !saw.length) };
   });
-  /** What failed and then worked is told by what worked: the same thing again, or another try with the same tool. Which files it was about tells another try from another job; without any, the agent's own "again" does. */
+  /** What failed and then worked is told by what worked: the same thing by the agent's own name for it, or another try ("again") with the tool that failed, both for the same files where they name some, in whatever folder; or each of the files saved later. Anything else is another job. */
   const settled = (call: (typeof read)[number], index: number) => {
-    const worked = read.slice(index + 1).filter(later => !later.failed), same = worked.filter(later => [...call.names].some(name => later.names.has(name)));
-    return worked.some(later => later.label === call.label) || same.some(later => later.again && !(call.lost.size && later.files.size))
+    const worked = read.slice(index + 1).filter(later => !later.failed), same = worked.filter(later => [...call.broken].some(name => later.names.has(name)));
+    const title = (file: string) => file.split("/").at(-1), forIts = (files: ReadonlySet<string>) => !call.lost.size || !files.size || [...call.lost].every(file => [...files].some(other => title(other) === title(file)));
+    return worked.some(later => later.own === call.own && forIts(later.files)) || same.some(later => later.again && forIts(later.files))
       || call.lost.size > 0 && [...call.lost].every(file => same.some(later => later.files.has(file)));
   };
   const seen = new Set<string>(), labels = new Set<string>();
@@ -189,11 +191,13 @@ export function listedCalls(calls: readonly ShownCall[], language?: Words): (str
     const fresh = call.saw && (!looked || call.places.some(place => !seen.has(place)));
     if (call.saw) looked = true;
     for (const place of call.places) seen.add(place);
-    if (!call.label || labels.has(call.label)) return undefined;
+    // Said already, unless it came out differently.
+    const told = `${call.failed} ${call.label}`;
+    if (!call.label || labels.has(told)) return undefined;
     // A look or a search that failed for good shows in the reply, if it matters.
     if (call.failed && (call.use !== "do" || call.search || settled(call, index))) return undefined;
     if (call.use !== "do" && !(call.use === "look" && fresh) || call.search && searched && call.again) return undefined;
-    labels.add(call.label);
+    labels.add(told);
     searched ||= call.search;
     return call.label;
   });

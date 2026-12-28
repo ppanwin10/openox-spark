@@ -760,3 +760,29 @@ test("QS-46 short words beside a page the agent shows are its reply, and a messa
   expect(unanswered(typed.flatMap(row => row.model as any[]))).toEqual({ has: [] });
   expect(said({ blocks: transcript(typed, { steps: new Map(), quiet: true }).blocks })).toEqual(["这次没有收到回复。可以再问一句。"]);
 }, 60_000);
+
+test("QS-47 a failure stays in the list unless the same job worked later: not hidden by an earlier success, by another part of its script, or by a plain label that fits both", async () => {
+  const { transcript } = await import(`${dir}/transcript`), { stepUse } = await import(`${dir}/shown`);
+  type Part = [name: string, state: string, path?: string];
+  /** Each listed step with its outcome. */
+  const shown = (...calls: [purpose: string, failed: boolean, ...parts: Part[]][]) => { const { blocks } = transcript([person("把合同存好，发给王总"), ...calls.flatMap(([purpose, failed, ...parts]) => { const id = `q${++count}`;
+    return [agent([[id, "execute", { purpose, source: "" }]]), result(id, "execute", parts.map(([name, state, path]) => ({ ...step(name, purpose, state), ...path ? stepUse(name, { path, content: "" }) : {} })), failed)]; }), agent(["好了。"])], { steps: new Map(), quiet: true }) as { blocks: any[] };
+    return blocks.filter(block => block.kind.type === "thinking").flatMap(block => block.kind.trace.entries).flatMap((entry: any) => entry.invocation && !entry.invocation.quiet ? [`${"failed" in entry.invocation.outcome ? "✗" : "✓"} ${entry.invocation.label ?? entry.invocation.purpose}`] : []); };
+  const write = "ox.fs.write", send = "ox.service.invoke", run = "ox.code.run";
+  // It worked, and then it didn't; and then it did after all.
+  expect(shown(["跑测试", false, [run, "ok"]], ["跑测试", true, [run, "error"]])).toEqual(["✓ 跑测试", "✗ 跑测试"]);
+  expect(shown(["跑测试", false, [run, "ok"]], ["跑测试", true, [run, "error"]], ["跑测试", false, [run, "ok"]])).toEqual(["✓ 跑测试"]);
+  // Saved, but not sent: saving something else says nothing about that.
+  expect(shown(["保存合同并发给王总", true, [write, "ok"], [send, "error"]], ["再保存会议记录", false, [write, "ok"]])).toEqual(["✗ 保存合同并发给王总", "✓ 再保存会议记录"]);
+  // Two jobs whose labels are in another language get the same plain one.
+  expect(shown(["Save the contract", true, [write, "error"]], ["Save the minutes", false, [write, "ok"]])).toEqual(["✗ 保存文件", "✓ 保存文件"]);
+  expect(shown(["保存文件", true, [write, "error", "合同.md"]], ["保存文件", false, [write, "ok", "记录.md"]])).toEqual(["✗ 保存文件", "✓ 保存文件"]);
+  // Two files, and the second time only one of them.
+  expect(shown(["保存两份", true, [write, "error", "合同.md"], [write, "error", "记录.md"]], ["保存两份", false, [write, "ok", "合同.md"]])).toEqual(["✗ 保存两份", "✓ 保存两份"]);
+  // The script broke after its last step: another try is one with the same tools.
+  expect(shown(["保存合同", true, [write, "ok"]], ["再保存一次合同", false, [write, "ok"]])).toEqual(["✓ 再保存一次合同"]);
+  // Refused in one folder, saved in another: the same file.
+  expect(shown(["保存合同", true, [write, "error", "/mounts/desk/合同.md"]], ["重新保存合同", false, [write, "ok", "合同.md"]])).toEqual(["✓ 重新保存合同"]);
+  // The same job by other means.
+  expect(shown(["发给王总", true, [send, "error"]], ["发给王总", false, ["ox.computer.act", "ok"]])).toEqual(["✓ 发给王总"]);
+}, 30_000);
