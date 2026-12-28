@@ -14,9 +14,10 @@ export const say = (text: string) => new Response(`data: ${JSON.stringify({ id: 
   + `data: ${JSON.stringify({ id: "said", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
 export const parsed = (text: string) => { try { return JSON.parse(text) as Record<string, any>; } catch { return { error: text } as Record<string, any>; } };
 
-export type Card = { title: string; prompt: string; options: string[] };
-/** The person writes `text`; the model makes these calls in turn. Every approval card is answered with `answers`, in order; one more than that fails the test. `meanwhile`: what happens while a card waits. Gives each call's result, and the cards. */
-export async function turn(f: Fixture, model: Model, chat: number, calls: Step[], answers: string[] = [], text = words, meanwhile?: () => void) {
+/** `detail`: what is folded on the card. `zh`: its words in Chinese, where the Host gives them. */
+export type Card = { title: string; prompt: string; options: string[]; detail?: string; zh?: string };
+/** The person writes `text`; the model makes these calls in turn. Every approval card is answered with `answers`, in order; one more than that fails the test; `undefined` is one that is answered elsewhere, as `seen` does. `meanwhile`: what happens while a card waits, `seen`: what to look at then. Gives each call's result, and the cards. */
+export async function turn(f: Fixture, model: Model, chat: number, calls: Step[], answers: (string | undefined)[] = [], text = words, meanwhile?: () => void, seen?: () => Promise<void>) {
   const before = model.plan, own = (request: { messages: Wire[] }) => lastUser(request).includes(text), cards: Card[] = [];
   let next = 0;
   model.plan = request => own(request) ? next < calls.length ? callTool(calls[next]!.name, { purpose: "Set it up", ...calls[next++]!.args }) : undefined : before?.(request);
@@ -26,11 +27,13 @@ export async function turn(f: Fixture, model: Model, chat: number, calls: Step[]
       if (Date.now() > end) throw new Error(`The reply never ended after ${next} of ${calls.length} calls.`);
       const shown = await view(f, chat), card = shown.pendingPrompt as { id: string; prompt: string; options: string[] } | null | undefined;
       if (card) {
-        const answer = answers[cards.length];
-        if (answer === undefined) throw new Error(`Asked for approval: ${card.prompt}`);
-        cards.push({ title: card.prompt.split("\n")[0]!, prompt: card.prompt, options: card.options });
+        const answer = answers[cards.length], elsewhere = cards.length < answers.length && answer === undefined;
+        if (answer === undefined && !elsewhere) throw new Error(`Asked for approval: ${card.prompt}`);
+        const kind = (shown.blocks as { kind: { type: string; detail?: string; translated?: Record<string, Record<string, string>> } }[]).findLast(block => block.kind.type === "confirm")?.kind;
+        cards.push({ title: card.prompt.split("\n")[0]!, prompt: card.prompt, options: card.options, ...kind?.detail ? { detail: kind.detail } : {}, ...kind?.translated ? { zh: card.prompt.split("\n").slice(2).map(line => kind.translated!["zh-Hans"]![line] ?? line).join("\n") } : {} });
+        await seen?.();
         if (meanwhile) { meanwhile(); await Bun.sleep(150); }
-        await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer });
+        if (!elsewhere) await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer });
         await f.until(() => view(f, chat), value => value.pendingPrompt?.id !== card.id);
       } else if (!shown.busy && next === calls.length) break;
     }
@@ -77,7 +80,10 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     if (command.op === "observe") return { ok: true, data: { app: mac.app, window: { title: mac.window }, display: { width: 1440, height: 900 }, elements: area(500), truncated: false } };
     // As the Mac app does, the lock's new state follows its answer.
     if (command.op === "unlock" || command.op === "lock") { setTimeout(() => mac.status(command.op === "lock"), 10); return { ok: true, data: { locked: command.op === "lock" } }; }
-    if (command.op === "act") { if (command.action === "type") { if (mac.app === terminal) mac.text += command.text; else mac.draft += command.text; } else if (command.key === "Enter" && mac.app !== terminal) mac.draft = ""; return { ok: true, data: { app: mac.app, window: { title: mac.window }, changed: true } }; }
+    if (command.op === "act") { if (command.action === "type") { if (mac.app === terminal) mac.text += command.text; else mac.draft += command.text; } else if (command.key === "Enter" && mac.app !== terminal) mac.draft = "";
+      // What stands at a shell's prompt goes with ⌃U and ⌃C.
+      else if (mac.app === terminal && ["Control+u", "Control+c"].includes(command.key!)) mac.text = mac.text.replace(/^(\S+@\S+ \S+ [%$#] ).*$(?![\s\S])/m, "$1");
+      return { ok: true, data: { app: mac.app, window: { title: mac.window }, changed: true } }; }
     return { ok: false, error: "failed", message: "Unknown command." };
   };
   socket.addEventListener("message", event => {

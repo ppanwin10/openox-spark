@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "../../../../../lib.ts";
 import { Host } from "../../../../../../apps/linux/src/host";
+import { machine } from "../../../../../../apps/linux/src/machine";
 import { startServer } from "../../../../../../apps/linux/src/server";
 import type { Browser, Page } from "../../../../../../apps/linux/node_modules/playwright-core";
 import { browse, fakeProviders, native, probes, type Handler, type Hit } from "./provider-fakes";
@@ -22,6 +23,8 @@ export type Fixture = {
 };
 
 export const shots = process.env.OPENOX_TEST_ARTIFACTS;
+/** However busy or full the computer is that runs the tests, theirs is fine, unless a test says otherwise (decision 0299). */
+machine.read = async () => process.env.OX_TEST_MACHINE ? JSON.parse(await readFile(process.env.OX_TEST_MACHINE, "utf8")) : { free: 200e9, total: 500e9, load: 0.2, memory: "ok", heat: "ok" };
 export async function duplex(page: Page, echo = true) {
   page.setDefaultTimeout(9_000);
   await page.evaluate(protectedTrack => {

@@ -50,7 +50,7 @@ struct TaskViews {
             return content
         }
         func until(line: Int = #line, _ condition: () async throws -> Bool) async throws {
-            for _ in 0..<400 {
+            for _ in 0..<1_000 {
                 window.contentView?.layoutSubtreeIfNeeded()
                 if try await condition() { return }
                 try await Task.sleep(for: .milliseconds(30))

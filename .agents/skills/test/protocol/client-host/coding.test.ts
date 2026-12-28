@@ -799,6 +799,54 @@ mac("CR-32 a waiting run card stays in full above the message box when WebKit pu
 // The plan's Run, Away and Safety cases (CW-01 to CW-16, coding-work-plan.md) are mapped onto the tests that cover them in plans/feature-acceptance.md (packet CW); the cases below had none.
 const ran = (command: string, more = "") => `await ox.code.run({ purpose: "Run it", folder: "Project", command: ${JSON.stringify(command)}${more} }).then(value => value, error => ({ error: error.code }))`;
 
+mac("TRC-09 in a shared folder too, a command that only looks and everyday work there run without a card; what deletes, or can't be judged, asks, and so does everything once the person chose Ask", async () => {
+  await coding(async ({ f, home, cards, run }) => {
+    const { out } = await run(`${call("ls -la && cat readme.txt | head -3")} out.a = r.exitCode; { ${call("mkdir -p notes && echo x > notes/new.txt")} out.b = r.exitCode; } { ${call("rm notes/new.txt")} out.c = r.exitCode; } { ${call("node src/main.js")} out.d = r.exitCode; }`);
+    expect(out).toEqual({ a: 0, b: 0, c: 0, d: 0 });
+    expect(cards.map(card => JSON.parse(card.detail!).command)).toEqual(["rm notes/new.txt", "node src/main.js"]);
+    expect(existsSync(join(home, "Project/notes/new.txt"))).toBe(false);
+    const kept = (await f.json<any>("/api/approvals/history")).records.filter((row: any) => row.action === "ox.code.run");
+    expect(kept.map((row: any) => [row.decision, row.scope]).toSorted()).toEqual([["allowedByPolicy", "fallback"], ["allowedByPolicy", "fallback"], ["approved", "once"], ["approved", "once"]]);
+    await f.json("/api/permissions", "PUT", { scope: "action", id: "ox.code.run", policy: "ask" });
+    await run(`${call("ls")} out.a = r.exitCode;`);
+    expect(cards).toHaveLength(3);
+  }, { OPENOX_COMPUTER_USE: "1", OPENOX_COMPUTER_TRUST: "1" });
+  await coding(async ({ cards, run }) => { await run(`${call("ls")} out.a = r.exitCode;`); expect(cards).toHaveLength(1); });
+}, 180_000);
+
+mac("HLT-14 in a shared folder too, a build waits while the computer isn't up to it, and a command that is filling the disk is stopped and says so; its temporary files are on record only while it runs", async () => {
+  const { machine } = await import("../../../../../apps/linux/src/machine"), read = machine.read, gb = 1e9;
+  let now = { free: 40 * gb, total: 500 * gb, load: 0.3, memory: "ok" as const, heat: "ok" as const };
+  machine.read = async () => ({ ...now });
+  process.env.OX_TEST_HEALTH_MS = "50";
+  try {
+    await coding(async ({ f, cards, run }) => {
+      const { out } = await run(`${call("npm test")} out.a = r; { ${call("ls")} out.b = r.exitCode; }`);
+      expect([out.a.error, out.a.message.startsWith("unavailable: Only 8% of this computer's space is free, so npm test wasn't started."), out.b, cards]).toEqual(["unavailable", true, 0, []]);
+      // Or while they were asked about it.
+      now = { ...now, free: 60 * gb };
+      const { out: asked } = await run(`${call("npm install left-pad")} out.r = r;`, card => { now = { ...now, free: 40 * gb }; return card.options[0]!; });
+      expect([asked.r.message, cards.splice(0).length]).toEqual([expect.stringContaining("Only 8% of this computer's space is free, so npm install left-pad wasn't started."), 1]);
+      now = { ...now, free: 60 * gb };
+      const going = run(`${call("node -e 'setTimeout(() => {}, 60000)'")} out.r = r;`);
+      const recorded = await f.until(() => f.host.health!.made.list(), items => items.length > 0);
+      expect(recorded.map(item => item.what)).toEqual(["A command's temporary files"]);
+      await Bun.sleep(400); now = { ...now, free: 40 * gb };
+      const { out: filled } = await going;
+      expect(filled.r).toMatchObject({ stopped: true });
+      expect(filled.r.output).toContain("[OpenOx stopped it: it was filling the disk (20 GB so far).");
+      expect(filled.r.durationMs).toBeLessThan(20_000);
+      expect(await f.host.health!.made.list()).toEqual([]);
+      // What couldn't be removed stays on record.
+      now = { ...now, free: 60 * gb };
+      await run(`${call('mkdir -p "$TMPDIR/a/b" && chmod 500 "$TMPDIR/a"')} out.r = r;`);
+      const [left] = await f.host.health!.made.list();
+      expect([left?.what, existsSync(left!.path!)]).toEqual(["A command's temporary files", true]);
+      Bun.spawnSync(["/bin/chmod", "-R", "u+w", left!.path!]); await rm(left!.path!, { recursive: true });
+    }, { OPENOX_COMPUTER_USE: "1", OPENOX_COMPUTER_TRUST: "1" });
+  } finally { machine.read = read; delete process.env.OX_TEST_HEALTH_MS; }
+}, 120_000);
+
 mac("CW-02 \"Approve for this task\" lets the rest of that request's plain commands run without asking, but not one that wants the internet, and the next request asks again", async () => {
   await coding(async ({ f, cards, results, begin, settle, watch, script }) => {
     const id = await begin(`out.first = (${ran("echo one")}).exitCode; out.second = (${ran("echo two")}).exitCode; out.net = (${ran("echo net", ", network: true")}).error;`);

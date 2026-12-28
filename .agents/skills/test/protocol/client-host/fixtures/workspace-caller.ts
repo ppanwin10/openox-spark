@@ -22,7 +22,7 @@ export async function workspaceCaller(work: string, name: "workspace-client" | "
 }
 
 /** The Mac app's own windows and views, mounted by a program out of sight. */
-export async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection" | "workspace-interruption" | "workspace-unseen" | "workspace-opening" | "workspace-tasks" | "portable-images") {
+export async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection" | "workspace-interruption" | "workspace-unseen" | "workspace-opening" | "workspace-tasks" | "workspace-card" | "portable-images") {
   const build = async (...args: string[]) => {
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
       "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
@@ -35,7 +35,7 @@ export async function macWorkspaceCaller(work: string, name: "workspace-main" | 
     for (const file of await readdir(base)) if (file.endsWith(".swift")) sources.push(join(base, file));
   }
   // Only a debug build takes the storage that goes with the program.
-  await build(...(["workspace-main", "workspace-opening", "workspace-tasks"].includes(name) ? ["-D", "DEBUG"] : []), "-D", "OX_NATIVE_WORKSPACE", "-enable-testing", "-module-name", "WorkspaceApp",
+  await build(...(["workspace-main", "workspace-opening", "workspace-tasks", "workspace-card"].includes(name) ? ["-D", "DEBUG"] : []), "-D", "OX_NATIVE_WORKSPACE", "-enable-testing", "-module-name", "WorkspaceApp",
     "-emit-module", "-emit-library", "-whole-module-optimization", ...sources, "-o", join(work, "libWorkspaceApp.dylib"));
   // Beside the program, as in the app: its words in the other language.
   const words = Bun.spawn(["xcrun", "xcstringstool", "compile", join(ROOT, "apps/native/Shared/Localizable.xcstrings"), "--output-directory", work], { stderr: "inherit" });

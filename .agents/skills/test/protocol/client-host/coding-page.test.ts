@@ -26,6 +26,20 @@ async function withFolders(work: (f: Fixture, home: string) => Promise<void>, ex
 const open = (f: Fixture, width: number, options: { language?: "en" | "zh"; dark?: boolean; touch?: boolean }) => f.open(f.mac, width, { ...options, hash: "#/settings/services" });
 const row = (page: Page, folder: string) => page.locator(`[data-testid=folder-row][data-folder=${folder}]`);
 
+test("TRC-12 where commands that only look and everyday work run without a card, the folder page says so, in both languages", async () => {
+  await withFolders(async f => {
+    for (const [language, note, hint] of [["en", "It asks before one that deletes something or that it can’t judge", "Read and edit: it can also save new files here and run commands here (it asks before it deletes)"], ["zh", "会删除内容或看不出会做什么的命令，运行前会先问你", "可读可编辑：还可以把新文件存到这里，并在这里运行命令（删除前会先问你）"]] as const) {
+      const page = await open(f, 1280, { language });
+      await page.getByTestId("folders-settings").waitFor();
+      expect(await text(page, "folders-commands-note")).toContain(note);
+      await page.getByTestId("folder-add").click();
+      await page.locator("[data-testid=folder-entry]").first().waitFor();
+      expect(await page.locator("label.folder-access").nth(1).innerText()).toBe(hint);
+      await page.context().close();
+    }
+  }, { OPENOX_CODING_WORK: "1", OPENOX_COMPUTER_USE: "1", OPENOX_COMPUTER_TRUST: "1" });
+}, 60_000);
+
 test("CR-20 with the coding gate on, Settings says the agent may run commands, in which folders, and the picker says it too; in both languages", async () => {
   await withFolders(async f => {
     const page = await open(f, 1280, {});

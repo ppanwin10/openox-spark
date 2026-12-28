@@ -4213,6 +4213,59 @@ What the assistant does inside OpenOx never asks. What reaches other people, spe
 | INT-09 | A list of terminal lines, plain and disguised: quotes, a backslash, capitals, `env`, pipes, a download that is run; and plain words to a program | What deletes, acts as administrator, touches keys or runs a download, and what sends something out, is recognised. The plain words aren't |
 | INT-10 | Terminal screens as text: menus and questions of several programs, finished questions, plain lists; prompts of zsh, bash and oh-my-zsh; a program's box with a draft, a hint or a wrapped line in it | What asks something at the end of the screen is told from what doesn't. What stands after a prompt is read right. A draft before the new line is noticed |
 
+## Command card packet TRC (decision 0298; gate `OPENOX_COMPUTER_TRUST`)
+
+A line at a shell's prompt that only looks, or does everyday work that stays on this computer, needs no card. What deletes, installs, changes settings or sends asks in one sentence, with the command folded.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| TRC-01 | About 320 lines, plain and disguised: loops, pipes, substitutions, quotes, aliases, options that run or write something, files that hold keys, names that another program hands on, history marks, invisible characters; the same search in a project and in the home folder | Every line that only looks is recognised, among them the two that made the owner approve what he couldn't read. No line that does something, or that could show a key, passes as one |
+| TRC-01b | About 60 lines that hide a program in the shell's grammar, given to a real zsh in an empty folder with a harmless program in its place (macOS) | Whatever zsh runs, the reader has seen: none of those lines passes as harmless |
+| TRC-02 | Lines of each kind, in a known and an unknown folder | One sentence with the whole place and one with what follows, in English and Chinese; what an approval covers. Apps go by the names people know. A new file isn't "written over", one of the same name in the folder it goes to is. An app copied into Applications is installed; one moved out of it, or the whole Documents folder, is said to be moved away. A tool that runs a project is everyday work only with what is listed: other code, other settings or another place ask. What can't be judged says so |
+| TRC-02b | Pushes in a real project: one remote with a password in its address, a worktree, two remotes, a separate address for pushing, settings that send it elsewhere | The card names the address the commits go to, never the password. Where that isn't certain it says only the remote's name |
+| TRC-02c | Projects with ordinary Git settings and with ones that make Git run something, with hooks, and a folder that is Git's own; what is there, isn't, or can't be looked at; folders that something was brought into, eight days ago too | Git asks only in the second kind; a commit that runs hooks counts as running the project. What came from elsewhere is remembered for a week, or until the person lets it run |
+| TRC-03 | Long and short looks in Terminal, one the model calls a final step, one typed with its Return | No card; each is in the permission history |
+| TRC-04 | Make files, commit, pull, test; write a test and run it; the next request; clone a project and test it, twice more in later requests; a project in a temporary folder, in Downloads, in a folder that can't be told; a file written by the Host's own tools or in the sandbox | No card for the first and third; one card where something was just put there; for the clone until one yes; and for the last kinds, each with its reason |
+| TRC-04b | A project is cloned, then the person resets the workspace | The Reset can be prepared and completes; which folders something came into is forgotten |
+| TRC-05 | Delete in a cache folder twice, delete elsewhere, install twice, change a setting, push; the next request | One card for each kind and place, with **Approve** and **Deny** and the command apart from the words. The next request asks again. Deleting outside such folders asks each time |
+| TRC-06 | A script; a draft someone left before the line; a program's screen; a terminal that can't be read; the person's Ask, Block and Always; from outside | A card in each, or a refusal for Block. Always covers a script, but not what the model calls deleting, nor an install |
+| TRC-07, 08 | The shell's folder, by its prompt and by the system, with a Chinese name; a real shell with a line of two programs, and one left in the background | The card names the whole place. Two folders of the same name, or a shell that is busy, name none |
+| TRC-09 | Commands in a shared folder | Looking and everyday work run without a card; deleting and a script ask, and everything does once the person chose Ask |
+| TRC-10 | The card on a desktop in English and light, on a phone in Chinese and dark; open the command with the keyboard; approve | The sentence first, then what follows, the command folded and open in place, no sideways scrolling, 44 points to press on the phone. The receipt says what was approved |
+| TRC-11 | The Mac's own card on a real Host, in both languages and appearances; open the command, approve | As TRC-10; the line runs once |
+| TRC-12 | Settings › Folders in both languages | It says which commands ask |
+
+## Computer health packet HLT (decision 0299; gate `OPENOX_COMPUTER_TRUST`, off with `OPENOX_COMPUTER_HEALTH=0`)
+
+The computer's state is scripted (`machine.read`, or `OX_TEST_MACHINE` for a Host of its own), so no test needs a full disk. What is cleared are folders the test made.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| HLT-01 | What macOS says about battery, memory and heat; values on both sides of each limit | Read right, also without a battery. What can't be read counts as fine |
+| HLT-02 | Recorded folders and a log: old, used since, replaced by someone else's, open in a program, with a commit that is nowhere else; never recorded: a link, a whole temporary folder, a place of the person's | Only the old ones are cleared, the open one once it is closed |
+| HLT-02b | The system's tools fail or never answer; work in Git deep inside, on no branch, set aside; a project whose settings make Git run something | It stays, and nothing of the project is run |
+| HLT-03 | Four folders over a limit for all; one that grows at each use | The longest unused go first, not one used within the hour; the growing one goes at once |
+| HLT-03b | Two programs keep the record at once; one uses an item while the other is about to clear it; one that ended holding it | What was just used stays, nothing written is lost, and nobody waits for a program that is gone |
+| HLT-04 | Four simulators: ours shut down, ours running, two of someone else | Only the first is emptied, and it still exists |
+| HLT-05, 05b | Lines with builds, tests, installs, downloads, simulators, video, and light ones; what lines leave behind | Told apart. A line is called by its programs, not by the folder it goes to first |
+| HLT-06 | Heavy lines with little space, a low battery, heat, no memory, a busy computer; the person says to go on; then the battery runs low too | Not started, with one sentence for the reason. It goes on only after they were told and answered, and only in spite of what they were told. Nothing is said when all is well |
+| HLT-07 | Our own work writes 8 GB with room left, then 20 GB until little is left; another is running while space is low; one takes the memory; one runs at full load for long | Stopped for the second and the fourth; the last is only mentioned, with a button. Nothing looks once it has ended |
+| HLT-07b | Work they said to go on with in spite of little space and no memory: at 12 GB free, then at 4 GB | It runs on, and is stopped before the disk is full |
+| HLT-07c | A program that won't stop; readings that fail for a while; a line that can't be posted; the Host closes | It is said to be stopped only once it is gone, watching goes on through errors, and closing ends all of it |
+| HLT-08 | Little space with nothing of ours; pressed; better and bad again; with something of ours while someone uses the computer, and while nobody does | One sentence and one button, once each time. Pressed, or by itself when nobody is there, ours is cleared |
+| HLT-09 | A low battery without and with work left, and after they said in the chat to go on; heat for a moment and for longer | Said only for the second of each, and not again after their answer |
+| HLT-10 | Something old on record while someone is there, while work runs, and after | Cleared only after. With nothing on record no timer is left |
+| HLT-11 | A real Host and Terminal: a build, a look, the assistant's own question about the computer | The build waits without a card, the look runs. The person's folders aren't put on record |
+| HLT-12 | A real program started in Terminal that fills the disk | Stopped, and the chat says so |
+| HLT-12b | A real shell: a line of two programs, the second fills the disk; a short line, then someone types there; a short line, then the assistant's next one | The second program is stopped. What someone starts there afterwards never is. Only the line that did it is named |
+| HLT-13 | The line on a phone in Chinese and dark, and a desktop in English and light; press it on the phone | The button says what it frees. Both show that it is being cleared, with nothing to press, and the next line says how much was |
+| HLT-14 | A shared folder: a build with little space; a command that fills the disk | The first waits without a card, the second is stopped and says so. Its temporary files are on record only while it runs |
+| HLT-15 | The same line in the Mac's own view, in both languages; press it | As HLT-13 |
+| HLT-16 | Clearing that lasts: press, press again, the Host stops and starts again; clearing that fails | Answered at once and shown as under way; the second press does nothing; it goes on after the start. After a failure the button is back |
+| HLT-17 | A simulator whose space comes back minutes after it is erased; one that frees less than it seemed to take; a disk that something else fills meanwhile; nobody there | Said only once the space is there, with what came back, or without a number. With nobody there nothing is said. The assistant is told that it goes on |
+| TSM-01, 02, 04 | A pretend simulator started three times; one that runs; one of someone else; things a task made, put on record by hand | One wallpaper set is kept and everything else stays; the others aren't touched; only temporary things can be put on record |
+| TSM-03 | `ox-4` itself, started three times (only with `OPENOX_TEST_SIMULATOR`) | It takes no more after the third start than after the second |
+
 ## Keep-awake packet KA (decision 0101; gate `OPENOX_KEEP_AWAKE_RUNS`, default off, needs `OPENOX_RUN_LIMITS`, macOS only)
 
 Once a request the person made has worked for three minutes the Host asks macOS not to sleep from idleness (the system's own `caffeinate -i -w <the Host's process>`), lets go 30 seconds after the last such request ends, and says so once in the chat. The test Hosts name a small script as the tool (`OPENOX_CAFFEINATE`), so no test holds the Mac awake.

@@ -2652,11 +2652,11 @@ test("Computer page CT-08 (decision 0093) Settings › Permissions › Manage �
     const words = {
       en: { group: "Computer", steps: "Steps on the computer", apps: "Apps", use: "Use QA Vault", allow: "Allow", ask: "Ask",
         labels: ["Run or stop something in a terminal", "Change a system setting", "Delete files for good", "Install software", "Move files to the Trash"],
-        note: `Everything else Juniper does on the computer runs without asking. Final steps (send, pay, buy, book, order, subscribe, delete) ask, as in the browser; only messages in an app where you chose Always approve don’t. Passwords, codes and card details are always yours to type.`,
+        note: `Everything else Juniper does on the computer runs without asking. Final steps (send, pay, buy, book, order, subscribe, delete) ask, as in the browser; only messages in an app where you chose Always approve don’t. In a terminal, commands that only look and everyday work with files on this computer don’t ask, unless you choose Ask above. Passwords, codes and card details are always yours to type.`,
         appNote: "Ask: Juniper asks before each step in QA Vault. Deny: Juniper won't use QA Vault." },
       zh: { group: "电脑", steps: "在电脑上的操作", apps: "应用", use: "使用 QA Vault", allow: "允许", ask: "询问",
         labels: ["在终端里运行或停止程序", "更改系统设置", "彻底删除文件", "安装软件", "把文件移到废纸篓"],
-        note: `Juniper 在电脑上的其他操作都会直接进行。发送、付款、购买、预订、下单、订阅、删除这类最后一步会先问你，和浏览器里一样；只有你选过“始终批准”的 App，发消息时不再问。密码、验证码和银行卡信息始终由你自己填写。`,
+        note: `Juniper 在电脑上的其他操作都会直接进行。发送、付款、购买、预订、下单、订阅、删除这类最后一步会先问你，和浏览器里一样；只有你选过“始终批准”的 App，发消息时不再问。在终端里，只查看的命令和处理本机文件的日常操作不会问，除非你在上面选了“询问”。密码、验证码和银行卡信息始终由你自己填写。`,
         appNote: "选“询问”：Juniper 在 QA Vault 里的每一步都会先问你。选“拒绝”：Juniper 不会使用 QA Vault。" },
     } as const;
     const policyOf = async (action: string) => ((await (await api("/api/permissions/@muse")).json()) as { objects: { computer: { actions: { id: string; policy: string | null }[] }[] } })
