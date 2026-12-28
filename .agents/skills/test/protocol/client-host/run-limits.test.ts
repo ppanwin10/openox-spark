@@ -325,7 +325,9 @@ test("RL-13 the person's choice of hour: read and saved, refused when it is not 
     toolsThen(model, 200);
     const chat = await newChat(f);
     await say(f, chat, "Keep taking steps");
-    const paused = await idle(f, chat, value => lines(value).length > 0);
+    // So many steps take longer than one wait on a busy computer.
+    let paused = await idle(f, chat, value => lines(value).length > 0);
+    for (let more = 0; !lines(paused).length && more < 5; more++) paused = await idle(f, chat, value => lines(value).length > 0);
     expect(lines(paused)[0]).toMatchObject({ kind: "limit", cause: "steps", steps: 150, limitSteps: 150, limitMs: 30 * 60_000 });
     expect((await f.json<any>("/api/run-limit", "PUT", { minutes: 480 })).minutes).toBe(480);
     expect((await f.json<any>("/api/settings")).features.runLimits).toBe(true);

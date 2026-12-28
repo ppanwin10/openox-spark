@@ -13054,6 +13054,7 @@ test("File tools FT-05 with rich pages a reply's saved files show as file cards 
       expect(box.height).toBeGreaterThanOrEqual(56);
       expect(box.width).toBeLessThanOrEqual(Math.min(420, width));
       await page.locator(".inline-image img").first().waitFor();
+      await page.locator(".inline-image img").first().evaluate(image => (image as HTMLImageElement).decode());
       expect(await page.locator(".inline-image img").first().evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(300);
       if (theme === "light" && width === 1280) for (const [index, magic] of [[0, "PK"], [1, "PK"], [2, "%PDF"]] as const) {
         const href = await cards.nth(index).getAttribute("href");
@@ -13298,6 +13299,7 @@ test("Settings ST-01..04 with rich pages Settings has Muse's 10 pages; Search an
           await page.getByTestId("browser-settings").waitFor();
           const tabs = await page.locator(".settings-tabs [data-testid^=settings-tab-]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-testid")!.replace("settings-tab-", "")));
           expect(tabs).toEqual(["general", "browser", "services", "secrets", "permissions", "security", "data", "voice", "help", "legal"]);
+          await page.getByTestId("browser-search").getByText("Automatic").waitFor();
           expect(await page.getByTestId("browser-search").textContent()).toContain("Automatic");
           if (out) await page.screenshot({ path: join(out, `st-${theme}-${width}-browser.png`), animations: "disabled" });
           for (const [row, pageID] of [["browser-search", "web-search-settings"], ["browser-shopping", "shopping-settings"]] as const) {

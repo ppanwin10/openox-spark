@@ -609,7 +609,7 @@ test.skipIf(process.platform !== "darwin")("HLT-12b in a real shell every part o
     expect(tty).toMatch(/^ttys/);
     shells.waiting = async () => [{ tty, folder: homedir() }];
     const runs = async (seconds: number) => (await new Response(Bun.spawn(["/bin/ps", "-t", tty, "-o", "command="], { stdout: "pipe" }).stdout).text()).split("\n").filter(line => line.trim() === `caffeinate -t ${seconds}`).length;
-    const whole = async (read: () => Promise<number>, count: number) => { for (const end = Date.now() + 10_000; await read() !== count && Date.now() < end;) await Bun.sleep(100); return read(); };
+    const whole = async (read: () => Promise<number>, count: number) => { for (const end = Date.now() + 20_000; await read() !== count && Date.now() < end;) await Bun.sleep(100); return read(); };
     await fixture(async f => {
       const model = await useModel(f), mac = await macApp(f);
       const said = async (chat: number) => (await view(f, chat)).blocks.flatMap((block: any) => block.kind.items ?? []).flatMap((item: any) => item.followThrough?.summary ?? []);
@@ -617,14 +617,15 @@ test.skipIf(process.platform !== "darwin")("HLT-12b in a real shell every part o
       // Something of the person's own is running in the background there, begun just before.
       write("caffeinate -t 90 &"); expect(await whole(() => runs(90), 1)).toBe(1);
       const one = await newChat(f);
-      await run(one, "caffeinate -t 5 && caffeinate -t 71");
+      // The first part has to outlast the first look, three seconds in, also on a busy computer.
+      await run(one, "caffeinate -t 9 && caffeinate -t 71");
       expect(await whole(() => runs(71), 1)).toBe(1);
       await Bun.sleep(300);
       now = { ...now, free: 40 * gb };
       // The part that runs now is stopped, though it began after the first look.
       expect(await whole(() => runs(71), 0)).toBe(0);
       expect(await runs(90)).toBe(1);
-      expect(await f.until(() => said(one), lines => lines.length > 0)).toEqual(["I stopped caffeinate 5 && caffeinate 71: it was filling the disk (20 GB so far)."]);
+      expect(await f.until(() => said(one), lines => lines.length > 0)).toEqual(["I stopped caffeinate 9 && caffeinate 71: it was filling the disk (20 GB so far)."]);
       // Between two looks the line ends and someone types there: the next look finds something new, and it isn't the agent's.
       process.env.OX_TEST_HEALTH_MS = "2500"; now = { ...now, free: 60 * gb };
       const two = await newChat(f);

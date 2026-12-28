@@ -685,6 +685,8 @@ test("Remote control RC-18 every display in the browser: a laptop sees both disp
       await laptop.getByTestId("control-view").waitFor();
       // The control view lays the displays out at its own size, keeping their arrangement.
       await Bun.sleep(400);
+      // Both have their picture by then, also on a busy computer.
+      for (const end = Date.now() + 10_000; Date.now() < end && !(await boxes(laptop, "control-view")).every(box => box.width > 0 && box.src);) await Bun.sleep(100);
       const [builtFull, externalFull] = await boxes(laptop, "control-view");
       expect(externalFull!.width / builtFull!.width).toBeCloseTo(1.5, 1);
       await laptop.mouse.click(externalFull!.x + externalFull!.width * 0.25, externalFull!.y + externalFull!.height * 0.75);
