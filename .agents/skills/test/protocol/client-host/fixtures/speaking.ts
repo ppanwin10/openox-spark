@@ -9,7 +9,7 @@ export type Heard = {
   calls: Record<string, string>[]; pieces: number[][];
   words: string; final?: string; problem?: string; holdListen?: boolean; slow?: number; lag?: number; fail?: boolean; tail?: string[];
   answer: { state: string; languages?: string[]; device?: boolean };
-  info: { choice: string; mine: string[]; all: string[]; device: boolean };
+  info: { choice: string; mine: string[]; all: string[]; device: boolean; here?: boolean };
   haptics: string[];
   /** How many pieces the app had when it was asked for the last words. */
   finishedAfter?: number;
@@ -88,10 +88,10 @@ export const appSpeech = async (page: Page, options: { platform?: "ios" | "macos
 };
 
 /** A browser's own recognizer. */
-export const browserSpeech = async (page: Page, options: { languages?: string[]; mobile?: boolean } = {}) => {
+export const browserSpeech = async (page: Page, options: { languages?: string[]; mobile?: boolean; platform?: string } = {}) => {
   await microphone(page);
-  await page.evaluate(({ languages, mobile }) => {
-    if (mobile !== undefined) Object.defineProperty(navigator, "userAgentData", { configurable: true, value: { mobile } });
+  await page.evaluate(({ languages, mobile, platform }) => {
+    if (mobile !== undefined) Object.defineProperty(navigator, "userAgentData", { configurable: true, value: { mobile, platform } });
     const state = Reflect.get(window, "__heard");
     Object.assign(state, { starts: [], aborts: 0 });
     if (languages) { Object.defineProperty(navigator, "language", { configurable: true, value: languages[0] }); Object.defineProperty(navigator, "languages", { configurable: true, value: languages }); }
@@ -116,8 +116,62 @@ export const browserSpeech = async (page: Page, options: { languages?: string[];
       abort() { state.aborts++; this.onend?.(); }
     };
     for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) Object.defineProperty(window, name, { value: Engine, configurable: true });
-  }, { languages: options.languages, mobile: options.mobile });
+  }, { languages: options.languages, mobile: options.mobile, platform: options.platform });
 };
+
+/** Whether this device's own copy of the Host has this text by now. It is written when the page goes out of sight. */
+export const copied = (page: Page, text: string) => page.evaluate(async text => {
+  if (!(await indexedDB.databases()).some(db => db.name === "ox-offline")) return false;
+  const wait = <T,>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+  const db = await wait(indexedDB.open("ox-offline"));
+  try {
+    const key = await wait(db.transaction("keys").objectStore("keys").get("copy")) as CryptoKey;
+    for (const sealed of await wait(db.transaction("entries").objectStore("entries").getAll()) as { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer }[])
+      if (new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, key, sealed.data)).includes(text)) return true;
+    return false;
+  } catch { return false; } finally { db.close(); }
+}, text);
+
+type Heard48 = { text: string; start: number; end: number; confidence: number };
+/** What an app from before decision 0301 hands over, one reply for every few words, while it listens for English and Mandarin at once: its `SpeechTrack.resolve` over the last 48 words of each. */
+export function olderReplies(english: Heard48[], mandarin: Heard48[], every: number) {
+  const before = (one: Heard48, other: Heard48) => { const overlap = one.end - other.start; return Math.round(overlap * 1000) <= 60 && overlap < Math.min(one.end - one.start, other.end - other.start) / 2; };
+  const score = (words: Heard48[]) => words.reduce((sum, word) => sum + word.confidence * (word.end - word.start), 0);
+  const resolve = (left: Heard48[], right: Heard48[]) => {
+    let result = "", previous: boolean | undefined;
+    const append = (words: Heard48[], isEnglish: boolean) => {
+      const text = words.map(word => word.text).join("");
+      if (previous !== undefined && previous !== isEnglish) {
+        const next = text.trimStart();
+        if (next && !/^\p{P}/u.test(next) && result && !/\s$/.test(result)) result += " ";
+        result += next;
+      } else result += text;
+      previous = isEnglish;
+    };
+    while (left.length && right.length) {
+      if (before(left[0]!, right[0]!)) { append(left.slice(0, 1), true); left = left.slice(1); continue; }
+      if (before(right[0]!, left[0]!)) { append(right.slice(0, 1), false); right = right.slice(1); continue; }
+      let i = 1, j = 1;
+      for (;;) {
+        if (i < left.length && !before(right[j - 1]!, left[i]!)) i++;
+        else if (j < right.length && !before(left[i - 1]!, right[j]!)) j++;
+        else break;
+      }
+      const difference = score(left.slice(0, i)) - score(right.slice(0, j)), useEnglish = difference === 0 ? previous ?? true : difference > 0;
+      append(useEnglish ? left.slice(0, i) : right.slice(0, j), useEnglish);
+      left = left.slice(i); right = right.slice(j);
+    }
+    if (left.length) append(left, true);
+    if (right.length) append(right, false);
+    return result.trim();
+  };
+  const end = Math.max(...[...english, ...mandarin].map(word => word.end)), main = english.length > mandarin.length ? english : mandarin, replies: string[] = [];
+  for (let count = every; count < main.length + every; count += every) {
+    const now = main[count - 1]?.end ?? end, heard = (words: Heard48[]) => words.filter(word => word.end <= now + 0.001).slice(-48);
+    replies.push(resolve(heard(english), heard(mandarin)));
+  }
+  return replies;
+}
 
 export const heard = (page: Page) => page.evaluate(() => { const { letMic, letListen, lose, loud, mute, hear, end, error, ...rest } = Reflect.get(window, "__heard"); return rest as any; }) as Promise<Heard & { starts?: { lang: string; continuous: boolean; interim: boolean }[]; aborts?: number }>;
 export const set = (page: Page, change: Partial<Heard>) => page.evaluate(value => { Object.assign(Reflect.get(window, "__heard"), value); }, change);

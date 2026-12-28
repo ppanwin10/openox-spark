@@ -100,6 +100,11 @@ struct SelectionJourney {
         session.select(.side(17))
         session.text = "Local notes"
         session.select(.main)
+        // The last words of someone who has left the chat are its draft, also when there was none. An edit that was left has none.
+        guard session.draft(at: .side(18), edited: false) == "", session.draft(at: .side(18), edited: true) == nil else { throw Failure.spokenDraft }
+        session.setDraft("Spoken", at: .side(18), edited: false, model: nil)
+        guard session.draft(at: .side(18), edited: false) == "Spoken", session.text.isEmpty else { throw Failure.spokenDraft }
+        session.setDraft("", at: .side(18), edited: false, model: nil)
         model.showFullWorkspace()
         guard !model.usesNativeMain, model.preview == nil else { throw Failure.handoff }
 
@@ -153,6 +158,6 @@ struct SelectionJourney {
 
     enum Failure: Error {
         case isolation, setup, command, behindSheet, missedFirstPress, intercepted, repeated
-        case openEditor, handoff, timeout, parkedDraftSkipped, staleReview, lostDraft, previewSkipped
+        case openEditor, handoff, timeout, spokenDraft, parkedDraftSkipped, staleReview, lostDraft, previewSkipped
     }
 }

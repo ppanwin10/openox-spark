@@ -6,7 +6,7 @@ import { ROOT } from "../../../../lib.ts";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { fixture, shot, unnamed, type Fixture } from "./fixtures/model-browser";
 import { lastUser, newChat, useModel } from "./fixtures/held-model";
-import { appSpeech, browserSpeech, desktop, does, heard, holdMicrophone, openChat, phone, seen, set, wave, type Look } from "./fixtures/speaking";
+import { appSpeech, browserSpeech, copied, desktop, does, heard, holdMicrophone, olderReplies, openChat, phone, seen, set, wave, type Look } from "./fixtures/speaking";
 
 // Decision 0301: a tap on the microphone and the message box listens; the words appear in it as they are spoken, in any language; ✓ keeps them and × puts the box back (STT-01–STT-37).
 const gates = { OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1", OPENOX_PROMPT_CLARITY: "0", OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
@@ -121,6 +121,18 @@ for (const look of looks) test(`STT-03 the words appear while they are spoken an
   await shot(page, `stt03-long-${look.name}`);
 }), 60_000);
 
+test("STT-03b a guess that the recognizer takes back is gone again, and what follows stands where it stood", () => inApp(desktop, async (_f, { page }) => {
+  await field(page).fill("Buy milk today");
+  await field(page).evaluate(node => (node as HTMLTextAreaElement).setSelectionRange(4, 8));
+  await press(page, desktop, "dictate");
+  await listening(page); await live(page);
+  await say(page, "the", "Buy the today");
+  await say(page, "", "Buy milk today");
+  await say(page, "bread", "Buy bread today");
+  await press(page, desktop, "dictation-done"); await over(page);
+  expect(await seen(page)).toMatchObject({ words: "Buy bread today", caret: [9, 9] });
+}), 60_000);
+
 test("STT-04 what is said from the first moment is recognized, although the Host and the recognizer take their time", () => inApp(phone, async (_f, { page }) => {
   let answer = () => {};
   const held = new Promise<void>(resolve => { answer = resolve; });
@@ -217,6 +229,26 @@ test("STT-05c after ✓ one can type on at once, or leave: the last words still 
   expect((await seen(page)).words).toBe("");
   await page.evaluate(id => { location.hash = `#/c/${id}`; }, chat);
   await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')?.value === "Book two tickets. Thanks! Bye for now, friends.");
+}), 60_000);
+
+test("STT-05d ✓ closes the microphone at once, also while the Host hasn't said yet who recognizes", () => inApp(phone, async (_f, { page }) => {
+  let answer = () => {};
+  await page.route("**/api/media/transcriptions?*", route => route.fulfill({ json: { text: "说完了。" } }));
+  await set(page, { final: "说完了。" });
+  for (const engine of ["auto", "gemini"]) {
+    await page.evaluate(() => localStorage.removeItem("ox.dictation-engine"));
+    await page.route("**/api/media/dictation?*", async route => { await new Promise<void>(resolve => { answer = resolve; }); await route.fulfill({ json: { engine } }); });
+    await press(page, phone, "dictate");
+    await listening(page); await page.waitForTimeout(700);
+    await press(page, phone, "dictation-done");
+    await page.waitForTimeout(600);
+    expect([engine, (await heard(page)).open]).toEqual([engine, 0]);
+    answer();
+    await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')!.value === "说完了。", undefined, { timeout: 5000 });
+    await over(page);
+    await field(page).fill("");
+    await page.unroute("**/api/media/dictation?*");
+  }
 }), 60_000);
 
 test("STT-05b when the last words never come, ✓ ends it after a few seconds with the words that are there", () => inApp(phone, async (_f, { page }) => {
@@ -407,6 +439,21 @@ test("STT-08d a letter typed while the words are still coming in stands after th
   await page.keyboard.type(" Thanks a lot!", { delay: 25 });
   await over(page);
   expect((await seen(page)).words).toBe(`${long}. Thanks a lot!`);
+  // A letter that is deleted is gone, and what wasn't there yet still comes.
+  for (const done of [false, true]) {
+    const all = done ? `${long}.` : long;
+    await field(page).fill("");
+    await set(page, { words: "", final: all, slow: done ? 900 : 0 });
+    await press(page, desktop, "dictate");
+    await listening(page); await live(page);
+    await set(page, { words: long });
+    await page.waitForFunction(words => { const value = document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')!.value; return !!value && value.length < words.length; }, long, { polling: 5 });
+    if (done) await page.keyboard.press("Enter");
+    await page.keyboard.press("Backspace");
+    await over(page); await page.waitForTimeout(200);
+    const value = (await seen(page)).words, at = [...all].findIndex((letter, index) => letter !== value[index]);
+    expect([done, value]).toEqual([done, all.slice(0, at) + all.slice(at + 1)]);
+  }
 }), 60_000);
 
 test("STT-08b letters that are still being composed aren't lost when the microphone is tapped", () => inApp(desktop, async (_f, { page }) => {
@@ -680,6 +727,20 @@ test("STT-16 it ends after five minutes, or after a minute without a word, and s
   expect(await note(page).innerText()).toMatch(/没听到/);
 }), 60_000);
 
+test("STT-16b a Return meant for ✓, just after it ended by itself, doesn't send the message", () => inApp(desktop, async (_f, { page, model }) => {
+  await press(page, desktop, "dictate");
+  await listening(page); await live(page);
+  await say(page, "not ready yet");
+  await set(page, { problem: "failed" });
+  await over(page);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  expect([(await seen(page)).words, model.requests.length]).toEqual(["not ready yet", 0]);
+  await page.waitForTimeout(1_300);
+  await page.keyboard.press("Enter");
+  await page.getByTestId("user-message").filter({ hasText: "not ready yet" }).waitFor({ timeout: 5000 });
+}), 60_000);
+
 test("STT-17 the Host decides who recognizes; when it can't be asked, what it said last time counts, and without that one line says so. Nothing hangs", () => inApp(phone, async (_f, { page }) => {
   // iOS 17.0 doesn't have this yet.
   await page.evaluate(() => { Reflect.set(AbortSignal, "any", undefined); });
@@ -883,6 +944,66 @@ test("STT-18f an update of the page waits for words that are still being written
   await text(page, "更新前说的话。");
 }, {}, { OPENOX_CLIENT_REFRESH: "1" }), 60_000);
 
+test("STT-18g words that arrive while someone types somewhere else leave the cursor there", () => inApp(desktop, async (f, { page, model }) => {
+  let answer = () => {};
+  const uploads = await service(page, async () => { await new Promise<void>(resolve => { answer = resolve; }); return { text: "From the service." }; });
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await press(page, desktop, "dictate"); await listening(page); await page.waitForTimeout(700); await press(page, desktop, "dictation-done");
+  expect(await f.until(async () => uploads.length, count => count === 1)).toBe(1);
+  await page.evaluate(() => { const other = document.createElement("input"); other.id = "elsewhere"; document.body.append(other); other.focus(); });
+  await page.keyboard.type("An ans");
+  answer(); await text(page, "From the service."); await over(page);
+  await page.keyboard.type("wer");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  expect([await page.locator("#elsewhere").inputValue(), (await seen(page)).words, model.requests.length]).toEqual(["An answer", "From the service.", 0]);
+}), 60_000);
+
+test("STT-18h with a service, editing a message while it listens or writes loses nothing, and a box takes one recording at a time", () => inApp(desktop, async (f, { page, chat }) => {
+  let answer = () => {};
+  const other = await newChat(f), uploads = await service(page, async upload => { await new Promise<void>(resolve => { answer = resolve; }); return { text: `Part ${upload}.` }; });
+  await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Old words" });
+  await f.until(() => f.json<any>(`/api/conversations/${chat}`), value => !value.busy);
+  const edit = async () => {
+    const mine = page.locator(".turn.user").filter({ hasText: "Old words" }).last();
+    await mine.hover(); await mine.getByTestId("message-more").click(); await page.getByTestId("edit-message").click();
+    await text(page, "Old words");
+  };
+  const sent = (count: number) => f.until(async () => uploads.length, value => value === count).then(value => expect(value).toBe(count));
+  await field(page).fill("My draft");
+  for (const [done, whole] of [[false, "My draft Part 1."], [true, "My draft Part 1. Part 2."]] as const) {
+    await press(page, desktop, "dictate"); await listening(page); await page.waitForTimeout(700);
+    if (done) await press(page, desktop, "dictation-done");
+    await edit();
+    await sent(done ? 2 : 1);
+    // The box is there for the edit, and keeps only that.
+    await over(page);
+    answer(); await page.waitForTimeout(300);
+    expect((await seen(page)).words).toBe("Old words");
+    await page.getByTestId("editing-chip").click();
+    await text(page, whole);
+  }
+  // Back in a chat whose words are still being written down, the microphone says so and offers to give them up.
+  const tapped = async () => {
+    await press(page, desktop, "dictate"); await listening(page); await page.waitForTimeout(700); await press(page, desktop, "dictation-done");
+    await f.until(async () => uploads.length, count => count > 2);
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, other); await text(page, "");
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, chat); await text(page, "My draft Part 1. Part 2.");
+    const before = (await heard(page)).asked;
+    await press(page, desktop, "dictate");
+    await note(page).filter({ hasText: "Transcribing" }).waitFor({ timeout: 4000 });
+    expect([(await heard(page)).asked - before, await page.getByTestId("dictation-cancel").count()]).toEqual([0, 0]);
+  };
+  await tapped();
+  await page.locator(".toast button").filter({ hasText: "Cancel" }).click();
+  answer(); await page.waitForTimeout(300);
+  expect((await seen(page)).words).toBe("My draft Part 1. Part 2.");
+  await sent(3);
+  await tapped(); await sent(4);
+  answer(); await text(page, "My draft Part 1. Part 2. Part 4.");
+  await press(page, desktop, "dictate"); await listening(page); await press(page, desktop, "dictation-cancel"); await over(page);
+}), 90_000);
+
 test("STT-19 in a browser its own recognizer listens, in the browser's language or the chosen one; it says once where speech may go, and goes on when the recognizer pauses", () => fixture(async f => {
   await useModel(f);
   const chat = await newChat(f), page = await openChat(f, desktop, chat);
@@ -944,12 +1065,12 @@ test("STT-19 in a browser its own recognizer listens, in the browser's language 
   } finally { await page.context().close(); }
 }, gates, only), 60_000);
 
-test("STT-19b on an Android phone the browser's recognizer gets the microphone to itself", () => fixture(async f => {
+for (const [device, mobile] of [["phone", true], ["tablet", false]] as const) test(`STT-19b on an Android ${device} the browser's recognizer gets the microphone to itself`, () => fixture(async f => {
   await useModel(f);
   const chat = await newChat(f), page = await openChat(f, phone, chat, { language: "en" });
   try {
     await page.getByTestId("dictate").waitFor();
-    await browserSpeech(page, { languages: ["en-US"], mobile: true });
+    await browserSpeech(page, { languages: ["en-US"], mobile, platform: "Android" });
     await press(page, phone, "dictate");
     const question = page.getByTestId("speech-consent");
     await question.waitFor();
@@ -980,6 +1101,51 @@ test("STT-20b with two languages an older app hands over the last words of each:
     await set(page, { tail: ["june ten 天气很好，人也不多，我走了一个小时，然后在湖边坐了一会儿，还拍了照片", "june ten lake", "june ten 然后在湖边坐了一会儿，还拍了照片，中午才回家"] });
     const whole = `${first}，还拍了照片，中午才回家`;
     await page.waitForFunction(text => document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')!.value === text, whole, { timeout: 4000 });
+    await press(page, phone, "composer-input");
+    await over(page);
+    expect((await seen(page)).words).toBe(whole);
+  } finally { await page.context().close(); }
+}, gates, only), 60_000);
+
+/** Four minutes of someone who says some things again and again. */
+const longWords = {
+  en: "I think that the plan is good and I think that the team is ready. We should call the client on Monday and we should call the bank on Monday too. The first part is the budget and the second part is the budget for next year. I think that the budget is too small and the time is too short. We should ask for more time and we should ask for more people. If they say no then we should call them again and if they say yes then we should start on Monday. The team is ready and the plan is good but the client is not ready and the bank is not ready. I think that we can wait for one week and then we should call them again. The last part is the travel and I think that the travel is too expensive so we should go by train.".split(" ").map((word, index) => `${index ? " " : ""}${word}`),
+  zh: "我觉得这个计划很好，我觉得大家都准备好了。星期一我们先给客户打电话，星期一我们也给银行打电话。第一部分是今年的预算，第二部分是明年的预算。我觉得预算太少，我觉得时间也太短。我们应该再要一点时间，我们应该再要一点人手。如果他们说不行，我们就再打一次电话，如果他们说可以，我们就星期一开始。大家都准备好了，计划也很好，可是客户还没有准备好，银行也还没有准备好。我觉得可以再等一个星期，然后我们再打一次电话。最后一部分是出差，我觉得机票太贵，所以我们应该坐火车。".match(/[^，。]{1,2}[，。]?/g)!,
+};
+for (const language of ["en", "zh"] as const) test(`STT-20c a long text in an older app that listens for two languages: it goes on from what is there, and nothing comes twice (${language})`, () => fixture(async f => {
+  await useModel(f);
+  const chat = await newChat(f), page = await openChat(f, phone, chat), words = longWords[language], step = language === "en" ? 0.35 : 0.4;
+  const spoken = words.map((text, index) => ({ text, start: index * step, end: index * step + step - 0.02, confidence: 0.9 }));
+  // The recognizer of the other language hears fewer words in the same time, all of them guesses.
+  const guesses = Array.from({ length: Math.floor(words.length * step / 0.7) }, (_, index) => ({ text: language === "en" ? "因德斯爱"[index % 4]! : [" war", " she", " ding", " how"][index % 4]!, start: index * 0.7, end: index * 0.7 + 0.68, confidence: 0.1 }));
+  const replies = language === "en" ? olderReplies(spoken, guesses, 4) : olderReplies(guesses, spoken, 4), whole = words.join("");
+  try {
+    await page.getByTestId("dictate").waitFor();
+    // The stand-in does what the app did: the last reply holds only the end of the text, and begins with guesses.
+    expect([replies.at(-1)!.includes(whole.slice(0, 30)), whole.includes(replies.at(-1)!.slice(0, 4))]).toEqual([false, false]);
+    await appSpeech(page, { older: "mixed" });
+    await press(page, phone, "dictate");
+    await listening(page); await live(page);
+    await set(page, { tail: replies });
+    await page.waitForFunction(() => !Reflect.get(window, "__heard").tail.length, undefined, { timeout: 30_000 });
+    await page.waitForTimeout(1_200);
+    await press(page, phone, "composer-input");
+    await over(page);
+    expect((await seen(page)).words).toBe(whole);
+  } finally { await page.context().close(); }
+}, gates, only), 60_000);
+
+test("STT-20d with one language an older app hands over everything each time, so what it corrects late is corrected", () => fixture(async f => {
+  await useModel(f);
+  const chat = await newChat(f), page = await openChat(f, phone, chat), words = longWords.en.slice(0, 80), whole = words.join("");
+  try {
+    await page.getByTestId("dictate").waitFor();
+    await appSpeech(page, { older: "ready" });
+    await press(page, phone, "dictate");
+    await listening(page); await live(page);
+    await set(page, { tail: Array.from({ length: 20 }, (_, index) => { const text = words.slice(0, (index + 1) * 4).join(""); return index < 14 ? text.replace("I think that the plan", "Eye think at the plan") : text; }) });
+    await page.waitForFunction(() => !Reflect.get(window, "__heard").tail.length, undefined, { timeout: 30_000 });
+    await page.waitForTimeout(1_200);
     await press(page, phone, "composer-input");
     await over(page);
     expect((await seen(page)).words).toBe(whole);
@@ -1103,6 +1269,15 @@ test("STT-22d a phone that is signed out while a recording is written down, or c
   expect((await seen(page)).words).toBe("");
 }, {}, { OPENOX_NATIVE_APPS: "1", OPENOX_SIGN_OUT_REVIEW: "1" }), 90_000);
 
+test("STT-22e Talk speaks of the language it listens for now, Settings of all the person's languages", () => inApp(phone, async (_f, { page }) => {
+  await set(page, { info: { choice: "", mine: ["zh-CN", "fr-FR"], all: ["fr-FR", "zh-CN"], device: false, here: true } });
+  await page.getByTestId("attach").tap(); await page.getByTestId("plus-talk").tap();
+  await page.getByTestId("talk-start").waitFor();
+  expect(await page.getByTestId("talk-strip").innerText()).toMatch(/不会离开/);
+  await page.evaluate(() => { location.hash = "#/settings/voiceinput"; });
+  await page.locator("dialog").filter({ hasText: "可能会发给 Apple" }).waitFor({ timeout: 5000 });
+}), 60_000);
+
 test("STT-23 when something else writes into the box, it is left alone", () => inApp(desktop, async (_f, { page }) => {
   await press(page, desktop, "dictate");
   await listening(page);
@@ -1177,6 +1352,50 @@ test("STT-26 it can be used from the keyboard and is named for a screen reader",
   expect(await seen(page)).toMatchObject({ words: "kept", focus: "composer-input" });
 }), 60_000);
 
+test("STT-27 without the gate it is as before: words spoken into a message that is being edited go there, and Settings doesn't end a recording", () => inApp(desktop, async (f, { page, chat }) => {
+  await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Old words" });
+  await f.until(() => f.json<any>(`/api/conversations/${chat}`), value => !value.busy);
+  await service(page, async upload => ({ text: `and part ${upload}` }));
+  const mine = page.locator(".turn.user").filter({ hasText: "Old words" }).last();
+  await mine.hover(); await mine.getByTestId("message-more").click(); await page.getByTestId("edit-message").click();
+  await text(page, "Old words");
+  await page.getByTestId("dictate").click();
+  await page.getByTestId("recording").waitFor(); await page.waitForTimeout(700);
+  await page.getByTestId("dictation-stop").click();
+  await text(page, "Old words and part 1");
+  await page.getByTestId("dictate").click();
+  await page.getByTestId("recording").waitFor(); await page.waitForTimeout(500);
+  await page.evaluate(() => { location.hash = "#/settings/voiceinput"; });
+  await page.locator("dialog.settings-dialog").waitFor(); await page.waitForTimeout(400);
+  expect([(await heard(page)).open, await page.getByTestId("recording").count()]).toEqual([1, 1]);
+}, {}, { OPENOX_LOCAL_SPEECH: "0" }), 60_000);
+
+test("STT-29 on an app's saved page the live one waits until nobody speaks", () => inApp(phone, async (f, { page, chat }) => {
+  await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "记一下" });
+  await page.getByTestId("user-message").first().waitFor();
+  await page.evaluate(() => {
+    for (const state of ["hidden", "visible"]) { Object.defineProperty(document, "visibilityState", { value: state, configurable: true }); document.dispatchEvent(new Event("visibilitychange")); }
+  });
+  expect(await f.until(() => copied(page, "记一下"), Boolean)).toBe(true);
+  const saved = await (await fetch(`${f.origin}/offline.html`)).text();
+  let away = true;
+  await page.route(url => url.origin === f.origin && url.pathname === "/", route => route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: saved }));
+  await page.route("**/api/**", route => away ? route.abort() : route.continue());
+  await page.reload();
+  await page.getByTestId("user-message").first().waitFor();
+  await appSpeech(page, { platform: "ios" });
+  await page.evaluate(() => { Reflect.set(window, "__live", 0); Reflect.set(window, "openoxNative", { ...Reflect.get(window, "openoxNative"), retry() { Reflect.set(window, "__live", Reflect.get(window, "__live") + 1); } }); localStorage.setItem("ox.dictation-engine", "auto"); });
+  await press(page, phone, "dictate");
+  await listening(page); await live(page);
+  await say(page, "电脑回来了我还在说");
+  away = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.waitForTimeout(6_000);
+  expect([await page.evaluate(() => Reflect.get(window, "__live")), await page.getByTestId("dictation-cancel").count()]).toEqual([0, 1]);
+  await press(page, phone, "dictation-done"); await over(page);
+  await page.waitForFunction(() => Reflect.get(window, "__live") > 0, undefined, { timeout: 20_000 });
+}, {}, { OPENOX_FAST_OPEN: "1" }), 90_000);
+
 test.if(process.platform === "darwin")("STT-30–37 the apps: which language, one text out of recognizers that stop or start over, two languages at once, and the next recognizer when one can't start", async () => {
   const work = await mkdtemp(join(tmpdir(), "spoken-"));
   try {
@@ -1205,11 +1424,11 @@ test.if(process.platform === "darwin")("STT-30–37 the apps: which language, on
       lately: ["字字猜", "maybe 的吗"],
       left: [["cancelled", [true], "nobody"], ["cancelled", [], "nobody"]],
       replies: [{ text: "So far" }, { text: "So far" }, { text: "So far", problem: "offline" }, "nobody"],
-      here: [true, false, true, false],
+      here: [[true, true], [false, false], [false, true], [true, true], [false, false]],
       // STT-37: the native workspace's own message box.
       native: { keep: [true, true, true, true, true, true, "Draft. heard 3.", 1, true], undo: [false, "Draft. heard 3.", 2], typed: [true, "Draft. heard 3. heard 1!"], after: [true, true, "heard 3. OK"], "left after": [true, true, true],
         troubles: ["heard 2 stopped", "heard 3 stopped", "Draft. microphone", "Draft. denied de-DE", "Draft. engine"],
-        ends: ["true heard 2410. limit", "true heard 1. quiet"] },
+        ends: ["true heard 2410. limit", "true heard 1. quiet"], returns: [true, true, false, true, false] },
       engines: {
         answers: [{ ...device, languages: ["zh-CN", "en-US"] }, { state: "listening", device: false, languages: ["zh-CN"] }, { state: "denied", device: false, languages: ["zh-CN"] }, { state: "offline", device: false, languages: ["zh-CN"] },
           { ...device, languages: ["ja-JP"] }, { ...device, languages: ["zh-CN", "en-US"] }],

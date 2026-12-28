@@ -114,7 +114,7 @@ import Foundation
         result["troubles"] = troubles
         // Five minutes are the most. A minute without a new word is the end too.
         engine = "auto"
-        var ends: [String] = []
+        var ends: [String] = [], returns: [Bool] = []
         for silent in [false, true] {
             Count.dumb = silent
             text = ""; sound = nil; start(); _ = await until { sound != nil }
@@ -122,8 +122,14 @@ import Foundation
             let before = spoken.active
             give(20); _ = await until { !spoken.active }
             ends.append("\(before) \(ending())")
+            returns.append(spoken.takesReturn())
         }
         result["ends"] = ends
+        // A Return is for ✓ while it listens, and for a moment after it ended by itself. After ✓ the next one is for Send.
+        try await Task.sleep(for: .milliseconds(1_300)); returns.append(spoken.takesReturn())
+        Count.dumb = false; text = ""; sound = nil; start(); _ = await until { sound != nil }; give(1); _ = await until { text == "heard 1" }
+        returns.append(spoken.takesReturn()); _ = await until { !spoken.active }; returns.append(spoken.takesReturn())
+        result["returns"] = returns
         return result
     }
 
@@ -321,12 +327,14 @@ import Foundation
             // Chosen: that one only. An unknown choice is as none.
             one.choose("ja-JP"); answers.append(await answer(one))
             let info = await one.languages()
-            // The voice stays here only if that is so for each of the person's languages.
-            var here: [Bool] = []
-            for (installed, choice) in [(["en-US", "zh-CN"], ""), (["en-US"], ""), (["en-US"], "en-US"), (["en-US"], "zh-CN")] {
+            // The voice stays here only if that is so for each of the person's languages. Another thing is the one it would listen for now.
+            var here: [[Bool]] = []
+            for (installed, choice) in [(["en-US", "zh-CN"], ""), (["en-US"], ""), (["zh-CN"], ""), (["en-US"], "en-US"), (["en-US"], "zh-CN")] {
                 let some = SpeechEngines(supported: { known }, installed: { installed.contains($0) }, device: { _, _ in nil }, permission: { nil }, online: { _ in .failure(.failed) })
                 let mine = dictation(some)
-                mine.choose(choice); here.append(await mine.languages().device)
+                mine.choose(choice)
+                let found = await mine.languages()
+                here.append([found.device, found.here])
             }
             result["here"] = here
             one.choose(""); answers.append(await answer(one))
