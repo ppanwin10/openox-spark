@@ -801,7 +801,8 @@ test("LCX-02: repeated invalid routing stops before consuming the work allowance
     expect([stopped.busy, attempts, work, !!stopped.error]).toEqual([false, 2, 0, true]);
     await f.json(messages(chat), "POST", { text: "new request" });
     const next = await idle(f, chat);
-    expect([next.busy, answers(next), work]).toEqual([false, ["Ready"], 1]);
+    // Decision 0302: with its error gone, the request that failed says that it had no reply.
+    expect([next.busy, answers(next), work]).toEqual([false, ["No reply came this time. You can ask again.", "Ready"], 1]);
   }, longChat, alone);
 }, 60_000);
 

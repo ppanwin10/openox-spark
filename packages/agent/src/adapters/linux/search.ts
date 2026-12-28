@@ -28,7 +28,9 @@ const physicalStamp = (info: Awaited<ReturnType<typeof lstat>>) => [info.dev, in
 export class ProfileSearch {
   private readonly runtime: ProfileRuntime;
   private readonly content: string;
-  constructor(runtime: ProfileRuntime, content: string) { this.runtime = runtime; this.content = content; }
+  private readonly quiet: boolean;
+  /** Decision 0302: `quiet` leaves the agent's remarks to itself out, which the chat doesn't show. */
+  constructor(runtime: ProfileRuntime, content: string, quiet = false) { this.runtime = runtime; this.content = content; this.quiet = quiet; }
 
   /** The chats in the person's list, newest activity first: what the Search page and ox.conversation.search read. No file inventory. The agent's search leaves out the chats the person
    * marked "Don't use in other chats" (decision 0040), except the one that is asking, and learns when each normal chat was made. */
@@ -153,7 +155,7 @@ export class ProfileSearch {
   }
 
   async parts(id: number, entry: EntryRecord): Promise<SearchPart[]> {
-    return visibleMessageParts(entry, (await this.marks(id)).get(entry.id as number));
+    return visibleMessageParts(entry, (await this.marks(id)).get(entry.id as number), this.quiet);
   }
 
   async text(file: SearchFile, signal: AbortSignal) {

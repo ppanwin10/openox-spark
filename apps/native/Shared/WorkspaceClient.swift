@@ -189,6 +189,12 @@ nonisolated struct WorkspaceClient: Sendable {
             let source: String?
             let files: [String]?
             let reply: MessageRef?
+            /// Decision 0302: what a sent reply answers, as plain words.
+            struct Quoted: Decodable, Equatable, Sendable { let role, text: String }
+            let quote: Quoted?
+            let language: String?
+            var spoken: WorkspaceStrings.Language? { Self.language(language) }
+            static func language(_ code: String?) -> WorkspaceStrings.Language? { code == "zh" ? .chinese : code == "en" ? .en : nil }
             let schedule: String?
             let generationRequest: String?
             let skill: Skill?
@@ -288,6 +294,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let error: String?
         let modelIssue: String?
         let modelChanged: Bool?
+        let language: String?
         let runStartedAt: Int?
         var needsAttention: Bool { pendingPrompt != nil || queued?.isEmpty == false }
         var footerError: String? {

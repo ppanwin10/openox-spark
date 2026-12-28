@@ -1,7 +1,7 @@
 import { OxError, type FunctionCall } from "@openox/agent/linux";
 import { visibleMessageParts } from "../../../../packages/agent/src/adapters/linux/transcript";
 import { searchFold, searchRange, searchSnippet } from "../search-contract";
-import { recallBatch, recallMaxEntries, recallMaxMs, recallYieldMs } from "../config";
+import { clearStatusEnabled, recallBatch, recallMaxEntries, recallMaxMs, recallYieldMs } from "../config";
 import { Approvals } from "./approvals";
 import type { VMContext } from "./context";
 
@@ -87,7 +87,7 @@ export function recallHandler(context: VMContext, ids: { uuid(id: number): strin
         entriesRead += entries.length;
         for (const entry of entries) {
           const here: Line[] = [];
-          for (const part of visibleMessageParts(entry, notes.get(entry.id as number))) {
+          for (const part of visibleMessageParts(entry, notes.get(entry.id as number), clearStatusEnabled())) {
             if (part.role === "user" && internalRequest.test(part.text)) continue;
             const at = stamp(entry, part.source, chat.at), text = part.text.length > limits.text ? part.text.slice(0, limits.text) : part.text;
             here.push({ role: part.role, at, text: withContext ? clip(text) : "", source: part.source });

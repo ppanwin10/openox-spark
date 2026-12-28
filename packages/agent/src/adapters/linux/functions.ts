@@ -167,7 +167,7 @@ const productSchema = { type: "object", description: "The product and price this
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 /** Contract variants a Host's gates choose. */
-export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; watchPreflight?: boolean; taskGrants?: boolean; ownSteps?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean };
+export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; watchPreflight?: boolean; taskGrants?: boolean; ownSteps?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean; quietSteps?: boolean };
 /** Decision 0093 (OPENOX_COMPUTER_TRUST): where a key goes, and what the Host asks before on this computer, as it is with the gate. */
 const trustedActs = new WeakMap<Contract, Contract>();
 function trustedAct(contract: Contract): Contract {
@@ -280,7 +280,19 @@ const ownStep = /^ox\.(?:todo\.(?:create|update|preferences)|goal\.(?:list|creat
 const withoutAsking = (text: string) => text.replace(/,? after (?:a one-time |explicit |separate |action )?approval\b/g, "").replace("Writes require approval.", "Saving needs no approval; deleting does.")
   .replace("enabled:true is explicitly approved", "enabled:true is passed").replace("explicit request and approval", "explicit request").replace("Read approved bounded", "Read bounded");
 const unasked = new WeakMap<Contract, Contract>();
+/** Decision 0302: a step's label says what the step does for the person, in their language, and a message along the way is for those who asked for one. */
+export const stepLabel = "What it does for the user, in their language (<10 words): the step's label.";
+const labelled = new WeakMap<Contract, Contract>();
+function withStepLabel(name: string, contract: Contract) {
+  let found = labelled.get(contract);
+  if (found) return found;
+  const input = contract.inputSchema as unknown as { properties?: Record<string, { description?: string }> }, purpose = input.properties?.purpose;
+  labelled.set(contract, found = { ...contract, ...purpose ? { inputSchema: { ...contract.inputSchema, properties: { ...input.properties, purpose: { ...purpose, description: stepLabel } } } as unknown as TSchema } : {},
+    ...name === "ox.user.progress" ? { description: contract.description.replace("Use it during longer multi-step work; later", "Use it only if they asked to hear from you along the way; later") } : {} });
+  return found;
+}
 function contractFor(name: string, supported: ReadonlySet<string>, options: ContractOptions = {}): Contract {
+  if (options.quietSteps) return withStepLabel(name, contractFor(name, supported, { ...options, quietSteps: false }));
   if (options.ownSteps) {
     const contract = contractFor(name, supported, { ...options, ownSteps: false });
     if (!ownStep.test(name)) return contract;

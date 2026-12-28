@@ -10,7 +10,7 @@ import { ConversationPresentation } from "../../profile/conversations";
 import type { DiscoveryStore } from "./discovery";
 import { OxError } from "./functions";
 import { checkFareExcerpts, checkFareSearch, relatedFareExcerpts, requestedFareItinerary } from "./fare-query";
-import { isSteerMessage, requestUser } from "./steer";
+import { joinsRequest, requestUser } from "./steer";
 
 const strict = { additionalProperties: false };
 const integer = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
@@ -524,7 +524,7 @@ export function publicMessages(messages: readonly Message[]) {
   let include = false;
   return messages.filter(message => {
     // Decision 0120: a steer is part of the request it was sent to, so it keeps what the request had.
-    if (message.role === "user" && !isSteerMessage(message)) include = allowed.has(message.timestamp);
+    if (message.role === "user" && !joinsRequest(message)) include = allowed.has(message.timestamp);
     return include && message.role !== "system";
   // A summary covers the whole chat, private turns too, so public research gets a plain note in its place (decision 0078).
   }).map(message => isSummary(message) ? { ...message, content: [{ type: "text" as const,
@@ -714,6 +714,8 @@ export class PublicEvidence {
   learnedSkills = false;
   /** Decision 0295: this chat can set up tasks, so what is asked for later or again goes to the tools that do. */
   laterWork = false;
+  /** Decision 0302: a question that isn't clear by itself goes to the agent when there is a conversation before it, which this step isn't shown. */
+  asksInChat = false;
   topicScope?: (id: number) => Promise<string | undefined>;
   private readonly runtime: ProfileRuntime;
   private readonly discovery: DiscoveryStore;
@@ -736,7 +738,7 @@ export class PublicEvidence {
           }
           entries.push(entry);
           // Decision 0120: a steer placed in the middle of the turn does not begin it.
-          if (currentTurn && entry.model?.some(message => message.role === "user" && !isSteerMessage(message))) return entries;
+          if (currentTurn && entry.model?.some(message => message.role === "user" && !joinsRequest(message))) return entries;
         }
         cursor = page.next;
       } while (cursor && entries.length < 256);
@@ -751,7 +753,7 @@ export class PublicEvidence {
         const page = await tx.scanEntries({ conversationId: id as ConversationId }, 16, cursor);
         for (const entry of page.items) {
           if (entry.kind === "pi.compaction") return true;
-          if (entry.model?.some(message => message.role === "user" && !isSteerMessage(message))) return false;
+          if (entry.model?.some(message => message.role === "user" && !joinsRequest(message))) return false;
         }
         cursor = page.next;
       } while (cursor);
@@ -769,7 +771,7 @@ export class PublicEvidence {
           if (entry.kind === "pi.compaction") continue;
           for (const message of [...entry.model ?? []].reverse()) {
             if (message.role !== "user") { route ??= evidenceRoute(message); continue; }
-            if (!isSteerMessage(message)) return { entry, message, route: route?.userAt === message.timestamp ? route : undefined };
+            if (!joinsRequest(message)) return { entry, message, route: route?.userAt === message.timestamp ? route : undefined };
             steered ??= { entry, message };
           }
         }
@@ -808,7 +810,7 @@ export class PublicEvidence {
   async prepare(id: number, value: unknown) {
     if (!Value.Check(evidenceSearchActRouteSchema, value)) throw invalid("Choose a declared request scope and framing language.");
     const { message, route: previous } = await this.user(id);
-    if (isSteerMessage(message)) throw invalid("The current original user request is unavailable.");
+    if (joinsRequest(message)) throw invalid("The current original user request is unavailable.");
     if (previous) {
       // After a summary took in the request, the router sees only the summary and may pick differently: the scope stays fixed, without an error (decision 0078).
       if ((previous.kind !== value.kind || previous.language !== value.language) && !await this.summarizedInTurn(id)) throw new OxError("conflict", "This request's source scope is already fixed. Start a fresh explicit request to change it.");
@@ -823,7 +825,8 @@ export class PublicEvidence {
     // What they quote isn't their own request.
     const said = typeof message.content === "string" ? message.content : message.content.flatMap(part => part.type === "text" && !part.text.startsWith("Quoted message (") ? [part.text] : []).join("\n");
     const later = this.laterWork && ["public", "clarify"].includes(value.kind) && asksForLater(said);
-    const route: EvidenceRoute = { version: 1, userAt: message.timestamp, kind: goal ? "public" : later ? "direct" : attached && value.kind === "public" ? "clarify" : value.kind,
+    const known = this.asksInChat && value.kind === "clarify" && !goal && await this.answeredBefore(id, message.timestamp);
+    const route: EvidenceRoute = { version: 1, userAt: message.timestamp, kind: goal ? "public" : later || known ? "direct" : attached && value.kind === "public" ? "clarify" : value.kind,
       language: value.language, ...(goal ? { goal: { kind: goal.kind, id: goal.id } } : {}) };
     if ((value as { search?: boolean }).search === true && route.kind === "act") route.search = true;
     if ((value as { recent?: boolean }).recent === true && route.kind === "public" && !goal) route.recent = true;
@@ -833,6 +836,11 @@ export class PublicEvidence {
       if (topic) route.topic = topic;
     }
     return route;
+  }
+  /** Whether the agent has said anything in this chat before the message sent then. */
+  private async answeredBefore(id: number, at: number) {
+    const { items } = await this.runtime.harness.commit(tx => tx.scanEntries({ conversationId: id as ConversationId }, 100), context);
+    return items.some(entry => entry.model?.some(message => message.role === "assistant" && (message.timestamp ?? 0) < at && message.content.some(part => part.type === "text" && part.text.trim())) === true || entry.kind === "pi.compaction");
   }
   async ownedGeneration(id: number) {
     const requests = await this.discovery.forConversation(id);
@@ -1225,7 +1233,7 @@ export class PublicEvidence {
         for (const entry of entries) for (const message of [...entry.model ?? []].reverse()) {
           const route = evidenceRoute(message);
           if (route) publicAt = route.kind === "public" && !route.goal ? route.userAt : undefined;
-          if (message.role !== "user" || isSteerMessage(message)) continue;
+          if (message.role !== "user" || joinsRequest(message)) continue;
           const routed = publicAt === message.timestamp;
           publicAt = undefined;
           if (!routed || entry.kind === "ox.user.reply" || scope && !ownsChatContext(entry, scope, conversation.id)) continue;
@@ -1334,7 +1342,7 @@ export class PublicEvidence {
   async standaloneField(id: number, callId: string, input: { windowTitle: string; field: string; text: string; select?: string }) {
     const turn = (await this.recent(id, true)).flatMap(entry => entry.model ?? []).filter(message => message.role !== "system");
     const assistant = turn[0], user = turn.at(-1);
-    if (assistant?.role !== "assistant" || user?.role !== "user" || isSteerMessage(user)) return;
+    if (assistant?.role !== "assistant" || user?.role !== "user" || joinsRequest(user)) return;
     const parts = assistant.content.filter(part => part.type !== "thinking" && (part.type !== "text" || part.text.trim()));
     if (parts.length !== 1 || parts[0]?.type !== "toolCall" || parts[0].id !== callId || parts[0].name !== "ox_computer_fill") return;
     if (turn.length !== 2) {

@@ -508,6 +508,38 @@ final class WorkspaceSession {
         sourceTranscript = shown
     }
 
+    /// Decision 0302: the message a sent reply answers, while it is brought into view and marked. Each press marks it anew.
+    struct Quoted: Equatable { let source: String; private let press = UUID() }
+    var quoted: Quoted?
+    func marks(_ block: WorkspaceClient.Block) -> Bool { quoted.map { $0.source == block.searchSource } ?? false }
+
+    func openQuoted(_ ref: WorkspaceClient.MessageRef) async {
+        guard let client else { return }
+        // In the chat as it is shown, a remark among the steps included. Further up it is fetched.
+        if sourceWindow == nil, let chat, chat.summary.id == ref.conversationId,
+           chat.searchBlock(ref.source) != nil || chat.requests.contains(where: { $0.holds(remark: ref.source) }) {
+            quoted = Quoted(source: ref.source)
+            return
+        }
+        let request = chatRequest, previous = sourceWindow?.id
+        func available() -> Bool {
+            uses(client) && !sending && !saving && page == nil && chatID == ref.conversationId && request == chatRequest && previous == sourceWindow?.id
+        }
+        guard available() else { return }
+        do {
+            let window = try await client.quotedSource(client.source(ref), in: ref.conversationId)
+            guard !Task.isCancelled, available(), let chat else { return }
+            let shown = try window.presentation(in: chat)
+            selectedSource = (window, nil, client)
+            sourceTranscript = shown
+        } catch {
+            guard !Task.isCancelled, available() else { return }
+            let status = (error as? ComputerAPI.Failure)?.status
+            if status == 404 || status == 409 || error is WorkspaceClient.Issue { notice = "The original message was changed or deleted." }
+            else { operationFailed(error) }
+        }
+    }
+
     private func operationFailed(_ error: any Error) {
         guard current, !expired else { return }
         if (error as? ComputerAPI.Failure)?.status == 401 { fail(error) }
@@ -806,6 +838,7 @@ final class WorkspaceSession {
     }
 
     private func resetChat(_ next: Selection) {
+        quoted = nil
         branchReview = nil
         messageEdit = nil
         rerunReview = nil

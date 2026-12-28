@@ -44,6 +44,8 @@ struct WorkspaceMessageText: View {
     var source: WorkspaceClient.SourceWindow?
     var highlight: String?
     var markProse = false
+    /// Decision 0302: a reply that quotes it was pressed.
+    var quoted = false
     #if os(iOS)
     @ScaledMetric(relativeTo: .body) private var sentSize: CGFloat = 15
     @ScaledMetric(relativeTo: .body) private var replySize: CGFloat = 16
@@ -71,7 +73,7 @@ struct WorkspaceMessageText: View {
             .frame(minHeight: 46)
             #endif
             .background(fill, in: shape)
-            .searchOutline(source != nil, radius: mine ? 10 : 27)
+            .searchOutline(source != nil || quoted, radius: !mine ? 27 : quoted ? 29 : 10)
             .contentShape(Rectangle())
     }
 }
@@ -239,7 +241,7 @@ struct WorkspaceMessageRow: View {
 
     @ViewBuilder private var text: some View {
         let selected = session.sourceWindow?.matches(block) == true
-        let label = WorkspaceMessageText(text: message, mine: block.fromPerson, source: selected ? session.sourceWindow : nil)
+        let label = WorkspaceMessageText(text: message, mine: block.fromPerson, source: selected ? session.sourceWindow : nil, quoted: session.marks(block))
         #if os(iOS)
         if let item {
             label.overlay {

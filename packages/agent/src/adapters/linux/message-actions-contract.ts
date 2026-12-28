@@ -3,7 +3,8 @@ export type ReactionEmoji = typeof reactionEmojis[number];
 export type MessageRef = { profileId: string; conversationId: number; source: string; revision: string; epoch: number };
 export type MessageTarget = { ref: MessageRef; role: "user" | "assistant"; emoji: ReactionEmoji | null; agentEmoji?: ReactionEmoji };
 export type MessageActionsView = { revision: number; targets: Record<string, MessageTarget>; limited: boolean };
-export type MessageSource = MessageTarget & { text: string; excerpt: string; truncated: boolean; actionRevision: number };
+/** `line`: the message as one line of plain words (decision 0302). */
+export type MessageSource = MessageTarget & { text: string; excerpt: string; line: string; truncated: boolean; actionRevision: number };
 export type SubmissionProof = { requestId: string; status: string; replayed: boolean; inputApplied: boolean };
 export type SideReview = { scope: { device: string; connection: string; epoch: number }; id: number; revision: string };
 export type TurnChoice = { review: SideReview; entry: number; source: string };

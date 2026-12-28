@@ -543,12 +543,27 @@ textarea.field { resize: vertical; }
 .muse-reaction-picker { display: grid; grid-template-columns: repeat(6, 36px); gap: 2px; min-width: 0; padding: 6px; }
 .muse-reaction-picker .menu-item { justify-content: center; width: 36px; height: 36px; min-height: 36px; padding: 0; font-size: 21px; }
 .message-part > .markdown > :last-child { margin-bottom: 4px; }
-.muse-reply-draft { margin: 12px 16px 0; padding: 8px 12px; border-left: 3px solid var(--accent); border-radius: 3px 12px 12px 3px; background: var(--surface-secondary); }
-.muse-reply-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 18px; color: var(--text-secondary); }
-.muse-reply-heading > span { display: flex; align-items: center; gap: 6px; }
-.muse-reply-heading .icon-button { width: 28px; height: 28px; flex: none; }
-.muse-reply-quote { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; width: 100%; padding: 2px 0; overflow: hidden; border: 0; background: transparent;
-  color: var(--text); text-align: left; font-size: 13px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
+.muse-reply-draft { margin: 12px 16px 0; padding: 2px 4px 2px 12px; border-left: 3px solid var(--accent); border-radius: 3px 12px 12px 3px; background: var(--surface-secondary); }
+/* Decision 0302: what is being answered, in one line. */
+.muse-reply-line { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-secondary); font-size: 13px; line-height: 20px; }
+.muse-reply-line > svg { flex: none; }
+.muse-reply-line > p { flex: 1; min-width: 0; }
+.muse-reply-line .icon-button { width: 36px; height: 36px; flex: none; }
+.muse-reply-quote { flex: 1; min-width: 0; min-height: 36px; padding: 0; overflow: hidden; border: 0; background: transparent; color: var(--text); text-align: left; font: inherit;
+  white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+/* Above a sent reply, on its side. */
+.sent-quote { display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; padding: 2px 2px 2px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary);
+  text-align: left; font: 13px/18px var(--font); cursor: pointer; }
+.sent-quote > svg { flex: none; }
+.sent-quote > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; min-width: 0; overflow: hidden; overflow-wrap: anywhere; }
+@media (hover: hover) { .sent-quote:hover { color: var(--text); } }
+@media (pointer: coarse) { .sent-quote { min-height: 44px; margin-bottom: -4px; } .muse-reply-line .icon-button, .muse-reply-quote { min-height: 44px; } .muse-reply-line .icon-button { width: 44px; height: 44px; } }
+/* The original, for a moment. */
+[data-flash] { border-radius: 10px; animation: flash-original 1.8s ease-out; --flash: color-mix(in srgb, var(--accent) 24%, transparent); }
+.bubble[data-flash] { border-radius: 24px; animation-name: flash-ring; }
+@keyframes flash-original { 0%, 50% { background-color: var(--flash); box-shadow: 0 0 0 6px var(--flash); } }
+@keyframes flash-ring { 0%, 50% { box-shadow: 0 0 0 5px var(--flash); } }
+@media (prefers-reduced-motion: reduce) { [data-flash] { animation: none; box-shadow: 0 0 0 5px var(--flash); } }
 .muse-reply-draft p { margin: 4px 0; }
 .muse-reply-send-status { padding: 4px 0; font-size: 12px; line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }
 :root[data-muse] .user-actions .muse-message-actions { justify-content: flex-end; margin: 0; }
@@ -4425,6 +4440,8 @@ button.away-banner-text { cursor: pointer; }
 .typing-dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes typing-dot { 0%, 60%, 100% { transform: translateY(0); opacity: .45; } 30% { transform: translateY(-3px); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .typing-dots i { animation: none; opacity: .7; } }
+.activity-all { justify-self: start; font-size: 14px; }
+.step.said .step-title { color: var(--text-secondary); }
 .activity-steps .step-status.card { color: var(--text-secondary); background: none; }
 .activity-steps .step-answer { color: var(--text-secondary); font-size: 13px; }
 .activity-steps .step-lines { white-space: pre-line; color: var(--text-secondary); font-size: 13px; line-height: 18px; }

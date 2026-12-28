@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fixture, shots, type Fixture, type OpenOptions } from "./fixtures/model-browser";
+import { fixture, latestRelease, shots, type Fixture, type OpenOptions } from "./fixtures/model-browser";
+import { macWorkspaceCaller } from "./fixtures/workspace-caller";
 import { newChat, view } from "./fixtures/held-model";
 import { ask, call, remarks, said, script, useTeller, type Teller } from "./fixtures/telling";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
@@ -13,7 +16,7 @@ const save = (purpose: string, path: string) => script(purpose, `return await ox
 const goal = (title: string) => call("ox_goal_create", { purpose: "Note the goal", title, outcome: title });
 const remark = "Couldn't see it on the first try; retrying.";
 const reply = `清单写好了：\n\n- 共有 **3 份**文件。\n- 放在首页，随时能打开。`;
-const work = [[list("看有哪些文件")], [{ think: "I need the list again, it was cut off." }, remark, list("再看一次")], [save("写好清单", "清单.md")], [goal("清单")], [reply]] as Parameters<typeof ask>[3];
+const work0 = () => [[list("看有哪些文件")], [{ think: "I need the list again, it was cut off." }, remark, list("再看一次")], [save("写好清单", "清单.md")], [goal("清单")], [reply]] as Parameters<typeof ask>[3];
 const messages = (page: Page) => page.getByTestId("agent-message");
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 const phone: OpenOptions = { touch: true };
@@ -28,7 +31,7 @@ const bubbles = (page: Page) => page.evaluate(() => [...Reflect.get(window, "__b
 
 test("QS-20 the chat has one reply and one row of steps, in the language of the message although the interface has another; opened, it lists what matters in plain words, and all details are one tap further", async () => {
   await withModel(async (f, teller) => {
-    const { id } = await ask(f, teller, "把文件整理成一份清单", work);
+    const { id } = await ask(f, teller, "把文件整理成一份清单", work0());
     for (const [width, options] of [[390, { ...phone, language: "en" }], [1280, { language: "en", dark: true }]] as [number, OpenOptions][]) {
       const page = await opened(f, id, width, options), row = page.getByTestId("activity-toggle");
       await row.waitFor();
@@ -140,7 +143,7 @@ test("QS-23 while the agent works, no bubble ever shows a remark, not even its f
 
 test("QS-24 copying a reply takes the reply, not the remarks before it; after a reload, and when the Host is away, the chat reads the same", async () => {
   await withModel(async (f, teller) => {
-    const { id } = await ask(f, teller, "把文件整理成一份清单", work);
+    const { id } = await ask(f, teller, "把文件整理成一份清单", work0());
     const page = await opened(f, id, 1280, { language: "en" }), part = page.locator(".message-part").last();
     await part.hover();
     await part.getByTestId("message-more").click();
@@ -160,13 +163,15 @@ test("QS-25 a request that ended without a word says so and what to do", async (
     expect([said(shown), remarks(shown)]).toEqual([["这次没有收到回复。可以再问一句。"], []]);
     const page = await opened(f, id);
     await messages(page).filter({ hasText: "这次没有收到回复。可以再问一句。" }).waitFor();
+    // Nothing under it that looks as if more were coming.
+    expect(await page.locator(".reply-actions, [data-testid=working]").count()).toBe(0);
     await shot(page, "quiet-no-reply");
   });
 }, 120_000);
 
 test("QS-26 without the gate the page shows every text and every step as before", async () => {
   await withModel(async (f, teller) => {
-    const { id } = await ask(f, teller, "把文件整理成一份清单", work);
+    const { id } = await ask(f, teller, "把文件整理成一份清单", work0());
     const page = await opened(f, id, 390, { ...phone, language: "en" });
     await messages(page).filter({ hasText: "first try" }).waitFor();
     expect(await messages(page).count()).toBe(2);
@@ -175,3 +180,36 @@ test("QS-26 without the gate the page shows every text and every step as before"
     expect(await page.getByTestId("activity-all").count()).toBe(0);
   }, { ...on, OPENOX_CLEAR_STATUS: "0" });
 }, 120_000);
+
+test.if(process.platform === "darwin")("QS-27, QR-07 the app's own views, on the Mac and the iPhone, list the same steps in the same words, keep the rest one press further, and show what a sent reply answers", async () => {
+  const work = await mkdtemp(join(tmpdir(), "steps-views-"));
+  try {
+    const app = await macWorkspaceCaller(work, "workspace-steps");
+    await fixture(async f => {
+      const teller = await useTeller(f), first = (await ask(f, teller, "Hello", [["Hello!"]])).id, aside = "Nothing new in the first part; moving on.";
+      await f.host.profile.mainConversation({ createWith: f.host.defaultModel()! });
+      const { id, shown } = await ask(f, teller, "把文件整理成一份清单", work0());
+      // Its steps are more than fit on the screen, with a remark near the top.
+      const long = await ask(f, teller, "再仔细看一遍", Array.from({ length: 15 }, (_, index) => index === 14 ? ["都看完了。"] : [...index === 1 ? [aside] : [], list(`看第 ${index + 1} 部分`)]), id);
+      const kept = long.shown.blocks.flatMap((block: any) => block.kind.trace?.entries ?? []).findLast((entry: any) => entry.said).said.source, answered = shown.blocks.at(-1).kind.items[0].source;
+      const answer = async (text: string, source: string) => {
+        const { messageActions } = await view(f, id);
+        teller.answers = [["好的，知道了。"]];
+        await f.json(`/api/conversations/${id}/messages`, "POST", { text, requestId: crypto.randomUUID(), reply: messageActions.targets[source].ref });
+        await f.until(() => view(f, id), value => !value.busy && value.blocks.some((block: any) => block.kind.text === text));
+      };
+      await answer("这句是什么？", kept); await answer("放哪了？", answered);
+      await writeFile(join(work, "launch.json"), JSON.stringify({ dataDirectory: join(work, "data"), port: Number(new URL(f.origin).port), name: "This Mac", environment: {} }));
+      const run = Bun.spawn([app, "-OpenOxAutomation", "YES", "-EphemeralWorkspace", "YES", "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO"],
+        { cwd: work, stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.mac, latestRelease, first, chat: id, shots })]), stdout: "pipe", stderr: "inherit", timeout: 120_000 });
+      const said = await new Response(run.stdout).text();
+      expect(await run.exited).toBe(0);
+      const facts = JSON.parse(said.trim().split("\n").at(-1)!);
+      expect(facts.requests[0]).toEqual({ title: "处理过程 · 2 个步骤", listed: ["看有哪些文件", "写好清单"], all: expect.arrayContaining(["execute", "ox.fs.list", "ox.fs.write", "ox_goal_create"]), remarks: [remark], language: "zh-Hans", recorded: true });
+      expect(facts.requests.slice(1).map((request: any) => [request.quote ?? null, request.recorded])).toEqual([[null, true], [aside, false], ["清单写好了： 共有 3 份文件。 放在首页，随时能打开。", false]]);
+      expect(facts.replies).toEqual([reply, "都看完了。", "好的，知道了。", "好的，知道了。"]);
+      expect(facts.seen).toEqual(["pressed 1", "pressed 1", "marks the remark", "marks the message", "The original message was changed or deleted."]);
+    }, { ...on, OPENOX_NATIVE_APPS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_DESKTOP_SHELL: "1",
+      OPENOX_STEER_RUN: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_CHAT_SETTINGS: "1", OPENOX_DEVICE_CONTINUITY: "1" }, { browser: false, name: "quiet-steps-mac" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 300_000);

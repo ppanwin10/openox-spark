@@ -5,7 +5,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { RESERVED_SKILL_NAMES, SKILL_NAME_RE, parseSkill } from "@openox/protocol/skills";
 import { displayed, skillNoteKind, skillNoteOf, stepsOf, userInput, type SkillNote } from "./transcript";
-import { isSteerMessage } from "./steer";
+import { joinsRequest } from "./steer";
 import { evidenceReply } from "./evidence";
 
 /** Decision 0072 (OPENOX_SKILLS_FROM_HISTORY): procedures learned from the person's own requests, saved as their skills and attached to later requests. */
@@ -111,7 +111,7 @@ function argsOf(value: unknown, typed: string[], key = ""): unknown {
 export function requestRecord(entries: readonly EntryRecord[]): RequestRecord | undefined {
   // The person's last message (a compaction's summary is hidden, not a request).
   // Decision 0120: a steer sent to the request is part of it, so the request begins at the person's own message.
-  const begins = (message: Message) => message.role === "user" && !isSteerMessage(message);
+  const begins = (message: Message) => message.role === "user" && !joinsRequest(message);
   let start = entries.length - 1;
   while (start >= 0 && !(displayed(entries[start]!) && entries[start]!.model!.some(begins))) start--;
   if (start < 0) return undefined;

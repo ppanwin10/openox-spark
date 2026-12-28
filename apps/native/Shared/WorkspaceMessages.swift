@@ -19,17 +19,23 @@ extension WorkspaceClient {
         enum State: String, CodingKey { case running, failed, succeeded }
         struct FilePaths: Decodable, Equatable, Sendable { let path, from: String? }
         let id, name, purpose: String
+        /// Decision 0302: a `quiet` step isn't listed. `label` is what a listed one is called where the agent's own words are in another language than the chat.
+        let quiet: Bool
+        let label: String?
+        var title: String { label ?? (purpose.isEmpty ? name : purpose) }
         let state: State
         let files: FilePaths?
         /// Decision 0296: a task the person asked for, which carries their words. What the agent follows up on by itself has none, so no card.
         let created: CreatedTask?
-        fileprivate enum Keys: String, CodingKey { case id, name, purpose, outcome, args }
+        fileprivate enum Keys: String, CodingKey { case id, name, purpose, quiet, label, outcome, args }
 
         init(from decoder: Decoder) throws {
             let row = try decoder.container(keyedBy: Keys.self)
             id = try row.decode(String.self, forKey: .id)
             name = try row.decode(String.self, forKey: .name)
             purpose = try row.decode(String.self, forKey: .purpose)
+            quiet = try row.decodeIfPresent(Bool.self, forKey: .quiet) ?? false
+            label = try row.decodeIfPresent(String.self, forKey: .label)
             let keys = try row.nestedContainer(keyedBy: State.self, forKey: .outcome).allKeys
             guard keys.count == 1, let result = keys.first else { throw Issue.incompatible }
             state = result
@@ -54,17 +60,25 @@ extension WorkspaceClient {
     }
 
     nonisolated struct Trace: Decodable, Equatable, Sendable {
-        struct Entry: Decodable, Equatable, Sendable { let invocation: Step? }
+        /// Decision 0302: what the agent wrote to itself between two steps.
+        struct Said: Decodable, Equatable, Sendable { let id, text: String; let source: String? }
+        struct Entry: Decodable, Equatable, Sendable { let invocation: Step?; let said: Said? }
         let entries: [Entry]
     }
 
     nonisolated struct Request: Identifiable, Sendable {
         let id: String
         var header: Block?
-        var steps: [Step] = []
+        var record: [Trace.Entry] = []
+        var language: WorkspaceStrings.Language?
         var decisions: [Block] = []
         var body: [Block] = []
 
+        var steps: [Step] { record.compactMap(\.invocation) }
+        /// Decision 0302: the steps that matter, and whether there is anything to open.
+        var listed: [Step] { steps.filter { !$0.quiet } }
+        var recorded: Bool { !listed.isEmpty || !decisions.isEmpty || record.contains { $0.said != nil } }
+        func holds(remark source: String?) -> Bool { source != nil && record.contains { $0.said?.source == source } }
         var tasks: [Step.CreatedTask] { steps.compactMap(\.created) }
 
         var replyText: String {
@@ -149,6 +163,9 @@ extension WorkspaceClient {
         let ref: MessageRef
         let excerpt: String
         let truncated: Bool
+        /// Decision 0302: the message as one line of plain words; an older Host doesn't say.
+        var line: String?
+        var shown: String { line ?? excerpt }
     }
 
     nonisolated static let reactions = ["👍", "❤️", "😂", "🎉", "😮", "🙏"]
@@ -435,6 +452,12 @@ extension WorkspaceClient {
 }
 
 private extension WorkspaceClient.Step {
+    /// Decision 0302: what the agent notes down for itself is part of its thinking.
+    nonisolated var ownNotes: Bool {
+        let parts = name.split { $0 == "_" || $0 == "." }
+        return parts.count > 2 && parts[0] == "ox" && ["todo", "goal", "schedule", "followUp", "watch", "memory", "discovery", "idea", "identity"].contains(parts[1])
+    }
+
     nonisolated func statusLabel(signals: Bool, ui: WorkspaceStrings) -> String {
         let operation = name.replacingOccurrences(of: "_", with: ".")
         let tool = operation.hasPrefix("ox.") ? String(operation.dropFirst(3)) : operation
@@ -494,6 +517,8 @@ extension WorkspaceClient.Chat {
 
     nonisolated func presence(in index: WorkspaceClient.Index, ui: WorkspaceStrings = .system) -> (label: String, start: Date?)? {
         guard index.richPages else { return nil }
+        // Decision 0302: what goes on in a chat is said in its language.
+        let ui = index.clearStatus ? WorkspaceClient.Block.Kind.language(language).map(WorkspaceStrings.init(language:)) ?? ui : ui
         if index.clearStatus, let pendingPrompt, !busy || pendingPrompt.handedOff != true {
             return (ui("Waiting for you"), nil)
         }
@@ -503,7 +528,7 @@ extension WorkspaceClient.Chat {
             if block.kind.run != nil || block.kind.type == "userText" && block.kind.steer != true { break }
             guard let entries = block.kind.trace?.entries else { continue }
             if let step = entries.last(where: { $0.invocation?.state == .running })?.invocation {
-                return (step.statusLabel(signals: index.clearStatus && index.runSignals, ui: ui), start)
+                return (index.clearStatus && step.ownNotes ? ui("Thinking") : step.statusLabel(signals: index.clearStatus && index.runSignals, ui: ui), start)
             }
         }
         return (ui("Thinking"), start)
@@ -517,7 +542,10 @@ extension WorkspaceClient.Chat {
             if start || result.isEmpty { result.append(.init(id: block.id)) }
             let index = result.count - 1
             if start && (kind.type == "userText" || kind.run == "scheduled") { result[index].header = block }
-            else if let trace = kind.trace { result[index].steps += trace.entries.compactMap(\.invocation) }
+            else if let trace = kind.trace {
+                result[index].record += trace.entries
+                result[index].language = result[index].language ?? kind.spoken
+            }
             else if kind.type == "confirm", kind.promptId == nil, kind.promptKind == "approval" { result[index].decisions.append(block) }
             else if kind.type != "run" {
                 if block.modelFailure != nil && result[index].body.last?.modelFailure != nil { result[index].body.removeLast() }

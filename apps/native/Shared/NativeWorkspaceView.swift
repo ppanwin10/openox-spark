@@ -1131,6 +1131,7 @@ private struct WorkspaceChat: View {
             let viewport = height
             #endif
             let requests = session.sourceTranscript?.requests ?? chat.requests
+            let quoted = session.quoted?.source
             let compact = requests.count <= 4 && requests.allSatisfy { $0.body.count <= 1 } && session.chatUpdates?.cards.isEmpty != false
             let readPrompt = session.sourceWindow == nil && chat.decision?.scopedPermission == true ? chat.pendingPrompt?.id : nil
             ScrollView {
@@ -1138,8 +1139,9 @@ private struct WorkspaceChat: View {
                     ForEach(requests) { request in
                         let replyText = session.index?.richPages == true ? request.replyText : ""
                         if let header = request.header { row(header, in: chat) }
-                        if !request.steps.isEmpty || !request.decisions.isEmpty {
-                            WorkspaceActivity(request: request)
+                        if request.recorded {
+                            WorkspaceActivity(request: request, shown: request.holds(remark: quoted) ? quoted : nil)
+                                .id("activity." + request.id)
                         }
                         if let client = session.client {
                             ForEach(request.tasks) { created in
@@ -1190,6 +1192,20 @@ private struct WorkspaceChat: View {
                       let id = session.sourceTranscript?.id, let source = session.sourceWindow else { return }
                 following = false
                 reader.scrollTo(id, anchor: source.isReply ? .top : .center)
+            }
+            .task(id: session.quoted) {
+                guard let quoted else { return }
+                following = false
+                if let steps = requests.first(where: { $0.holds(remark: quoted) }) {
+                    // A remark is found once its steps are open, and there may be more of them than fit on the screen.
+                    reader.scrollTo("activity." + steps.id, anchor: .top)
+                    try? await Task.sleep(for: .milliseconds(150))
+                    reader.scrollTo("remark." + quoted, anchor: .center)
+                } else if let block = chat.searchBlock(quoted) {
+                    reader.scrollTo(block.id, anchor: .center)
+                }
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { session.quoted = nil }
             }
             .onChange(of: session.sourceWindow?.id) { old, next in
                 if old != nil && next == nil { following = true; reader.scrollTo("end", anchor: .bottom) }
@@ -1245,9 +1261,11 @@ private struct WorkspaceChat: View {
                 .searchOutline(session.sourceWindow?.matches(block) == true).id(block.id)
         }
         let richSender = session.index?.richPages == true && block.fromPerson
-        let grouped = richSender && (block.kind.skill != nil || block.kind.files?.isEmpty == false)
+        let grouped = richSender && (block.kind.skill != nil || block.kind.files?.isEmpty == false || block.kind.quote != nil)
+        if !grouped { sentQuote(block) }
         if grouped {
             VStack(alignment: .trailing, spacing: 6) {
+                sentQuote(block)
                 if let skill = block.kind.skill {
                     WorkspaceInvokedSkill(name: skill.name, blockID: block.id) {
                         guard let client = session.client, session.uses(client), !chatCovered, session.page == nil,
@@ -1382,6 +1400,13 @@ private struct WorkspaceChat: View {
         }
     }
 
+    @ViewBuilder private func sentQuote(_ block: WorkspaceClient.Block) -> some View {
+        if block.fromPerson, let quote = block.kind.quote, let ref = block.kind.reply {
+            WorkspaceSentQuote(text: quote.text, id: block.id) { Task { await session.openQuoted(ref) } }
+                .disabled(chatCovered || session.sourceWindow != nil)
+        }
+    }
+
     private func standardBubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat,
                                 item: WorkspacePressedMessage?, answer: WorkspaceAnswer?, replyText: String) -> some View {
         let target = item?.target ?? chat.target(for: block)
@@ -1420,7 +1445,7 @@ private struct WorkspaceChat: View {
                 .padding(.vertical, direct ? 0 : 11).padding(.horizontal, direct ? 0 : 15)
                 .background(direct ? .clear : block.fromPerson ? Color(light: 0x1568C9, dark: 0x1568C9) : background,
                             in: RoundedRectangle(cornerRadius: 21, style: .continuous))
-                .searchOutline(selected)
+                .searchOutline(selected || session.marks(block))
                 .accessibilityIdentifier("workspace.message.\(block.id)")
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
             if !block.fromPerson {

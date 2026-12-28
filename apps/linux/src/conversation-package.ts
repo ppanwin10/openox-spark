@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
-import { assistantError, directToolSource, evidenceReply, isEvidenceModelMessage, userInput, type AssistantMessage, type Message, type ToolResultMessage } from "@openox/agent/linux";
+import { assistantError, directToolSource, evidenceReply, isEvidenceModelMessage, ownResult, userInput, type AssistantMessage, type Message, type ToolResultMessage } from "@openox/agent/linux";
 import type { Host } from "./host";
 import { HTTPError } from "./http";
 import { zipDecode, zipEncode, type ZipFailure } from "./vm/skills-package";
@@ -127,7 +127,7 @@ export async function exportConversation(host: PackageSource, id: number, range?
       if (execute) {
         const details = message.details;
         if (details && typeof details === "object" && "source" in details && typeof details.source === "string") execute.source = details.source;
-        execute.outcome = { type: message.isError ? "failed" : "succeeded", output: textOf(message.content) };
+        execute.outcome = { type: message.isError ? "failed" : "succeeded", output: textOf(ownResult(message.content)) };
       }
       const reply = evidenceReply(message), generation = agent?.generations.at(-1);
       if (reply && agent && generation) agent.steps.push({ id: uuid(), generation: generation.id, type: "text", text: reply.text });

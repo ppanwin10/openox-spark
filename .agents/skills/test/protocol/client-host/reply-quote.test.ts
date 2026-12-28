@@ -74,17 +74,43 @@ test("QR-03 a tap on the line goes to the original and marks it for a moment; on
     await replyTo(page, "都过了");
     await send(page, "那就明天发");
     const quote = page.getByTestId("user-message").filter({ hasText: "那就明天发" }).getByTestId("sent-quote"), original = page.locator(".message-part").filter({ hasText: "都过了" }).first();
+    const inView = () => original.evaluate(node => { const box = node.getBoundingClientRect(), list = node.closest(".scroller")!.getBoundingClientRect(); return box.top >= list.top + 40 && box.bottom <= list.bottom; });
+    expect(await inView()).toBe(false);
     await quote.click();
     const flashed = page.locator("[data-flash]");
     await flashed.waitFor();
     expect(await flashed.innerText()).toContain("都过了");
-    const inView = () => original.evaluate(node => { const box = node.getBoundingClientRect(), list = node.closest(".transcript")!.getBoundingClientRect(); return box.top >= list.top - 1 && box.top < list.bottom; });
     expect(await f.until(inView, value => value)).toBe(true);
     await shot(page, "quote-original");
     await flashed.waitFor({ state: "detached", timeout: 4_000 });
+    // It stays there, whatever the chat does.
+    await page.waitForTimeout(600); expect(await inView()).toBe(true);
     // Reachable by the keyboard, too, and named for those who can't see it.
     await quote.focus();
     expect(await quote.evaluate(node => [node.tagName, node.getAttribute("aria-label")])).toEqual(["BUTTON", "Original message: 测试都过了： 共 81 项，详见 报告。 明天上线。"]);
+  });
+}, 120_000);
+
+test("QR-08 an original further up than what is shown is fetched with what stands around it, marked, and the newest messages are one tap away again", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "测试怎么样", [[answerWith]]);
+    for (let n = 0; n < 6; n++) await ask(f, teller, `第 ${n} 个问题`, [[`第 ${n} 个回答。\n\n${"说明。".repeat(60)}`]], id);
+    const page = await opened(f, id, 390, { touch: true, language: "en" });
+    await replyTo(page, "都过了", true);
+    await send(page, "那就明天发");
+    await f.until(() => view(f, id), value => !value.busy);
+    // The page holds only the chat's end, as with a long one.
+    await page.route(url => url.pathname === `/api/conversations/${id}`, async route => { const response = await route.fetch(), shown = await response.json(); await route.fulfill({ response, json: { ...shown, blocks: shown.blocks.slice(-4) } }); });
+    await page.reload(); const quote = page.getByTestId("sent-quote"); await quote.waitFor();
+    expect(await messages(page).filter({ hasText: "都过了" }).count()).toBe(0);
+    await quote.tap();
+    const flashed = page.locator("[data-flash]"); await flashed.waitFor();
+    expect(await flashed.innerText()).toContain("都过了");
+    expect(await page.getByTestId("search-anchor-status").innerText()).toStartWith("Original message");
+    await shot(page, "quote-far");
+    await page.getByTestId("search-anchor-latest").tap();
+    await quote.waitFor();
+    expect(await messages(page).filter({ hasText: "都过了" }).count()).toBe(0);
   });
 }, 120_000);
 

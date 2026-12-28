@@ -6,10 +6,23 @@ import UIKit
 #endif
 
 struct WorkspaceActivity: View {
-    @Environment(\.workspaceStrings) private var ui
+    @Environment(\.workspaceStrings) private var interface
     let request: WorkspaceClient.Request
+    /// The message a sent reply answers, if that is a remark kept here.
+    var shown: String?
     @State private var expanded = false
+    @State private var all = false
     @Environment(\.accessibilityReduceMotion) private var reduced
+
+    // Decision 0302: the steps are told in the language of the request.
+    private var ui: WorkspaceStrings { request.language.map(WorkspaceStrings.init(language:)) ?? interface }
+    var title: String {
+        switch request.listed.count {
+        case 0: ui(LocalizedStringResource("chat.steps", defaultValue: "Activity"))
+        case 1: ui("Activity · 1 step")
+        case let count: ui("Activity · \(count) steps")
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -18,8 +31,7 @@ struct WorkspaceActivity: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "list.bullet")
-                    Text(ui("Activity"))
-                    if !request.steps.isEmpty { Text("\(request.steps.count)").monospacedDigit() }
+                    Text(verbatim: title)
                     Image(systemName: "chevron.right").font(.caption).rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .font(.callout.weight(.medium))
@@ -29,22 +41,82 @@ struct WorkspaceActivity: View {
             .accessibilityValue(expanded ? ui("Expanded") : ui("Collapsed"))
             .accessibilityIdentifier("workspace.activity.\(request.id)")
             if expanded {
-                ForEach(request.steps) { step in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        switch step.state {
-                        case .running: Image(systemName: "clock").accessibilityLabel(ui("Running"))
-                        case .failed: Image(systemName: "xmark.circle").accessibilityLabel(ui("Failed"))
-                        case .succeeded: Image(systemName: "checkmark.circle").accessibilityLabel(ui("Completed"))
+                if all {
+                    ForEach(Array(request.record.enumerated()), id: \.offset) { _, entry in
+                        if let step = entry.invocation { row(step, title: step.purpose.isEmpty ? step.name : step.purpose) }
+                        if let said = entry.said {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Image(systemName: "text.bubble").frame(width: 16).accessibilityHidden(true)
+                                Text(verbatim: said.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .font(.callout).foregroundStyle(Theme.secondaryText).padding(.vertical, 4)
+                            .searchOutline(shown != nil && shown == said.source)
+                            .accessibilityIdentifier("workspace.remark.\(said.id)").id("remark." + (said.source ?? said.id))
                         }
-                        Text(verbatim: step.purpose.isEmpty ? step.name : step.purpose).textSelection(.enabled)
-                    }.font(.callout).padding(.vertical, 4)
+                    }
+                } else {
+                    ForEach(request.listed) { step in row(step, title: step.title) }
                 }
                 ForEach(request.decisions) { block in
                     if let prompt = block.kind.prompt { WorkspaceDecisionReceipt(block: block, prompt: prompt) }
                 }
+                if request.record.contains(where: { $0.said != nil || $0.invocation?.quiet == true || $0.invocation?.label != nil }) {
+                    Button { withAnimation(reduced ? nil : .easeOut(duration: 0.16)) { all.toggle() } } label: {
+                        HStack(spacing: 6) {
+                            Text(ui("All details"))
+                            Image(systemName: "chevron.right").font(.caption2).rotationEffect(.degrees(all ? 90 : 0))
+                        }
+                        .font(.callout).foregroundStyle(Theme.secondaryText).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress())
+                    .accessibilityValue(all ? ui("Expanded") : ui("Collapsed"))
+                    .accessibilityIdentifier("workspace.activity-all.\(request.id)")
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: shown, initial: true) { _, source in
+            if source != nil { expanded = true; all = true }
+        }
+    }
+
+    private func row(_ step: WorkspaceClient.Step, title: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Group {
+                switch step.state {
+                case .running: Image(systemName: "clock").accessibilityLabel(ui("Running"))
+                case .failed: Image(systemName: "xmark.circle").accessibilityLabel(ui("Failed"))
+                case .succeeded: Image(systemName: "checkmark.circle").accessibilityLabel(ui("Completed"))
+                }
+            }
+            .frame(width: 16)
+            Text(verbatim: title).textSelection(.enabled)
+        }
+        .font(.callout).padding(.vertical, 4)
+    }
+}
+
+/// Decision 0302: what a sent reply answers, above its bubble: plain words, two lines at most. It goes to the original.
+struct WorkspaceSentQuote: View {
+    @Environment(\.workspaceStrings) private var ui
+    let text, id: String
+    let open: () -> Void
+    @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 13
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 6) {
+                Image("ChatReply").resizable().frame(width: 14, height: 14).accessibilityHidden(true)
+                Text(verbatim: text).font(.system(size: size)).multilineTextAlignment(.leading).lineLimit(2)
+            }
+            .foregroundStyle(Theme.workspaceSecondary).padding(.horizontal, 6)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress())
+        .frame(maxWidth: 520, alignment: .trailing).frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityLabel(ui("Original message: \(text)"))
+        .accessibilityIdentifier("workspace.sent-quote.\(id)")
+        .help(ui("Original message"))
     }
 }
 
@@ -248,7 +320,6 @@ struct WorkspaceReplyPreview: View {
     let quote: WorkspaceClient.Quote
     let covered: Bool
     let cancel: () -> Void
-    @ScaledMetric(relativeTo: .caption) private var headingSize: CGFloat = 12
     @ScaledMetric(relativeTo: .callout) private var excerptSize: CGFloat = 13
     @State private var request: UUID?
     @State private var issue: String?
@@ -260,33 +331,24 @@ struct WorkspaceReplyPreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 4) {
+            HStack(spacing: 4) {
                 Button {
                     guard !unavailable, request == nil else { return }
                     issue = nil
                     request = UUID()
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            if request != nil {
-                                ProgressView().controlSize(.small).frame(width: 14, height: 14).accessibilityHidden(true)
-                                Text(ui("Checking original message…"))
-                            } else {
-                                Image("ChatReply").resizable().frame(width: 14, height: 14).accessibilityHidden(true)
-                                Text(ui("Replying to a message"))
-                            }
-                        }
-                        .font(.system(size: headingSize))
-                        .foregroundStyle(Theme.workspaceSecondary).frame(minHeight: 32)
-                        Text(verbatim: quote.excerpt).font(.system(size: excerptSize)).foregroundStyle(Theme.text)
-                            .multilineTextAlignment(.leading).lineLimit(3).frame(minHeight: 23)
+                    // Decision 0302: one line of plain words.
+                    HStack(spacing: 8) {
+                        if request != nil { ProgressView().controlSize(.small).frame(width: 14, height: 14).accessibilityHidden(true) }
+                        else { Image("ChatReply").resizable().frame(width: 14, height: 14).foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true) }
+                        Text(verbatim: request == nil ? quote.shown : ui("Checking original message…")).lineLimit(1).truncationMode(.tail)
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    .font(.system(size: excerptSize)).foregroundStyle(Theme.text)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).disabled(unavailable || request != nil)
                 .accessibilityLabel(request == nil ? ui("Original message") : ui("Checking original message…"))
-                .accessibilityValue(Text(verbatim: quote.excerpt))
+                .accessibilityValue(Text(verbatim: quote.shown))
                 .accessibilityIdentifier(request == nil ? "workspace.reply-source" : "workspace.reply-checking")
                 .help(ui("Original message"))
                 Button(action: cancel) {
@@ -295,18 +357,14 @@ struct WorkspaceReplyPreview: View {
                 }
                 .buttonStyle(WorkspacePress()).disabled(covered || session.sending || session.delivery != nil)
                 .accessibilityLabel(ui("Cancel reply")).accessibilityIdentifier("workspace.cancel-reply")
-                .help(ui("Cancel reply")).padding(.top, -6)
-            }
-            if quote.truncated {
-                Text(ui("Only the first 4,000 characters will be quoted."))
-                    .font(.caption).foregroundStyle(Theme.workspaceSecondary)
+                .help(ui("Cancel reply"))
             }
             if let issue {
                 Text(verbatim: issue).font(.footnote).foregroundStyle(Color(light: 0xA32822, dark: 0xFF918A))
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.reply-issue")
             }
         }
-        .padding(.vertical, 8).padding(.leading, 15).padding(.trailing, 8)
+        .padding(.vertical, 2).padding(.leading, 15).padding(.trailing, 4)
         .background(Color(light: 0xEAEAEA, dark: 0x333435))
         .overlay(alignment: .leading) { Theme.workspaceAccent.frame(width: 3).allowsHitTesting(false) }
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 3, bottomLeadingRadius: 3, bottomTrailingRadius: 12, topTrailingRadius: 12))
@@ -337,11 +395,7 @@ struct WorkspaceDraftAccessories: View {
         if let quote = session.quote, session.offline || session.index?.richPages != true {
             HStack(spacing: 10) {
                 Image(systemName: "arrowshape.turn.up.left").accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: quote.excerpt).lineLimit(2)
-                    if quote.truncated { Text(ui("Only the first 4,000 characters will be quoted.")).font(.caption) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(verbatim: quote.shown).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 WorkspaceAction(title: ui("Cancel reply"), icon: "xmark", id: "cancel-reply", size: 44, glyph: 13) {
                     session.cancelReply()
                 }.disabled(session.sending || session.delivery != nil)

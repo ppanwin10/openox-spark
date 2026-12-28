@@ -1,6 +1,72 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "chat.steps": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "处理过程"
+          }
+        }
+      }
+    },
+    "Activity · 1 step": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "处理过程 · 1 个步骤"
+          }
+        }
+      }
+    },
+    "Activity · %lld steps": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "处理过程 · %lld 个步骤"
+          }
+        }
+      }
+    },
+    "All details": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部细节"
+          }
+        }
+      }
+    },
+    "Original message: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原消息：%@"
+          }
+        }
+      }
+    },
+    "The original message was changed or deleted.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原消息已经改过或删除了。"
+          }
+        }
+      }
+    },
     "Listening…": {
       "localizations": {
         "zh-Hans": {
@@ -3109,11 +3175,6 @@
             "value": "取消"
           }
         }
-      }
-    },
-    "Replying to a message": {
-      "localizations": {
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在引用消息" } }
       }
     },
     "Original message": {
@@ -8929,16 +8990,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "在电脑上打开 OpenOx，选择「配对新设备」，然后在这里扫描它显示的二维码。在家时 iPhone 通过同一个 Wi-Fi 连接；在其他地方则通过 Tailscale。"
-          }
-        }
-      }
-    },
-    "Only the first 4,000 characters will be quoted.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "仅引用前 4,000 个字符。"
           }
         }
       }

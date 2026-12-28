@@ -3,7 +3,7 @@ import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { AgentDoc, CompactionTask, defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolResultEntry, type Conversation, type ConversationId, type Cursor, type EntryId, type EntryRecord, type Extension, type JsonObject, type LiveState, type SubmissionId, type ToolExecutionResult } from "@earendil-works/pi-durable";
+import { AgentDoc, CompactionTask, defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolResultEntry, ToolTask, type Conversation, type ConversationId, type Cursor, type EntryId, type EntryRecord, type Extension, type JsonObject, type LiveState, type SubmissionId, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { FileError } from "@earendil-works/pi-durable/env";
 import type { AssistantMessage, Message, Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
@@ -34,7 +34,7 @@ import { digest, diskPath, diskProfileFiles, readPageAsset } from "./files";
 import { artworkThumbnail, type ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { followUpFunctions } from "./follow-up-contracts";
-import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, learningDirectFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
+import { stepLabel, browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, learningDirectFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
 import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, splitUserInput, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type OpenNotice, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, historyLimits, HistorySkills, learningReceipts, metaOf, type AttachedSkill, type LearningReceipt } from "./history-skills";
@@ -63,7 +63,8 @@ import { ContentFiles } from "./content-files";
 import { ProfileSearch } from "./search";
 import { RunGuard, type RunLimit, type RunPause } from "./run-guard";
 import { localMessageEntry, marksOf, messageContent, originalReply, ProfileMessageActions, reactedSources, storeMarks, type MessageMark, type MessageSubmission, type RetainedInput } from "./message-actions";
-import { isSteerMessage, steerContent, steerKind } from "./steer";
+import { deliveryNote, isReplyNote, joinsRequest, replyNoteContent, steerContent, steerKind } from "./steer";
+import { isRemark, lastRequest, onlyKeeps, readable, stepUse, unanswered } from "./shown";
 import { messageActionLimits, reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
 import { chatContextOwner, contextExcerpt, ownsChatContext, defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
 import { resolveLookupFollowup, stockReply, type LookupScope } from "./public-lookup";
@@ -278,11 +279,13 @@ async function endsRun(results: readonly EntryId[], entry: (id: EntryId) => Prom
   }
   return true;
 }
+/** Decision 0302: what the agent writes on the way isn't shown, so it isn't asked for either. */
+const withoutProgress = (rules: string) => rules.replace(" Give brief progress updates during longer work.", "");
 /** Exported for the tests of decision 0120. */
 export function withTransientImages(messages: readonly Message[], images: TransientImage[]) {
   let start = messages.length - 1;
   // Decision 0120: the images of this request's steps stay for the steps after a steer, which is not where the request began.
-  while (start >= 0 && (messages[start]!.role !== "user" || isSteerMessage(messages[start]!))) start--;
+  while (start >= 0 && (messages[start]!.role !== "user" || joinsRequest(messages[start]!))) start--;
   const pending = new Map(images.map(image => [image.marker, image]));
   const next = messages.map((message, index) => {
     if (index < start || message.role !== "toolResult" || !pending.size) return message;
@@ -322,7 +325,7 @@ function workingHistory(messages: readonly Message[]) {
   const next = [...messages];
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
-    if (message.role === "user" && !isSteerMessage(message)) requests++;
+    if (message.role === "user" && !joinsRequest(message)) requests++;
     if (requests < 2) continue;
     if (message.role === "user" && requests > 2 && Array.isArray(message.content) && message.content.some(p => p.type === "image")) {
       next[i] = { ...message, content: message.content.map(p => p.type === "image" ? { type: "text", text: "[Earlier image omitted. Refer to the original attachment.]" } : p) };
@@ -348,6 +351,8 @@ const titleFrom = (text: string) => {
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
 const lineageOf = (fields: JsonObject | undefined) => Array.isArray(fields?.lineage) ? fields.lineage.filter((id): id is number => typeof id === "number") : [];
 export type MessageOrigin = { schedule: string } | { continuation: true; handoff?: true } | NonNullable<RetainedInput["origin"]>;
+/** The person's own request: what they sent, or what their answer to a card goes on with. Not a task's run, or a chat the agent goes on with by itself. */
+const personal = (origin?: MessageOrigin) => !origin || "reply" in origin || "skill" in origin || "continuation" in origin && origin.handoff === true;
 export type MessageNote = { schedule?: string; skill?: { name: string; argument: string }; continuation?: true };
 const settledMark = (mark: MessageMark, entry: number): MessageMark => ({ name: mark.name, ...(mark.skill ? { skill: true as const, argument: mark.argument ?? "" } : {}), ...(mark.continuation ? { continuation: true as const } : {}), entry });
 const unreadableTurnLimit = 5;
@@ -440,7 +445,7 @@ export class LinuxProfile {
     this.state = join(options.directory, "state");
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
-    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, desktopProgress: options.desktopProgress === true, watchPreflight: options.watchPreflight === true, taskGrants: options.taskGrants === true, ownSteps: options.ownSteps === true, computerTrust: options.computerTrust === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
+    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, desktopProgress: options.desktopProgress === true, watchPreflight: options.watchPreflight === true, taskGrants: options.taskGrants === true, ownSteps: options.ownSteps === true, computerTrust: options.computerTrust === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true, quietSteps: options.clearStatus === true });
     this.workerOnly = options.taskGrants && !options.planning ? ["ox.schedule.event", "ox.todo.create", "ox.todo.list", "ox.goal.list"] : [];
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions,
       ...options.personalLearning ? learningDirectFunctions : [],
@@ -482,6 +487,7 @@ export class LinuxProfile {
     if (!this.evidenceStore) { this.evidenceStore = new PublicEvidence(this.runtime, this.discovery); this.evidenceStore.readableQuotes = this.options.readableQuotes === true; this.evidenceStore.onePass = this.options.onePassChecks === true; this.evidenceStore.photoQuestions = this.options.assistantVoice === true && this.options.richAnswers === true; this.evidenceStore.partyTotals = this.evidenceStore.photoQuestions; this.evidenceStore.richPages = this.evidenceStore.photoQuestions; this.evidenceStore.agentInterpretation = this.options.agentInterpretation === true;
       this.evidenceStore.learnedSkills = this.options.learnedSkills === true && !!this.options.renderPage;
       this.evidenceStore.laterWork = this.options.taskGrants === true;
+      this.evidenceStore.asksInChat = this.options.clearStatus === true;
       if (this.options.contextRequest) this.evidenceStore.topicScope = async id =>
         this.contextScope(this.contextByAccount ? (await this.choiceOf(id))?.connectionId : undefined);
     }
@@ -840,7 +846,7 @@ export class LinuxProfile {
       inputApplied: receipt.revision === document.revision && receipt.fingerprint === spaceDataFingerprint(document.data) };
   }
   contentFiles() { return new ContentFiles(this.options.directory); }
-  searchOwner() { return new ProfileSearch(this.runtime, this.content); }
+  searchOwner() { return new ProfileSearch(this.runtime, this.content, this.options.clearStatus === true); }
   messageActionsOwner() { return new ProfileMessageActions(this.runtime, this.id); }
   react(...args: Parameters<ProfileMessageActions["react"]>) {
     return this.serialized(async () => {
@@ -1077,11 +1083,17 @@ export class LinuxProfile {
 
   private streamed(id: number, message: AssistantMessage, lengths: number[], final = false) {
     if (!this.options.onStream) return;
+    const quiet = this.options.clearStatus === true, beside = quiet && message.content.some(part => part.type === "toolCall");
     message.content.forEach((part, index) => {
       if (part.type === "text" && this.evidenceBound(id) && this.live(id).evidenceMode !== "direct" && this.live(id).evidenceMode !== "act") return;
       const text = part.type === "text" ? part.text : part.type === "thinking" ? part.thinking : undefined;
       if (text === undefined) return;
-      const offset = Math.min(text.length, Math.max(0, lengths[index] ?? 0));
+      let offset = Math.min(text.length, Math.max(0, lengths[index] ?? 0));
+      // Decision 0302: nothing of what may be a remark is sent. Once it can't be one any more, or was finished without a step, it is sent from its first letter.
+      if (quiet && part.type === "text") {
+        if (isRemark(text) && (beside || !final)) return;
+        if (isRemark(text.slice(0, offset))) offset = 0;
+      }
       if (!final && text.length <= offset) return;
       this.options.onStream!(id, { ref: `${assistantSeed(message)}:${index}`, kind: part.type === "text" ? "text" : "reasoning", offset, delta: text.slice(offset), ...(final ? { final: true as const } : {}) });
     });
@@ -1113,7 +1125,8 @@ export class LinuxProfile {
     const sections = [
       section("preamble", () => base.preamble, { tag: false }),
       ...(this.options.assistantVoice && this.options.identityEnabled ? [section("reply_voice", () => this.options.richAnswers ? replyVoice + richReplyVoice : replyVoice)] : []),
-      section("rules", () => base.rules),
+      section("rules", () => this.options.clearStatus === true ? withoutProgress(base.rules!) : base.rules),
+      ...(this.options.clearStatus === true ? [section("reply_delivery", ({ conversationId }) => this.options.functions?.goalTask?.(conversationId) ? "" : this.replyDelivery())] : []),
       ...(this.directNames.length ? [section("direct_tools", ({ conversationId }) => directToolGuidance(this.offeredDirectNames(conversationId)))] : []),
       ...(this.options.fastComputerUse && this.supported.has("ox.computer.act") ? [section("computer_use", ({ conversationId }) => this.computerUsePrompt(conversationId))] : []),
       ...(this.limitations ? [section("host_limits", () => this.limitations)] : []),
@@ -1372,13 +1385,14 @@ export class LinuxProfile {
       ...this.options.afterTools ? [hook(GenerationTask, { afterTools: async (_assistant, results, api, hookContext) => {
         if (!await endsRun(results, id => api.entry(id, hookContext))) await this.options.afterTools!(api.conversationId as number);
       } })] : [],
+      ...this.options.clearStatus === true ? this.replyHooks() : [],
       // A background summary never takes in the person's newest request: when a turn's own steps outgrow the part a summary keeps word for word, it waits
       // for a later turn (decision 0078, code review). A blocking or overflow one goes on, since it's what lets an over-long turn go on.
       hook(CompactionTask, { beforeCompact: async (compaction, api, context) => {
         if (compaction.reason !== "threshold") return;
         if ((await api.snapshot(LiveDoc, api.conversationId, context))?.compactions?.find(status => status.taskId === api.taskId)?.blocking !== false) return;
         // Decision 0120: a steer is part of the request it was sent to, not a request the part kept word for word must hold.
-        const asks = (entry: EntryRecord) => entry.kind !== "pi.compaction" && entry.kind !== "pi.reset" && entry.model?.some(message => message.role === "user" && !isSteerMessage(message)) === true;
+        const asks = (entry: EntryRecord) => entry.kind !== "pi.compaction" && entry.kind !== "pi.reset" && entry.model?.some(message => message.role === "user" && !joinsRequest(message)) === true;
         if (!compaction.entries.some(asks)) return;
         let cursor: Cursor | undefined;
         do {
@@ -1433,6 +1447,25 @@ export class LinuxProfile {
       } }), ...requestHooks] } : requestHooks.length ? { hooks: requestHooks } : {}) });
   }
 
+  /** Decision 0302: a request of the person's doesn't end without a word they can read. Some models hand over what they write before a call as reasoning and then take it for said. */
+  private replyHooks() {
+    const mine = async (id: number) => {
+      const { evidenceMode: mode, guard } = this.live(id);
+      if (!this.sending.has(id) || !personal(this.origins.get(id)) || mode === "public" || mode === "routing" || guard?.stopped || guard?.pausing || this.options.functions?.goalTask?.(id)) return undefined;
+      return lastRequest((await this.entries(this.reference(id), 200)).flatMap(entry => entry.model ?? []));
+    };
+    return [hook(GenerationTask, { onYield: async (answer, api) => {
+      if (answer.content.some(part => part.type === "text" && part.text.trim())) return;
+      const request = await mine(api.conversationId);
+      return request && unanswered(request) ? { continue: replyNoteContent() } : undefined;
+    } }), hook(ToolTask, { afterTool: async (call, result, api) => {
+      const steps = stepsOf(result.details);
+      if (call.parent || !onlyKeeps(call, steps)) return;
+      const request = await mine(api.conversationId);
+      return request && { ...result, output: [...result.output ?? [], deliveryNote(!!readable(request, [[call.id, steps]]))] };
+    } })];
+  }
+
   private cwd(id: number) {
     return `conversations/${id}/\nRelative file paths resolve here. Use / for the Profile root and absolute paths such as /reports/report.md for shared files. Mounted resource paths such as skills/ remain Profile-relative.`;
   }
@@ -1473,7 +1506,7 @@ export class LinuxProfile {
 
   private executeParameters() {
     return Type.Object({
-      purpose: Type.String({ minLength: 1, maxLength: 80, description: "Short (<10 words) description of this execution." }),
+      purpose: Type.String({ minLength: 1, maxLength: 80, description: this.options.clearStatus === true ? stepLabel : "Short (<10 words) description of this execution." }),
       source: Type.String({ minLength: 1, maxLength: executionSourceLimit, description: "JavaScript snippet body. Use `await`; print model-visible data with `console.log` or a top-level `return`." }),
     }, { additionalProperties: false });
   }
@@ -1509,12 +1542,15 @@ export class LinuxProfile {
           if (waitingOn !== undefined && name !== "ox.user.progress" && name !== "ox.user.follow") {
             throw new OxError("conflict", `Waiting for the person on "${waitingOn}". Nothing more was done in this turn.`, "End your turn: tell them what to do. Their answer comes back to you as a new turn.");
           }
-          const step: Step = { name, purpose: args && typeof args === "object" && typeof (args as { purpose?: unknown }).purpose === "string" ? (args as { purpose: string }).purpose : "", status: "running" };
+          const step: Step = { name, purpose: args && typeof args === "object" && typeof (args as { purpose?: unknown }).purpose === "string" ? (args as { purpose: string }).purpose : "", status: "running", ...this.options.clearStatus === true ? stepUse(name, args) : {} };
           steps.push(step);
           void publish();
           try {
             const value = await this.invoke(api.conversationId, name, args, signal, clock, step, publish, execution, dispatch, `tool:${api.taskId}:${steps.length}`);
             step.status = "ok";
+            // Decision 0302: an app is one place, whether it was asked for by its name or its identifier.
+            const app = step.use === "look" && value && typeof value === "object" ? (value as { app?: { name?: unknown } | null }).app?.name : undefined;
+            if (typeof app === "string" && app) step.at = app;
             const created = name === "ox.schedule.create" && value && typeof value === "object" ? value as { id?: unknown; name?: unknown } : undefined;
             if (typeof created?.id === "string") step.schedule = { id: created.id, name: typeof created.name === "string" ? created.name : "" };
             const skill = (name === "ox.skill.create" || name === "ox.skill.copy") && value && typeof value === "object" ? (value as { name?: unknown }).name : undefined;
@@ -1697,8 +1733,7 @@ export class LinuxProfile {
   /** Decision 0076: the person's own turns, and the turns their answers start, don't wait on a card they hand back; schedules, checks and follow-through steps still do. */
   private handsBack(id: number) {
     if (this.options.nonblockingHandoffs !== true || !this.sending.has(id)) return false;
-    const origin = this.origins.get(id);
-    return !origin || "reply" in origin || "skill" in origin || "continuation" in origin && origin.handoff === true;
+    return personal(this.origins.get(id));
   }
   private async noteHandedBack(id: number, prompt: string, answer: string) {
     const conversation = await this.runtime.harness.conversation(id as ConversationId, context);
@@ -2131,7 +2166,7 @@ export class LinuxProfile {
     if (!scope) return (await this.view(id)).blocks;
     const entries = await this.evidence.recent(id, true);
     if (!ownsChatContext(entries.at(-1), scope, id)) return [];
-    return transcript(entries.reverse(), { steps: new Map(), toolStops: this.options.directTools }).blocks;
+    return transcript(entries.reverse(), { steps: new Map(), toolStops: this.options.directTools, quiet: this.options.clearStatus === true }).blocks;
   }
   private async recentChats(current: number) {
     const zone = await this.userTimeZone(current).catch(() => undefined), now = Date.now();
@@ -2265,7 +2300,7 @@ export class LinuxProfile {
         if (name !== undefined && message.role === "user") scheduled.set(message, name);
       }
     }
-    return { summary: await this.summary(id), messages: entries.flatMap(entry => entry.model!.filter(message => message.role !== "system")), scheduled, entryOf };
+    return { summary: await this.summary(id), messages: entries.flatMap(entry => entry.model!.filter(message => message.role !== "system" && !isReplyNote(message))), scheduled, entryOf };
   }
 
   /** Decision 0105 (step 4, 4b): a chat's entries, oldest first, page by page (following a fork into the chat it came from, past the 20,000 a view reads):
@@ -2484,7 +2519,7 @@ export class LinuxProfile {
     const entries = await this.entries(this.reference(id), 10_000);
     const user = (entry: EntryRecord) => displayed(entry) && entry.model!.some(message => message.role === "user");
     // Decision 0120: a steer belongs to the request it was sent to, so it neither begins a turn nor ends one; asked for, it stands for that request.
-    const asks = (entry: EntryRecord) => user(entry) && !entry.model!.some(message => isSteerMessage(message));
+    const asks = (entry: EntryRecord) => user(entry) && !entry.model!.some(message => joinsRequest(message));
     let at = entries.findIndex(entry => entry.id === entryID);
     if (at < 0 || !user(entries[at]!)) throw new Error("Message not found");
     while (at > 0 && !asks(entries[at]!)) at--;
@@ -2780,7 +2815,7 @@ export class LinuxProfile {
     const receipt: LearningReceipt = { chat: id, connection: scope.connection, entry: result.receipt.entry, answer: result.receipt.answer, at: this.sendingSince.get(id) ?? Date.now() };
     for (let index = result.messages.length - 1; index >= 0; index--) {
       const message = result.messages[index]!;
-      if (message.role === "user" && !isSteerMessage(message)) break;
+      if (message.role === "user" && !joinsRequest(message)) break;
       if (message.role !== "toolResult") continue;
       await conversation.commit(async tx => {
         const fields = (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields;
@@ -3390,7 +3425,9 @@ export class LinuxProfile {
         live.error = error;
         return { outcome: "failed", error };
       }
-      const reply = last.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
+      // Decision 0302: the person's own request comes to all they can read of it, not to an epilogue.
+      const reply = this.options.clearStatus === true && personal(origin) && readable(lastRequest(result.messages))
+        || last.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
       const error = assistantError(last);
       if (error) {
         live.error = error;
@@ -3536,13 +3573,14 @@ export class LinuxProfile {
     const live = this.live(id);
     const entries = await this.entries(reference);
     const openNotice = await this.options.openNotice?.();
-    const { blocks, messages } = transcript(entries, { chat: id, ...openNotice ? { openNotice } : {}, personalInitiative: this.options.personalInitiative, partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
+    const { blocks, messages, language } = transcript(entries, { chat: id, ...openNotice ? { openNotice } : {}, personalInitiative: this.options.personalInitiative, partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
-      toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers, runs: this.options.clearStatus === true,
+      toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers, runs: this.options.clearStatus === true, quiet: this.options.clearStatus === true, working: this.busy(id), failed: !!live.error,
       ...this.options.clearStatus === true && this.sending.has(id) ? { startedAt: this.sendingSince.get(id) } : {} },
       await this.messageMarks(id), this.options.retainMovedReferences);
     const messageActions = this.options.messageActionsEpoch && !summary.temporary ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;
     return { summary, blocks, messages, busy: this.busy(id), pendingPrompt: this.pendingPrompt(id), follow: live.follow,
+      ...(this.options.clearStatus === true && (language === "zh" || language === "en") ? { language } : {}),
       error: live.error ?? (!this.busy(id) ? assistantError(messages.at(-1)) : undefined) ?? null,
       ...(messageActions ? { messageActions } : {}) };
   }
@@ -3556,7 +3594,7 @@ export class LinuxProfile {
     const bytes = Buffer.byteLength(JSON.stringify(entries));
     if (!entries.some(item => item.id === entry) || bytes > 1_048_576) throw new OxError("limit_exceeded", "The original target window exceeds the search preview budget.");
     signal.throwIfAborted();
-    const live = this.live(id), { blocks } = transcript(entries, { steps: new Map(), personalInitiative: this.options.personalInitiative, toolStops: this.options.directTools,
+    const live = this.live(id), { blocks } = transcript(entries, { steps: new Map(), quiet: this.options.clearStatus === true, personalInitiative: this.options.personalInitiative, toolStops: this.options.directTools,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       publicApprovalReceipts: this.options.directTools }, await this.searchOwner().marks(id), true);
     const messageActions = this.options.messageActionsEpoch ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;
@@ -3571,8 +3609,8 @@ export class LinuxProfile {
       state = { ...state, skills: await this.skills(current), learnedSkills: [...await this.history()!.active(state.learnedSkills ?? [], current)] };
     }
     const input = { memory: this.memory, hostContext: this.hostContext };
-    const { preamble, rules, ...rest } = composeOxPrompt(input).sections;
-    return renderSections({ preamble, rules, ...(this.limitations ? { host_limits: this.limitations } : {}), ...rest,
+    const { preamble, rules, ...rest } = composeOxPrompt(input).sections, quiet = this.options.clearStatus === true;
+    return renderSections({ preamble, rules: quiet ? withoutProgress(rules!) : rules, ...(quiet && !this.options.functions?.goalTask?.(id) ? { reply_delivery: this.replyDelivery() } : {}), ...(this.limitations ? { host_limits: this.limitations } : {}), ...rest,
       ...(this.directNames.length ? { direct_tools: directToolGuidance(this.offeredDirectNames(id)) } : {}),
       ...(this.options.fastComputerUse && this.computerUsePrompt(id) ? { computer_use: this.computerUsePrompt(id) } : {}),
       ...(this.options.functions?.goalTask?.(id) ? { memory: "" } : this.options.identityEnabled ? { agent_identity: await this.identityPrompt() } : {}),
@@ -3581,6 +3619,17 @@ export class LinuxProfile {
       ...(this.options.followThrough && !this.options.functions?.goalTask?.(id) ? { follow_through: this.followThroughPrompt() } : {}),
       ...(this.options.skillsFromHistory && state?.learnedSkills?.length ? { learned_skills: attachedPrompt(state.learnedSkills) } : {}),
       ...this.turnSections(state), cwd: this.cwd(id) });
+  }
+
+  /** Decision 0302: how the agent's words reach the person. */
+  private replyDelivery() {
+    return [
+      "- Work without a word. The person doesn't see what you write before or between tool calls, so don't narrate, think aloud or report progress there. They see your steps by their labels.",
+      "- Do everything first, including goals, to-dos, tasks, follow-ups and notes. Then write your reply as your last message, with no tool call beside or after it. It is all they read, so it has to be complete and stand on its own. Don't add a second message about what you noted down.",
+      "- Write it in the language of their latest message. If something didn't work and that changes the result, say so in one plain sentence; otherwise leave it out.",
+      "- purpose is the label they see for a step. Say in a few words of their language what the step does for them (\"Check the latest commit\", \"核对最新提交\"), never how: no clicks, tabs, windows, menus, scrolling, waiting, retries, logs or function names.",
+      ...(this.supported.has("ox.user.progress") ? ["- Use ox.user.progress only if they asked to hear from you along the way."] : []),
+    ].join("\n");
   }
 
   private planningPrompt(state?: PlanningTurnState) {

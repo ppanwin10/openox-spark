@@ -57,13 +57,13 @@ const en = {
   pressMenuLabel: "Message actions",
   mrFinishEdit: "Finish or cancel editing before selecting Reply.",
   mrPendingLimit: "Check an earlier unverified send before starting another one.",
-  mrReplying: "Replying to a message",
   mrCancelReply: "Cancel reply",
   mrSource: "Original message",
+  mrSourceOf: "Original message: {text}",
+  mrQuoteGone: "The original message was changed or deleted.",
   mrBackComposer: "Back to composer",
   mrQuoteLoading: "Checking original message…",
   mrQuoteStale: "Original message is unavailable or changed. Cancel and select the current source again.",
-  mrQuoteLimited: "Only the first 4,000 characters are included as quoted data.",
   mrSaving: "Saving…",
   mrReactionUnknown: "Reaction result is unverified.",
   mrCheckResult: "Check original result",
@@ -2189,6 +2189,7 @@ const en = {
   steps: "{count} steps",
   step: "1 step",
   showCode: "Code",
+  allDetails: "All details",
   hideCode: "Hide code",
   answered: "Answered: {answer}",
   notAnswered: "Not answered",
@@ -3791,13 +3792,13 @@ const zh: Strings = {
   pressMenuLabel: "消息操作",
   mrFinishEdit: "请先完成或取消编辑，再选择引用回复。",
   mrPendingLimit: "请先核验之前未确认的发送，再开始新的发送。",
-  mrReplying: "正在引用消息",
   mrCancelReply: "取消引用回复",
   mrSource: "原始消息",
+  mrSourceOf: "原消息：{text}",
+  mrQuoteGone: "原消息已经改过或删除了。",
   mrBackComposer: "返回输入框",
   mrQuoteLoading: "正在核验原始消息…",
   mrQuoteStale: "原始消息已变更或不可用。请取消并重新选择当前来源。",
-  mrQuoteLimited: "仅将前 4,000 个字符作为引用数据发送。",
   mrSaving: "正在保存…",
   mrReactionUnknown: "表情回应结果尚未核实。",
   mrCheckResult: "核验原始结果",
@@ -5899,6 +5900,7 @@ const zh: Strings = {
   steps: "{count} 个步骤",
   step: "1 个步骤",
   showCode: "代码",
+  allDetails: "全部细节",
   hideCode: "收起代码",
   answered: "已回答：{answer}",
   notAnswered: "未回答",
@@ -7454,6 +7456,12 @@ export type StringKey = keyof Strings;
 export function t(key: StringKey, values: Record<string, string | number> = {}) {
   const strings = locale === "zh-Hans" ? zh : en;
   return strings[key].replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ""));
+}
+/** Decision 0302: draws a part of a chat in the language it is held in, whatever the interface has. */
+export function inLanguage<T>(language: "zh" | "en" | undefined, draw: () => T): T {
+  const before = locale;
+  locale = language === "zh" ? "zh-Hans" : language ?? before;
+  try { return draw(); } finally { locale = before; }
 }
 /** Chinese copy keeps a space between Chinese and Latin words filled into it (Mac, Tailscale, iPhone), as Apple's does. */
 export const spacedLatin = (text: string) => locale === "zh-Hans"

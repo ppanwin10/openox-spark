@@ -10,7 +10,7 @@ import { ConversationPresentation } from "../../profile/conversations";
 import { ProfileFileState } from "../../profile/file-store";
 import { OxError } from "./functions";
 import { makeRoom, rollReceipts } from "../../core/retention";
-import { visibleMessageParts } from "./transcript";
+import { quoteLine, visibleMessageParts } from "./transcript";
 import { localLookupEntry, type LocalLookupAnswer } from "./public-lookup";
 import { messageActionLimits as limits, reactionEmojis, type MessageActionsView, type MessageRef, type ReactionEmoji, type SubmissionProof } from "./message-actions-contract";
 
@@ -177,7 +177,7 @@ export class ProfileMessageActions {
     return this.commit(async tx => {
       const { state, part } = await this.source(tx, ref, epoch), scalars = Array.from(part.text);
       return { ref, role: part.role, emoji: state.reactions[part.source] ?? null, actionRevision: state.revision,
-        text: scalars.slice(0, limits.quoteScalars).join(""), excerpt: scalars.slice(0, limits.excerptScalars).join(""), truncated: scalars.length > limits.quoteScalars };
+        text: scalars.slice(0, limits.quoteScalars).join(""), excerpt: scalars.slice(0, limits.excerptScalars).join(""), line: quoteLine(part.text), truncated: scalars.length > limits.quoteScalars };
     });
   }
   private reactionProof(state: ActionState, requestId: string) {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { fixture, type Fixture } from "./fixtures/model-browser";
 import { native } from "./fixtures/provider-fakes";
+import { zipDecode } from "../../../../../apps/linux/src/vm/skills-package";
 import { newChat, textOf, view } from "./fixtures/held-model";
 import { ask, call, everyStep, failures, lastResult, listed, remarks, said, script, useTeller, type Teller } from "./fixtures/telling";
 
@@ -106,8 +107,8 @@ test("QS-04 if nothing else was said, the last words are shown, however short; n
 
 test("QS-05 a reply that is followed by the agent's bookkeeping, and then by nothing, is shown, is what the notification says, and is not asked for again", async () => {
   await withModel(async (f, teller) => {
-    const told: any[] = [], notify = f.host.notify.bind(f.host);
-    f.host.notify = ((note: any) => { told.push(note.body("zh-Hans")); return notify(note); }) as never;
+    const told: any[] = [], host = f.host as unknown as { notify(note: any): unknown }, notify = host.notify.bind(f.host);
+    host.notify = note => { told.push(note.body("zh-Hans")); return notify(note); };
     const { shown } = await ask(f, teller, "看看进度", [[list("看进度")], [reply, goal("等应用测完")], []]);
     expect(said(shown)).toEqual([reply]);
     expect(teller.requests).toHaveLength(3);
@@ -138,7 +139,7 @@ test("QS-06 a reply that never arrived is asked for once: some models hand over 
     expect(JSON.stringify(shown)).not.toContain(own);
     expect(shown.blocks.filter((block: any) => block.kind.type === "userText")).toHaveLength(1);
     expect(JSON.stringify(await f.json("/api/conversations"))).not.toContain(own);
-    expect((await f.json<any>(`/api/search?q=${encodeURIComponent(own.slice(0, 20))}`)).results ?? []).toEqual([]);
+    expect(JSON.stringify(await search(f, own.slice(0, 20)))).not.toContain(own);
     expect(isReplyNote({ role: "user", content: note, timestamp: 1 })).toBe(false);
     // The next message is a request of its own, and may be asked for once again.
     const again = await ask(f, teller, "还有呢？", [...lost, [], ["还有一件：周五开会。"]], id);
@@ -191,9 +192,17 @@ test("QS-08 silence that is meant stays silent: a thumbs-up alone, a request tha
 
 test("QS-09 the agent is told to work without a word and to reply once, last and complete; it is no longer told to give progress updates; without the gate its instructions are as before", async () => {
   let before = "", after = "";
+  const labels: string[][] = [], updates: string[] = [];
   const prompt = async (extra: Record<string, string>) => { let text = "";
-    await withModel(async (f, teller) => { await ask(f, teller, "hello there, how are you?", [["Fine."]]); text = JSON.stringify(teller.requests[0]); }, extra); return text; };
+    await withModel(async (f, teller) => { await ask(f, teller, "hello there, how are you?", [["Fine."]]); const { tools, ...rest } = teller.requests[0]!; text = JSON.stringify(rest);
+      labels.push([...new Set((tools as any[]).map(tool => tool.function.parameters?.properties?.purpose?.description as string | undefined).filter(label => label !== undefined))]);
+      updates.push((f.host.profile as any).contracts["ox.user.progress"].description); }, extra); return text; };
   before = await prompt({ ...on, OPENOX_CLEAR_STATUS: "0" }); after = await prompt(on);
+  // Every tool says what its label is for, and in which language; a message along the way is for those who asked for one.
+  expect(labels[0]!.join()).not.toContain("language");
+  expect(labels[1]!.every(label => /for the user/.test(label) && /their language/.test(label))).toBe(true);
+  expect(labels[1]!.length).toBeGreaterThan(0);
+  expect([updates[0]!.includes("Use it during longer multi-step work"), updates[1]!.includes("Use it during longer multi-step work"), /only if they asked/i.test(updates[1]!)]).toEqual([true, false, true]);
   expect(before).toContain("Give brief progress updates during longer work.");
   expect(before).not.toContain("reply_delivery");
   expect(after).not.toContain("Give brief progress updates");
@@ -206,13 +215,15 @@ test("QS-09 the agent is told to work without a word and to reply once, last and
 
 test("QS-10 what a step is for follows from what it does: the agent's own bookkeeping, a look at a place, moving about, or something for the person", async () => {
   const { stepUse } = await import(`${dir}/shown`);
-  const use = (name: string, args: object = {}) => { const found = stepUse(name, args); return [found.use ?? "do", ...found.at ? [found.at] : []].join(" "); };
+  const use = (name: string, args: object = {}) => { const found = stepUse(name, args); return [found.use, ...found.at ? [found.at] : []].join(" "); };
   expect(Object.fromEntries([
     ["ox.goal.update"], ["ox.todo.create"], ["ox.schedule.list"], ["ox.followUp.start"], ["ox.memory.remember"], ["ox_evidence_route"], ["ox_react"], ["ox.skill.get"], ["ox.fs.read", { path: "skills/mail/SKILL.md" }],
   ].map(([name, args]) => [name, use(name as string, args as object)]))).toEqual({ "ox.goal.update": "own", "ox.todo.create": "own", "ox.schedule.list": "own", "ox.followUp.start": "own", "ox.memory.remember": "own",
     ox_evidence_route: "own", ox_react: "own", "ox.skill.get": "own", "ox.fs.read": "own" });
-  expect(use("ox.computer.open_app", { app: "Terminal" })).toBe("look terminal");
-  expect(use("ox_computer_observe", { app: "Terminal", window: "build" })).toBe("look terminal");
+  expect(use("ox.computer.open_app", { app: "Terminal" })).toBe("look Terminal");
+  expect(use("ox_computer_observe", { app: "Terminal", window: "build" })).toBe("look Terminal");
+  // Its name has an underscore of its own: a direct tool and a script say the same.
+  expect(use("ox_computer_open_app", { app: "Terminal" })).toBe("look Terminal");
   expect(use("ox.computer.observe", {})).toBe("look");
   expect(use("ox.web.fetch", { url: "https://www.github.com/a/b" })).toBe("look github.com");
   expect(use("ox_evidence_fetch", { url: "https://example.com/x" })).toBe("look example.com");
@@ -234,7 +245,7 @@ const checked = () => [person("现在怎么样"), agent([["a1", "execute", { pur
   agent([["a3", "execute", { purpose: "读最新提交号", source: "await ox.web.fetch({ purpose: '看最新提交', url: 'https://github.com/a/b/commits' });" }]]), result("a3", "execute", [step("ox.web.fetch", "看最新提交")]),
   agent([["a4", "execute", { purpose: "找新版的汇报", source: "await ox.computer.open_app({purpose:'看编辑器', app:'com.example.editor'});" }]]), result("a4", "execute", [step("ox.computer.open_app", "看编辑器"), step("ox.computer.observe", "找汇报")]),
   agent([reply])];
-const relayed = () => [person("把这些发给他"), agent([["b0", "ox_evidence_route", { kind: "direct", language: "zh" }]]), result("b0", "ox_evidence_route", []),
+const relayed = () => [person("把这些发给他"), agent([["b0", "ox_evidence_route", { kind: "direct", language: "zh" }]]), routed("b0"),
   agent([["b1", "execute", { purpose: "打开项目会话", source: "await ox.computer.open_app({ purpose: '打开编辑器', app: 'Editor' });" }]]), result("b1", "execute", [step("ox.computer.open_app", "打开编辑器"), step("ox.computer.observe", "看编辑器"), step("ox.computer.act", "点输入框")]),
   agent([["b2", "execute", { purpose: "关掉菜单，点到输入框", source: "" }]]), result("b2", "execute", [step("ox.computer.act", "关菜单"), step("ox.computer.observe", "看编辑器"), step("ox.computer.act", "点输入框")]),
   agent([["b3", "ox_computer_act", { purpose: "输入体验反馈", action: "type", text: "…" }]]), result("b3", "ox_computer_act", [step("ox.computer.act", "输入体验反馈")]),
@@ -272,7 +283,7 @@ test("QS-12 what failed and then worked is not listed, nor the same step twice, 
 
 test("QS-13 the language of a message is told by its words, not by names, links, code or a single short word", async () => {
   const { languageOf } = await import(`${dir}/shown`);
-  for (const text of ["现在怎么样", "terminal和app", "打开 Terminal 看 GitHub Copilot 的 PR", "把 \"please send me the report by Friday\" 翻译成中文", "v3.4 好了吗"]) expect([text, languageOf(text)]).toEqual([text, "zh"]);
+  for (const text of ["现在怎么样", "terminal和app", "打开 Terminal 看 GitHub Copilot 的 PR", "把 \"please send me the report by Friday\" 翻译成中文", "v3.4 好了吗", "等它做完再发：please check the build and tell me how it is going", "hi 现在怎么样"]) expect([text, languageOf(text)]).toEqual([text, "zh"]);
   for (const text of ["How is it going?", "What does 你好 mean in English?", "please check the build", "is it done"]) expect([text, languageOf(text)]).toEqual([text, "en"]);
   for (const text of ["今日の天気はどうですか", "지금 상태 어때?", "Как дела сейчас?", "Quel temps fait-il demain matin"]) expect([text, languageOf(text)]).toEqual([text, "other"]);
   for (const text of ["ok", "hi", "👍", "v3.4", "https://example.com/what-is-this", "`git status`", "12/28", ""]) expect([text, languageOf(text)]).toEqual([text, undefined]);
@@ -291,6 +302,21 @@ test("QS-14 labels are in the language of the latest message that has one; one i
   expect(shown(request("发给他", "Send it", "execute", { source: "" }, step("ox.service.invoke", "发给他"))).listed).toEqual(["发给他"]);
   // "ok" and a link don't change the language; a sentence does.
   expect(shown([...request("看看进度", "看进度"), ...request("ok", "再打开网页", "ox_web_fetch", { url: "https://a.example/" }, step("ox.web.fetch", "x")), ...request("And how about the other one?", "Read the page", "ox_web_fetch", { url: "https://b.example/" }, step("ox.web.fetch", "x"))]).languages).toEqual(["zh", "zh", "en"]);
+  // Only the person's own words count: not a task's, not what a skill says, and not the Host's note that goes on with a request.
+  const marks = (entries: any[], at: number, mark: object) => new Map([[entries[at].id, mark]]);
+  const told = (own: string, words: string, mark: object) => { const entries = [...request(own, "看进度"), ...request(words, "Check it", "ox_web_fetch", { url: "https://a.example/" }, step("ox.web.fetch", "x"))];
+    return (transcript(entries, { steps: new Map(), quiet: true, runs: true }, marks(entries, 4, mark)).blocks as any[]).filter(block => block.kind.type === "thinking").map(block => block.kind.language); };
+  expect(told("看看进度", "Check the build every hour and say what is new", { schedule: "Build" })).toEqual(["zh", "zh"]);
+  expect(told("看看进度", "Go on with what is left of this request", { continuation: true })).toEqual(["zh", "zh"]);
+  expect(told("看看进度", "Read the page and say what is new", { skill: { name: "page", argument: "" } })).toEqual(["zh", "zh"]);
+  expect(told("How is it going now?", "Read the page and say what is new", { skill: { name: "page", argument: "看最新的" } })).toEqual(["en", "zh"]);
+  // A chat with nothing but a task's runs: its words are all there is to go by.
+  const alone = request("每小时看一次构建，有新的就说", "Check it", "ox_web_fetch", { url: "https://a.example/" }, step("ox.web.fetch", "x"));
+  expect((transcript(alone, { steps: new Map(), quiet: true }, marks(alone, 0, { schedule: "构建" })).blocks as any[]).find(block => block.kind.type === "thinking").kind.language).toBe("zh");
+  // In French nobody can tell whether a label only says how, so it stays; without any hint of the person's language, the label's own decides.
+  expect(shown(request("Ouvre la carte du restaurant et dis moi le plat", "Ouvrir le menu", "ox_computer_observe", { app: "Safari" }, step("ox.computer.observe", "x"))).listed).toEqual(["Ouvrir le menu"]);
+  expect(shown([...request("ok", "切到另一个窗口", "ox_computer_observe", { app: "Terminal" }, step("ox.computer.observe", "x"))]).listed).toEqual(["查看 Terminal"]);
+  expect(shown([...request("ok", "Switch to the other window", "ox_computer_observe", { app: "Terminal" }, step("ox.computer.observe", "x"))]).listed).toEqual(["Look at Terminal"]);
   expect(shown(request("Quel temps fait-il demain matin", "Lire la météo", "ox_web_fetch", { url: "https://meteo.example/" }, step("ox.web.fetch", "x")))).toMatchObject({ listed: ["Lire la météo"], languages: [undefined] });
 }, 60_000);
 
@@ -322,14 +348,113 @@ test("QS-17 search, copying, and what the agent recalls of a chat leave remarks 
   await withModel(async (f, teller) => {
     const { shown } = await ask(f, teller, "看看进度", [[list("看进度")], ["Zebrafish went missing; retrying.", list("再看一次")], [reply]]);
     expect(remarks(shown)).toEqual(["Zebrafish went missing; retrying."]);
-    const found = async (query: string) => JSON.stringify(await f.json(`/api/search?q=${encodeURIComponent(query)}`));
-    expect(await found("旧链接还能打开")).toContain("旧链接还能打开");
+    const found = async (query: string) => JSON.stringify(await search(f, query));
+    expect(await found("今晚会有结果")).toContain("今晚会有结果");
     expect(await found("Zebrafish")).not.toContain("went missing");
     const source = shown.blocks.flatMap((block: any) => block.kind.trace?.entries ?? []).find((entry: any) => entry.said).said.source as string;
     expect(shown.messageActions.targets[source].role).toBe("assistant");
   });
 }, 120_000);
 
+test("QS-18 a thumbs-up is an answer even with the routing step and the agent's own bookkeeping beside it: nobody is asked for more and nothing says that a reply is missing; with real work beside it, it isn't", async () => {
+  await fixture(async f => {
+    const teller = await useTeller(f), route = [call("ox_evidence_route", { kind: "direct", language: "zh" })], like = call("ox_react", { emoji: "👍" });
+    const { id, shown } = await ask(f, teller, "帮我看看构建", [route, [list("看构建")], [reply]]);
+    expect(said(shown)).toEqual([reply]);
+    const before = teller.requests.length, thanked = await ask(f, teller, "好的，谢谢你", [route, [like, goal("收尾")], []], id);
+    expect([said(thanked.shown), teller.requests.length - before]).toEqual([[reply], 3]);
+    // Later in the chat it still isn't called missing.
+    const next = await ask(f, teller, "再帮我看看文件", [route, [like, list("看文件")], [], ["文件都在。"]], id);
+    expect(said(next.shown)).toEqual([reply, "文件都在。"]);
+  }, { ...on, OPENOX_EVIDENCE_ONLY: "1" }, { browser: false, name: "quiet-steps" });
+}, 120_000);
+
+test("QS-19 a request that failed says so itself, so no line about a missing reply stands beside the error; when the next message has taken the error's place, the line is what is left of it", async () => {
+  await fixture(async f => {
+    const teller = await useTeller(f), chat = await newChat(f), wrong = [call("ox_evidence_route", { kind: "invalid", language: "zh" })];
+    teller.answers = [wrong, wrong, wrong, wrong];
+    await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "看看现在的进度" });
+    const failed = await f.until(() => view(f, chat), value => !value.busy && !!value.error);
+    expect([failed.busy, !!failed.error, said(failed)]).toEqual([false, true, []]);
+    const { shown } = await ask(f, teller, "现在呢，好了吗", [[call("ox_evidence_route", { kind: "direct", language: "zh" })], ["好了。"]], chat);
+    expect(said(shown)).toEqual(["这次没有收到回复。可以再问一句。", "好了。"]);
+  }, { ...on, OPENOX_EVIDENCE_ONLY: "1" }, { browser: false, name: "quiet-steps" });
+}, 120_000);
+
+test("QS-28 what goes on after the person answered a card is still their request: a lost reply is asked for once and a missing one is called missing; a notice of the Host's in between is no answer; a check of the agent's own stays silent", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "看看两边的进度", [[list("看进度")], ["你用完电脑以后，点一下「交还」。"]]);
+    const goesOn = async (origin: object, answers: Parameters<typeof ask>[3]) => { const before = teller.requests.length; teller.answers = [...answers];
+      const result = await (f.host as any).submitTask(false, id, "The card was answered: Hand back to OpenOx. Go on with the request.", [], origin, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: "进度" });
+      const shown = await f.until(() => view(f, id), value => !value.busy);
+      return { asked: teller.requests.length - before, last: said(shown).at(-1), told: result.text }; };
+    const lost = [[list("看进度")], [{ think: "两边都看过了，网站已上线。" }, goal("等应用测完")]];
+    expect(await goesOn({ continuation: true, handoff: true }, [...lost, [], [reply]])).toEqual({ asked: 4, last: reply, told: reply });
+    // With an epilogue, what is told is still the whole reply.
+    expect(await goesOn({ continuation: true, handoff: true }, [[list("看进度")], [reply, goal("再等等")], ["目标也更新了。"]])).toEqual({ asked: 3, last: "目标也更新了。", told: `${reply}\n\n目标也更新了。` });
+    expect(await goesOn({ continuation: true }, [[list("看进度")], []])).toMatchObject({ asked: 2, last: "目标也更新了。" });
+  });
+  const { transcript, followNoticeKind } = await import(`${dir}/transcript`), missing = "这次没有收到回复。可以再问一句。";
+  const card = { ...step("ox.computer.observe", "看进度"), handoff: "p1", body: "Finish what you're doing.", options: [], prompt: { kind: "page", title: "Your turn", page: "", done: "Hand back to OpenOx" } };
+  const notice = { id: ++count, kind: followNoticeKind, conversationId: 1, data: { followThrough: { id: "n1", kind: "unlocked", name: "看进度", at: clock() } } };
+  const look = (id: string, more: object = step("ox.computer.observe", "看进度")) => [agent([[id, "execute", { purpose: "看进度", source: "" }]]), result(id, "execute", [more])];
+  const shown = (entries: any[], goesOn?: any) => said({ blocks: transcript(entries, { steps: new Map(), quiet: true, runs: true, personalInitiative: true }, new Map(goesOn ? [[goesOn.id, { continuation: true }]] : [])).blocks });
+  // He asks why nobody answered: the Mac is unlocked for it, that is noted in the chat, and no word follows.
+  expect(shown([person("什么情况现在，你怎么没回我消息"), ...look("n1"), notice, ...look("n2"), agent([])])).toEqual([missing]);
+  // One that says the request used up its allowance is the reason there is no reply, so nothing stands beside it.
+  const limit = { ...notice, id: ++count, data: { followThrough: { id: "n2", kind: "limit", what: "steps", at: clock() } } };
+  expect(shown([person("再检查几遍"), ...look("n3"), limit])).toEqual([]);
+  const answered = { id: ++count, kind: "ox.handoff.answer", conversationId: 1, data: { prompt: "p1", answer: "Hand back to OpenOx", at: clock() } }, on1 = person("The card was answered. Go on with the request.");
+  const handed = [person("看看进度"), ...look("h1", card), agent(["你用完电脑以后，点一下「交还」。"])];
+  expect(shown([...handed, answered, on1, ...look("h2"), agent([])], on1)).toEqual(["你用完电脑以后，点一下「交还」。", missing]);
+  // The agent looks again by itself later: nothing to say is nothing to say.
+  expect(shown([...handed, on1, ...look("h2"), agent([])], on1)).toEqual(["你用完电脑以后，点一下「交还」。"]);
+}, 120_000);
+
+test("QS-29 a label that says how the agent gets there and not what for isn't shown: a click or a key that only gets it there isn't listed, a look is called by what it looks at, and work that was done keeps its words", async () => {
+  const { transcript } = await import(`${dir}/transcript`);
+  const act = (purpose: string, more: object = {}) => ({ ...step("ox.computer.act", purpose), ...more }), see = (purpose: string, more: object = {}) => ({ ...step("ox.computer.observe", purpose), ...more });
+  const shown = (...calls: [purpose: string, steps: object[], name?: string, args?: object][]) => listed({ blocks: transcript([person("看看进度"), ...calls.flatMap(([purpose, steps, name = "execute", args = {}]) => { const id = `h${++count}`;
+    return [agent([[id, name, { purpose, source: "", ...args }]]), result(id, name, steps)]; }), agent(["好了。"])], { steps: new Map(), quiet: true }).blocks });
+  const open: [string, object[], string, object] = ["打开编辑器", [step("ox.computer.open_app", "打开编辑器")], "ox_computer_open_app", { app: "Editor" }];
+  // Opened by a direct tool, then read by a script: one look at one place.
+  expect(shown(open, ["确认会话空闲、输入框为空", [see("看编辑器")]], ["输入要求", [act("输入要求")], "ox_computer_act", { action: "type", text: "…" }])).toEqual(["打开编辑器", "输入要求"]);
+  expect(shown(open, ["把光标移到输入内容末尾", [act("点输入框"), act("移到末尾")]], ["补上要求", [act("补上要求")], "ox_computer_act", { action: "type", text: "…" }])).toEqual(["打开编辑器", "补上要求"]);
+  // The first look has a label about tabs, windows or waiting: one of its own steps says it better, or a plain one does.
+  expect(shown(["切到改代码的那个标签", [step("ox.computer.open_app", "打开 Terminal"), see("看 Terminal"), act("切标签")]])).toEqual(["打开 Terminal"]);
+  expect(shown(["从底部小步上滚找回答", [act("回到底部"), act("上滚"), see("读", { use: "look", at: "Terminal" })]])).toEqual(["查看 Terminal"]);
+  expect(shown(["等窗口出结果", [see("读")]])).toEqual(["查看电脑"]);
+  // A click that opens something is worth a line, without the part about the input box.
+  expect(shown(["打开周报会话并点输入框", [step("ox.computer.open_app", "打开编辑器"), see("看编辑器"), act("打开周报会话"), act("点输入框")]])).toEqual(["打开周报会话"]);
+  // What was typed, sent, saved or run keeps the agent's words, even with such a word in them, and so does what is read on the web or in files.
+  expect(shown(["修好侧边栏的菜单", [step("ox.code.run", "修好侧边栏的菜单")]])).toEqual(["修好侧边栏的菜单"]);
+  expect(shown(["看今天的菜单", [step("ox.web.fetch", "看今天的菜单")], "ox_web_fetch", { url: "https://canteen.example/" }])).toEqual(["看今天的菜单"]);
+  // A label that names the agent's own functions is for nobody: finding out how one works isn't listed, and what one did gets a plain label.
+  expect(shown(["Check ox.fs.read signature", []], ["算一下总价", []])).toEqual(["算一下总价"]);
+  expect(shown(["用 ox.fs.write 存清单", [step("ox.fs.write", "存清单")]])).toEqual(["存清单"]);
+  expect(shown(["Type the packaging request", [act("Type the packaging request")], "ox_computer_act", { action: "type", text: "…" }])).toEqual(["输入文字"]);
+  expect(shown(["说一下接下来做什么", [step("ox.user.progress", "说一声")]])).toEqual([]);
+  // One app under its name and under its identifier is one place.
+  expect(shown(["看编辑器", [see("看编辑器", { use: "look", at: "Editor" })]], ["看它写到哪了", [see("看它写到哪了", { use: "look", at: "Editor" })], "ox_computer_observe", { app: "com.example.editor" }])).toEqual(["看编辑器"]);
+}, 60_000);
+
+test("QS-30 what the Host tells the agent stays between the two: a task it made is still read from the result, and neither the chat nor an export of it holds the Host's words, or takes its question for the person's", async () => {
+  await withModel(async (f, teller) => {
+    const text = "每天早上八点说一下计划", daily = call("ox_schedule_create", { purpose: "建好每天的提醒", name: "每天的计划", prompt: "说一下今天的计划。", frequency: "daily", hour: 8, minute: 0, timeZone: "America/Los_Angeles", request: text });
+    const { id, shown } = await ask(f, teller, text, [[daily], [], ["好的，每天早上八点告诉你。"]]);
+    expect(lastResult(teller.requests[1]!)).toMatch(/hasn't reached the person/);
+    expect(textOf(teller.requests[2]!.messages.at(-1)!.content)).toMatch(/haven't received a reply/);
+    const made = shown.blocks.flatMap((block: any) => block.kind.trace?.entries ?? []).find((entry: any) => entry.invocation?.name === "ox_schedule_create").invocation;
+    expect(JSON.parse(made.outcome.succeeded._0)).toMatchObject({ name: "每天的计划", request: text });
+    const file = await f.api(`/api/conversations/${id}/export`);
+    expect(file.status).toBe(200);
+    const out = zipDecode(new Uint8Array(await file.arrayBuffer()), 1e8, 1e8, 256).map(part => new TextDecoder().decode(part.data)).join("\n");
+    expect(out).toContain("每天早上八点告诉你");
+    expect([JSON.stringify(shown), out].filter(words => /reached the person|received a reply|From OpenOx/.test(words))).toEqual([]);
+  });
+}, 120_000);
+
+const search = (f: Fixture, q: string) => f.json<any>(`/api/search?${new URLSearchParams({ q, requestId: crypto.randomUUID() })}`);
 let count = 0;
 const clock = () => 1_790_000_000_000 + ++count * 1_000;
 const entry = (kind: string, message: object, data?: object) => ({ id: ++count, kind, conversationId: 1, model: [message], ...data ? { data } : {} });
@@ -338,6 +463,7 @@ function agent(parts: (string | [id: string, name: string, args: object])[], mor
   return entry("pi.assistant", { role: "assistant", content: parts.map(part => typeof part === "string" ? { type: "text", text: part } : { type: "toolCall", id: part[0], name: part[1], arguments: part[2] }),
     stopReason: parts.some(part => typeof part !== "string") ? "toolUse" : "stop", timestamp: clock(), ...more });
 }
+const routed = (toolCallId: string) => ({ ...result(toolCallId, "ox_evidence_route", []), model: [{ role: "toolResult", toolCallId, toolName: "ox_evidence_route", content: [{ type: "text", text: "{}" }], details: { sourceRoute: { version: 1, userAt: clock(), kind: "direct", language: "zh" } }, isError: false, timestamp: clock() }] });
 function step(name: string, purpose: string, status = "ok") { return { name, purpose, status, ...status === "error" ? { error: "It didn't work." } : {} }; }
 function result(toolCallId: string, toolName: string, steps: object[], isError = false) {
   return entry("pi.tool-result", { role: "toolResult", toolCallId, toolName, content: [{ type: "text", text: isError ? "It didn't work." : "ok" }], details: { purpose: "", steps }, isError, timestamp: clock() }, { diagnostics: [] });

@@ -5505,7 +5505,7 @@ function statusScripts(scripted: Map<string, object>) {
       call("act", { purpose: "Type the test command", action: "type", target: { element: "t1" }, text: "bun test" }),
       call("act", { purpose: "Run the tests", action: "press", key: "Enter" })],
     waits: { 3: 1_800 }, say: statusReplyTests });
-  scripted.set(askPlain, { calls: [], waits: { 0: 2_000 }, think: "They ask about tomorrow; the calendar is clear.", say: "Nothing yet, tomorrow is clear. Want me to keep it free for you or add something?", drip: 150 });
+  scripted.set(askPlain, { calls: [], waits: { 0: 2_000 }, think: "They ask about tomorrow; the calendar is clear.", say: "Nothing yet, tomorrow is clear. Want me to keep it free for you or add something? If you like, I can also look at the rest of the week and tell you which afternoons are still open for the visit to the workshop.", drip: 150 });
 }
 async function sendFromBox(page: Page, text: string) {
   await page.getByTestId("composer-input").fill(text);
@@ -5565,25 +5565,26 @@ test("Status UI ST-01/02/03/04 (decision 0074) on a phone: Thinking and one •�
       expect(await headerLine(page)).toBe("");
       expect(await typing(page)).toBe(0);
       expect((await rowsOf(page)).map(row => row.split(":")[0])).toEqual(["user-message", "activity", "agent-message", "schedule-card"]);
-      expect(await page.getByTestId("activity-toggle").innerText()).toBe("Activity · 2 steps");
+      expect(await page.getByTestId("activity-toggle").innerText()).toBe("Activity · 1 step");
       expect(await page.getByTestId("follow-note").count()).toBe(0);
       expect(await page.getByTestId("resolved-unlock").count()).toBe(0);
       await shot("st-done-390.png");
-      // Its steps: the step, the Host's unlock line, the answered card, the follow-through.
+      // Its steps: the step, the Host's unlock line, the answered card. The follow-through has its card in the chat, so it is only among all details (decision 0302).
       await page.getByTestId("activity-toggle").click();
       const steps = page.locator(".activity-steps > .step");
       await steps.first().waitFor();
       const listed = await steps.allInnerTexts();
-      expect(listed).toHaveLength(4);
+      expect(listed).toHaveLength(3);
       expect(listed[0]).toContain("Check if Terminal Copilot is ready");
       expect(listed[1]).toContain(`Unlocked ${hostName} with your saved password`);
       expect(listed[2]).toContain(`Unlock ${hostName}`);
       expect(listed[2]).toContain("Unlocked");
-      expect(listed[3]).toContain("Schedule create");
+      await page.getByTestId("activity-all").click();
+      expect((await page.getByTestId("activity").innerText())).toContain("Schedule create");
       await shot("st-steps-390.png");
       await page.getByTestId("activity-toggle").click();
 
-      // ST-04: a progress update is a message; the Run a command card; one steps row counting all five steps.
+      // ST-04: a progress update is a message; the Run a command card; one steps row with the three steps that matter: Terminal, what was typed, and that it was run.
       await sendFromBox(page, askTests);
       const progress = page.getByTestId("progress");
       await progress.waitFor({ timeout: 15_000 });
@@ -5600,7 +5601,7 @@ test("Status UI ST-01/02/03/04 (decision 0074) on a phone: Thinking and one •�
       await idle();
       await page.getByText(statusReplyTests).waitFor();
       expect((await rowsOf(page)).map(row => row.split(":")[0]).slice(4)).toEqual(["user-message", "activity", "agent-message", "agent-message"]);
-      expect(await page.getByTestId("activity-toggle").last().innerText()).toBe("Activity · 5 steps");
+      expect(await page.getByTestId("activity-toggle").last().innerText()).toBe("Activity · 3 steps");
       expect(await page.getByTestId("resolved-approval").count()).toBe(0);
       await page.getByTestId("activity-toggle").last().click();
       expect((await page.locator(".activity-steps [data-testid=activity-card]").allInnerTexts()).join(" ")).toContain("Approved");
@@ -5625,24 +5626,25 @@ test("Status UI ST-01/02/03/04 (decision 0074) on a phone: Thinking and one •�
         expect((await sent).status).toBe(202);
       } finally { delete (profile as { turnState?: unknown }).turnState; }
       await idle();
+      // It only read the agent's own list, so it has no steps row.
       await page.getByText("No new mail.").waitFor();
-      expect(await page.getByTestId("activity").count()).toBe(3);
+      expect(await page.getByTestId("activity").count()).toBe(2);
 
       // ST-01 (the header) and ST-02 (writing): a plain question (the model thinks, then answers) says Thinking, not an old step; the request before keeps its
       // steps row as it's sent; while the reply is written there's no •••; no steps row for it, as it took no steps.
       await sendFromBox(page, askPlain);
       expect(await typing(page)).toBe(1);
-      expect(await page.getByTestId("activity").count()).toBe(3);
+      expect(await page.getByTestId("activity").count()).toBe(2);
       await poll(() => headerLine(page), line => line === "Thinking", "Thinking for the next question");
       expect(await typing(page)).toBe(1);
-      expect(await page.getByTestId("activity").count()).toBe(3);
+      expect(await page.getByTestId("activity").count()).toBe(2);
       await page.getByText("Nothing yet,", { exact: false }).waitFor({ timeout: 15_000 });
       expect((await viewOf(api, main)).busy).toBe(true);
       expect(await typing(page)).toBe(0);
       await idle();
       expect(traceRows(await viewOf(api, main)).at(-1)!.entries.some(entry => !entry.invocation)).toBe(true);
       await poll(() => headerLine(page), line => line === "", "the header once it's done");
-      expect(await page.getByTestId("activity").count()).toBe(3);
+      expect(await page.getByTestId("activity").count()).toBe(2);
       expect((await viewOf(api, main)).blocks.some(block => block.kind.type === "run")).toBe(false);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await context.close();
@@ -5674,11 +5676,12 @@ test("Status UI ST-05/06 (decision 0074) a quiet check's lines stay lines, with 
       // ST-05: a quiet check finds the Mac locked, no password saved: its line, with both buttons, after the request.
       await runNow(api, id);
       await page.getByTestId("follow-unlock-here").waitFor({ timeout: 15_000 });
-      expect((await rowsOf(page)).map(row => row.split(":")[0])).toEqual(["user-message", "activity", "agent-message", "schedule-card", "follow-note"]);
+      // Setting the task up is the agent's own step, with a card in the chat, so there is no steps row (decision 0302).
+      expect((await rowsOf(page)).map(row => row.split(":")[0])).toEqual(["user-message", "agent-message", "schedule-card", "follow-note"]);
       if (shots) await page.screenshot({ path: join(shots, "st-line-390.png"), animations: "disabled" });
       // ST-05: while the person's next request works (a step, then a slow reply), saving the password lets the check run at once: it unlocks the Mac and
       // its line arrives during the request; it stays a line (a quiet check's), not one of the request's steps.
-      scripted.set("Anything else on for today?", { calls: [scheduleCall("list")], waits: { 1: 3_000 }, say: "Nothing else today." });
+      scripted.set("Anything else on for today?", { calls: [{ name: "execute", arguments: { purpose: "Look through today's files", source: 'return await ox.fs.list({ purpose: "Look", path: "/" });' } }], waits: { 1: 3_000 }, say: "Nothing else today." });
       await sendFromBox(page, "Anything else on for today?");
       await poll(() => viewOf(api, main), view => view.busy && view.blocks.findLastIndex(block => block.kind.type === "thinking")
         > view.blocks.findLastIndex(block => block.kind.type === "userText"), "the request's step", 15_000);
@@ -5688,7 +5691,7 @@ test("Status UI ST-05/06 (decision 0074) a quiet check's lines stay lines, with 
       await page.getByText("Nothing else today.").waitFor({ timeout: 15_000 });
       await poll(() => viewOf(api, main), view => !view.busy, "the end of the request", 15_000);
       await page.waitForTimeout(400);
-      expect((await rowsOf(page)).map(row => row.split(":")[0]).slice(5)).toEqual(["user-message", "activity", "follow-note", "agent-message"]);
+      expect((await rowsOf(page)).map(row => row.split(":")[0]).slice(4)).toEqual(["user-message", "activity", "follow-note", "agent-message"]);
       expect(await page.getByTestId("activity-toggle").last().innerText()).toBe("Activity · 1 step");
       // ST-06: it finds the export done at the next check, and its step runs in the chat.
       flags.add("done");
@@ -5708,8 +5711,8 @@ test("Status UI ST-05/06 (decision 0074) a quiet check's lines stay lines, with 
       await page.waitForTimeout(500);
       // The quiet check's unlock line is between requests, so it stays a line; the step's own row and reply come after it.
       const rows = (await rowsOf(page)).map(row => row.split(":")[0]);
-      expect(rows.slice(0, 5)).toEqual(["user-message", "activity", "agent-message", "schedule-card", "follow-note"]);
-      expect(rows.slice(5)).toEqual(["user-message", "activity", "follow-note", "agent-message", "activity", "agent-message"]);
+      expect(rows.slice(0, 4)).toEqual(["user-message", "agent-message", "schedule-card", "follow-note"]);
+      expect(rows.slice(4)).toEqual(["user-message", "activity", "follow-note", "agent-message", "activity", "agent-message"]);
       expect(await page.getByTestId("activity-toggle").first().innerText()).toBe("Activity · 1 step");
       expect(await page.getByTestId("activity-toggle").last().innerText()).toBe("Activity · 2 steps");
       if (shots) await page.screenshot({ path: join(shots, "st-own-step-390.png"), animations: "disabled" });
@@ -5770,7 +5773,8 @@ test("Status UI ST-07 (decision 0074) a failed request keeps its failure message
       await choice.getByTestId("choice-option").filter({ hasText: "All tests" }).click();
       await poll(() => viewOf(api, main), view => !view.busy && plain(view.messages.at(-1)?.content) === "Running all the tests now.", "the reply", 15_000);
       await page.getByText("Running all the tests now.").waitFor();
-      expect(await lastRequest()).toEqual(["user-message", "activity", "resolved-choice", "agent-message"]);
+      // The question stands in the chat with its answer, and nothing else was done, so there is no steps row (decision 0302).
+      expect(await lastRequest()).toEqual(["user-message", "resolved-choice", "agent-message"]);
       expect(await page.getByTestId("resolved-choice").innerText()).toContain("All tests");
       await shot("st-choice-390.png");
       // ST-15: the stop is kept: after the next request, "Stopped." still follows the stopped request's steps row.
@@ -5793,7 +5797,7 @@ test("Status UI ST-07 (decision 0074) a failed request keeps its failure message
       // A follow-through's check unlocks the Mac with the saved password while the gate is off (so its line isn't marked as a check's, like the lines in
       // chats from before it): the line comes after the request that set it up, so it stays a line, not one of that request's steps.
       const check = encoded({ nonce: "check", calls: [call("observe", { screenshot: false })] });
-      scripted.set("When the build finishes, tell me", { calls: [followThrough({ name: "Tell me when the build finishes", condition: `${check} The build finished`,
+      scripted.set("When the build finishes, tell me", { calls: [look, followThrough({ name: "Tell me when the build finishes", condition: `${check} The build finished`,
         prompt: "Tell the person the build finished" })], say: "I'll tell you here when the build finishes." });
       await sendFromBox(page, "When the build finishes, tell me");
       await poll(() => viewOf(api, main), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("I'll tell you here"), "the reply", 15_000);
@@ -5935,13 +5939,16 @@ test("Status UI ST-10 (decision 0074) chat 52's request reads the same on a desk
   const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
-    for (const [width, language, scheme, words] of [[1280, "en", "light", { thinking: "Thinking", waiting: "Waiting for you", steps: "Activity · 2 steps" }],
-      [390, "zh-Hans", "dark", { thinking: "正在想", waiting: "等你操作", steps: "处理过程 · 2 个步骤" }]] as const) {
+    // Decision 0302: the status and the steps are in the language of the message, whatever the interface is in.
+    for (const [width, language, scheme, ask, words] of [[1280, "en", "light", askChat52, { thinking: "Thinking", waiting: "Waiting for you", steps: "Activity · 1 step" }],
+      [390, "zh-Hans", "dark", askChat52, { thinking: "Thinking", waiting: "Waiting for you", steps: "Activity · 1 step" }],
+      [390, "zh-Hans", "dark", "等它做完，再把这句发过去：Investigate the screen-sharing flicker in my recording", { thinking: "正在想", waiting: "等你操作", steps: "处理过程 · 1 个步骤" }]] as const) {
       await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, fast: true, until: true }, async ({ origin, api, localCookie, scripted, bridge }) => {
         let mac!: Bridge;
         const screen = lockScreen(() => mac), desk = desktop();
         mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
         statusScripts(scripted);
+        scripted.set(ask, scripted.get(askChat52)!);
         const { context, page } = await statusPage(browser, origin, localCookie, width, language, scheme);
         const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
         await page.goto(`${origin}/#/c/${main}`); await page.reload();
@@ -5949,7 +5956,7 @@ test("Status UI ST-10 (decision 0074) chat 52's request reads the same on a desk
         const close = page.getByTestId("muse-agent-close");
         if (width >= 600 && await close.waitFor({ timeout: 3_000 }).then(() => true, () => false)) await close.click();
         const shot = async (name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}-${width}-${language}-${scheme}.png`), animations: "disabled" }); };
-        await sendFromBox(page, askChat52);
+        await sendFromBox(page, ask);
         await poll(() => headerLine(page), line => line === words.thinking, words.thinking);
         expect(await typing(page)).toBe(1);
         await shot("st-thinking");

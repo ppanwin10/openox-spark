@@ -4238,7 +4238,7 @@ A line at a shell's prompt that only looks, or does everyday work that stays on 
 
 ## Reply and steps packets QS and QR (decision 0302; gate `OPENOX_CLEAR_STATUS`)
 
-What the chat shows of a request, and what a reply answers. The model is scripted (`fixtures/telling.ts`): it can write, reason, call and wait in any order, and hand over words as reasoning the way some providers do. QS-04 and QS-10–14 use records built by hand, two of them shaped like real requests from before this decision. "Phone" is 390 wide, "desktop" 1280. QR belongs to the message actions.
+What the chat shows of a request, and what a reply answers. The model is scripted (`fixtures/telling.ts`): it can write, reason, call and wait in any order, and hand over words as reasoning the way some providers do. QS-04, QS-10–14, QS-29 and part of QS-28 use records built by hand, some of them shaped like real requests from before this decision. "Phone" is 390 wide, "desktop" 1280. QR belongs to the message actions.
 
 | ID | Setup and user actions | Required result and invariant |
 | --- | --- | --- |
@@ -4250,15 +4250,17 @@ What the chat shows of a request, and what a reply answers. The model is scripte
 | QS-06 | The reply arrives as reasoning beside a goal, then nothing; once more; twice nothing | Asked once, then the reply is there. The question is in no chat, title or search. Never asked twice: then a line says so, in the language of the message |
 | QS-07 | The result of a goal the agent saved, with and without words before it; in a script; after another step | It says whether the person has those words. After any other step nothing is added |
 | QS-08 | A thumbs-up alone; a stop; a task's own run | Silence stays silence |
-| QS-09 | The instructions, with and without the gate | No order to give progress updates; one section on the reply and the labels. Without the gate as before |
+| QS-09 | The instructions and every tool's label, with and without the gate | No order to give progress updates; one section on the reply and the labels; each tool asks for its label in the person's language. Without the gate as before |
 | QS-10 | A table of functions and arguments | The agent's own, a look at a place, moving about, or something for the person |
 | QS-11 | Two real-shaped requests with 5 and 9 calls | Two and three steps are listed. All calls are still there. Each request has its own first looks |
 | QS-12 | Failed then worked; the same twice; "again"; failed for good | Only what counts. What was to be done and failed for good is listed |
-| QS-13 | Sentences, mixed names, links, "ok", other languages | zh, en, other, or nothing to tell by |
-| QS-14 | Labels in the wrong language; "ok" and a link after a Chinese message; a French message | A plain label in the right language, the original kept. "ok" changes nothing. French is left alone |
+| QS-13 | Sentences, mixed names, links, "ok", a Chinese message that passes English text on, other languages | zh, en, other, or nothing to tell by |
+| QS-14 | Labels in the wrong language; "ok" and a link after a Chinese message; a French message; a task's run, a skill and the Host going on, all worded in English | A plain label in the right language, the original kept. Only the person's own words set the language. French is left alone |
 | QS-15 | A short question the routing step finds unclear, in a chat and as its first message | In a chat the agent answers. As the first message it is still a question |
 | QS-16 | A real run: a list, the list again in a script, a script that looks and writes | The first look and the script that writes are listed. A second place is listed, the same place isn't |
 | QS-17 | Search for words of a remark and of the reply | Only the reply is found. The remark can still be quoted |
+| QS-18 | A thumbs-up beside the routing step and a goal; a thumbs-up beside a look | The first is an answer: nothing is asked or called missing. The second isn't |
+| QS-19 | A request that fails before a word, then the next one | Only the error stands there. When the next message takes its place, the line about the missing reply does |
 | QS-20 | Phone and desktop, English interface, Chinese message; open the row, then all details | One bubble, "处理过程 · 2 个步骤". Plain labels, no function name or code. "全部细节" shows everything, the remark and the reasoning included. And the other way round |
 | QS-21 | The line under the name while it thinks, looks at the computer and saves a goal | In the language of the message. The last is thinking |
 | QS-22 | Bookkeeping alone; a remark with it | No row; a row without a number |
@@ -4266,7 +4268,10 @@ What the chat shows of a request, and what a reply answers. The model is scripte
 | QS-24 | Copy the reply; reload | The reply alone. The same chat |
 | QS-25 | No reply came | The line, on the page |
 | QS-26 | Without the gate | Every text and every step, as before |
-| QS-27 | The native preview on the Mac and the iPhone reads the same chat | The same labels, number and language; all steps one tap further |
+| QS-27 | The app's own views, drawn on a real Host: the row, its list, all details, light and dark | The same labels, number and language; all steps one press further |
+| QS-28 | A card is answered and the request goes on: its reply is lost, comes with an epilogue, or never comes; the Mac is unlocked in between; the agent looks again by itself | Asked for once; the whole reply is what is told; the line if nothing comes, a notice of the Host's is no answer. The agent's own look stays silent |
+| QS-29 | Labels about tabs, windows, input boxes, scrolling, waiting or a function; an app under two names | A click or key that only gets there isn't listed. A look is called by what it looks at. What was typed, sent, saved or run keeps its words. One app is one place |
+| QS-30 | A task is made and the reply is lost; open the chat and export it | The task is still read from its result. The Host's words to the agent are in neither |
 | QS-S1–S3 | iPhone Simulator: a request with remarks, one whose reply doesn't arrive, one that quotes a remark | As QS-20, QS-06 and QR-04 |
 | QR-01 | Reply to a formatted message; × | One line of plain words over the box. Taken back, nothing is quoted |
 | QR-02 | Send it; reload | The same line above the bubble. No fields, signs or links. The agent is given the quote as before |
@@ -4274,7 +4279,8 @@ What the chat shows of a request, and what a reply answers. The model is scripte
 | QR-04 | The original is a remark | The steps open and it is marked |
 | QR-05 | The original was changed or deleted | The line stays, a tap says so |
 | QR-06 | A very long original; one's own message | Two lines at most, nothing runs out of the window |
-| QR-07 | The native preview | The line above the sent bubble; a tap goes to the original |
+| QR-07 | The app's own views: press the line of a message, of a remark near the top of 14 steps, of one that is gone | The original itself is in view and marked for a moment, told by the colour of the mark in the picture; the last says it was changed or deleted |
+| QR-08 | The original is further up than what is shown | It is fetched with what stands around it and marked; the newest messages are one tap away |
 
 ## Speaking packet STT (decision 0301; gate `OPENOX_LOCAL_SPEECH`)
 

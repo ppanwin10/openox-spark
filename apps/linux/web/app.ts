@@ -9,7 +9,7 @@ import { connectionIssue, connectionName, offered, providerFor, recentChoices, s
 import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awayOpen, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
-import { applyLanguage, fileSize, hostText, languagePreference, locale, region, spacedLatin, t, type StringKey } from "./i18n";
+import { applyLanguage, fileSize, hostText, inLanguage, languagePreference, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, keptRead, pausePageReads, pendingPagePaint, readOnly, retireWorkspaceViews, setReadOnly, sheet, watchConnection, writingToHost, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile, type NativeShell } from "./client";
@@ -121,12 +121,14 @@ type Kind = { type: string; [key: string]: unknown };
 type Block = { id: string; createdAt: number; kind: Kind };
 type Prompt = { id: string; prompt: string; options: string[]; handedOff?: true };
 type View = { summary: Summary; blocks: Block[]; busy: boolean; pendingPrompt?: Prompt; follow: { label: string; message: string }[]; error: string | null; messageActions?: MessageActionsView; proactive?: ProactiveConversation;
+  /** Decision 0302: the language of the person's messages, if they tell. */ language?: "zh" | "en";
   modelIssue?: string; modelChanged?: boolean; queueTarget?: string;
   /** Decision 0098: what the person sent while the chat worked, oldest first; `held` after a stop. Decision 0120: `steer` is meant for the run. */ queued?: { id: string; text: string; files: string[]; at: number; held?: true; steer?: true; manual?: true }[];
   /** Decision 0120: the chat works on the person's own request, so a message can go to the run. */ steerable?: true;
   /** Decision 0099: when the request now working began (epoch ms), if the Host started it. */ runStartedAt?: number };
 type Entry = { path: string; name: string; kind: "file" | "directory"; size: number; modified: number };
-type Invocation = { id: string; name: string; purpose: string; args: { source?: string; path?: string; from?: string }; outcome: Record<string, { _0?: unknown }> };
+/** `quiet`: not listed among the steps; `label`: what it is called there, if not by its purpose (decision 0302). */
+type Invocation = { id: string; name: string; purpose: string; quiet?: true; label?: string; args: { source?: string; path?: string; from?: string }; outcome: Record<string, { _0?: unknown }> };
 type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "space"; id: string } | { name: "goals" | "feed" | "ideas"; id: string | null };
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules"; change?: string } | { name: "review"; id: string | null; tab: MemoryTab }
@@ -135,14 +137,14 @@ type FollowNote = { id?: string; seenAt?: number; summaryZh?: string; button?: s
   section?: string; domain?: string; provider?: string; connectionId?: string;
   /** Decision 0100: a pause at the limit (`cause`, what was used and what the limit was) and a run cut short (`at` is when it was last seen working). */
   cause?: string; steps?: number; workedMs?: number; limitMs?: number; limitSteps?: number };
-type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem;
+type Item = { text?: string; /** Decision 0302: the Host's own line where no reply came. */ silent?: true; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem;
   /** Decision 0082 (12b): This iPhone's card after a reply. */
   phoneCard?: PhoneCardItem; combineCard?: CombineCardItem;
   /** Decision 0113: the card a finished coding request leaves, with the person's answer. */
   reviewCard?: ReviewCardItem };
 /** Decision 0072: a skill learned or updated from this chat. */
 type SkillNoteItem = { change: "learned" | "updated"; name: string; title: string; entry: number; undone: boolean };
-type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string }; card?: Block; note?: FollowNote }[]; completedAt?: number };
+type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string }; card?: Block; note?: FollowNote; said?: { id: string; text: string; source?: string } }[]; completedAt?: number };
 type StreamEvent = { id: number; ref: string; kind: string; offset: number; delta: string; final?: boolean };
 type LiveText = { text: string; shown: number; kind: string; final?: boolean };
 type ServiceItem = { domain: string; name: string; available: boolean; attached?: boolean; saved?: boolean };
@@ -263,7 +265,7 @@ let composerRefs: { textarea: HTMLTextAreaElement; send: HTMLButtonElement; atta
   addMic(): void } | undefined;
 let workbench: { element: HTMLElement; route: WorkbenchRoute } | undefined;
 let searchAnchor: { id: number; source: string; query: string; reference: string; hash: string; release: () => void; failed: boolean;
-  load?(): Promise<View>; back?(): void } | undefined;
+  load?(): Promise<View>; back?(): void; /** What a sent reply answers. */ quoted?: true } | undefined;
 let searchFrame = 0;
 function clearSearchAnchor() {
   const previous = searchAnchor;
@@ -377,7 +379,7 @@ type ReplySend = { id: number; requestId: string; epoch: number; phase: "sending
 const replySends = new Map<string, ReplySend>();
 let replyProofScope = "";
 let quoteGeneration = 0, quoteController: AbortController | undefined;
-let quotePreview: { key: string; ref: MessageRef; status: "loading" | "ready" | "stale"; excerpt?: string; truncated?: boolean; opening?: boolean } | undefined;
+let quotePreview: { key: string; ref: MessageRef; status: "loading" | "ready" | "stale"; excerpt?: string; line?: string; opening?: boolean } | undefined;
 const sameMessageRef = (a: MessageRef | undefined, b: MessageRef | undefined) => a === b || !!a && !!b && a.profileId === b.profileId
   && a.conversationId === b.conversationId && a.source === b.source && a.revision === b.revision && a.epoch === b.epoch;
 const replySignature = (text: string, files: string[], ref: MessageRef | undefined) => JSON.stringify([text.trim(), files, ref ?? null]);
@@ -425,6 +427,55 @@ function selectMessageReply(ref: MessageRef) {
   state.replyDrafts.set(draftKey(), ref); retireQuotePreview(); updateComposer();
   composerRefs.textarea.focus({ preventScroll: true });
 }
+/** Decision 0302: marks a message for a moment, once it is in view. */
+function flash(target: HTMLElement) {
+  const surface = target.querySelector<HTMLElement>(".bubble,.message-text") ?? target;
+  document.querySelector("[data-flash]")?.removeAttribute("data-flash");
+  surface.setAttribute("data-flash", "");
+  setTimeout(() => surface.removeAttribute("data-flash"), 1_800);
+}
+/** The original in the chat as it is shown, a remark in its request's steps included. */
+function showOriginal(source: string) {
+  const find = () => transcriptRoot?.querySelector<HTMLElement>(`[data-search-source="${CSS.escape(source)}"]`);
+  let target = find();
+  if (!target && state.view && clearStatus()) {
+    const row = arrange(state.view).find(block => block.kind.steps && (block.kind.trace as Trace).entries.some(entry => entry.said?.source === source));
+    if (row) { state.expanded.add(row.id); state.expanded.add(`${row.id}:all`); renderConversation(); target = find(); }
+  }
+  if (!target) return false;
+  const scroller = transcriptRoot?.parentElement;
+  if (scroller) {
+    unpinAnswer(); anchor = null; pendingScroll = false; leaveEnd();
+    const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 96;
+    scroller.scrollTo({ top: Math.max(0, top), behavior: reducedMotion.matches ? "auto" : "smooth" });
+    updateJump();
+  }
+  flash(target);
+  return true;
+}
+let openingQuoted = false;
+/** From a sent reply to what it answers: in the chat, or fetched if it is further up than what is shown. */
+async function openQuoted(ref: MessageRef) {
+  if (shownId() === ref.conversationId && showOriginal(ref.source) || openingQuoted) return;
+  const original = state.route, hash = shownId() === ref.conversationId ? location.hash : `#/c/${ref.conversationId}`, anchored = searchAnchor;
+  openingQuoted = true;
+  try {
+    const read = () => api<MessageSource & { view: View }>(messageSourceURL(ref, true), { signal: AbortSignal.timeout(15_000) });
+    const source = await read();
+    if (state.route !== original || searchAnchor !== anchored || document.querySelector("dialog[open]")) return;
+    if (!sameMessageRef(ref, source.ref) || source.view?.summary.id !== ref.conversationId) { toast(t("mrQuoteGone")); return; }
+    clearSearchAnchor();
+    searchAnchor = { id: ref.conversationId, source: ref.source, query: "", reference: "", hash, release: () => {}, failed: false, quoted: true, load: async () => (await read()).view };
+    viewCache.set(ref.conversationId, source.view);
+    if (shownId() === ref.conversationId) { state.view = source.view; renderConversation(true); renderConversationHeader(); } else go(hash);
+    requestAnimationFrame(() => { if (searchAnchor?.source === ref.source) showOriginal(ref.source); });
+  } catch (error) {
+    if (error instanceof APIError && error.status >= 400 && error.status < 500) toast(t("mrQuoteGone")); else if (hostAway()) cantNow(); else failed(error);
+  } finally { openingQuoted = false; }
+}
+/** What a sent reply answers, above it: plain words, two lines at most. */
+const sentQuote = (quote: { text: string }, ref: MessageRef) => h("button", { type: "button", className: "sent-quote", "data-testid": "sent-quote", "aria-label": t("mrSourceOf", { text: quote.text }), title: t("mrSource"),
+  onclick: (event: Event) => { event.stopPropagation(); void openQuoted(ref); } }, icon("reply", 14), h("span", { dir: "auto" }, quote.text));
 async function jumpReplySource(ref: MessageRef) {
   const preview = quotePreview, original = state.route, backHash = location.hash, anchor = searchAnchor;
   if (!preview || preview.status !== "ready" || preview.opening || state.sending || !sameMessageRef(preview.ref, ref)) return;
@@ -474,7 +525,7 @@ function renderReplyDraft() {
       void api<MessageSource>(messageSourceURL(ref), { signal: AbortSignal.any([quoteController.signal, AbortSignal.timeout(15_000)]) }).then(source => {
         if (started !== quoteGeneration || !sameMessageRef(state.replyDrafts.get(key), ref) || draftKey() !== key || ref.epoch !== state.settings?.contentEpoch) return;
         if (!sameMessageRef(source.ref, ref) || typeof source.excerpt !== "string") { current.status = "stale"; updateComposer(); return; }
-        current.status = "ready"; current.excerpt = source.excerpt; current.truncated = source.truncated;
+        current.status = "ready"; current.excerpt = source.excerpt; current.line = source.line || source.excerpt;
         renderReplyDraft(); updateComposer();
       }, () => {
         if (started !== quoteGeneration || draftKey() !== key) return;
@@ -482,14 +533,14 @@ function renderReplyDraft() {
       });
     }
     const preview = quotePreview!;
-    root.append(h("div", { className: "muse-reply-heading" }, h("span", {}, icon("reply", 14), t("mrReplying")),
+    // Decision 0302: one line of plain words and ×.
+    root.append(h("div", { className: "muse-reply-line" }, icon("reply", 14),
+      preview.status === "ready" ? h("button", { type: "button", className: "muse-reply-quote", "data-testid": "reply-source", "aria-label": t("mrSourceOf", { text: preview.line ?? "" }),
+        disabled: !!preview.opening || state.sending, "aria-busy": String(!!preview.opening),
+        onclick: () => void jumpReplySource(ref) }, preview.opening ? t("mrQuoteLoading") : preview.line ?? "") : h("p", { className: preview.status === "stale" ? "form-error" : "muted",
+        "data-testid": "reply-source-status", role: preview.status === "stale" ? "alert" : "status" }, t(preview.status === "stale" ? "mrQuoteStale" : "mrQuoteLoading")),
       h("button", { type: "button", className: "icon-button", "aria-label": t("mrCancelReply"), title: t("mrCancelReply"), "data-testid": "reply-cancel",
-        onclick: () => { state.replyDrafts.delete(key); retireQuotePreview(); searchAnchor?.back?.(); updateComposer(); composerRefs?.textarea.focus({ preventScroll: true }); } }, icon("close", 16))),
-    preview.status === "ready" ? h("button", { type: "button", className: "muse-reply-quote", "data-testid": "reply-source", "aria-label": t("mrSource"),
-      disabled: !!preview.opening || state.sending, "aria-busy": String(!!preview.opening),
-      onclick: () => void jumpReplySource(ref) }, preview.opening ? t("mrQuoteLoading") : preview.excerpt ?? "") : h("p", { className: preview.status === "stale" ? "form-error" : "muted",
-      "data-testid": "reply-source-status", role: preview.status === "stale" ? "alert" : "status" }, t(preview.status === "stale" ? "mrQuoteStale" : "mrQuoteLoading")));
-    if (preview.truncated) root.append(h("p", { className: "muted small" }, t("mrQuoteLimited")));
+        onclick: () => { state.replyDrafts.delete(key); retireQuotePreview(); searchAnchor?.back?.(); updateComposer(); composerRefs?.textarea.focus({ preventScroll: true }); } }, icon("close", 16))));
   }
   if (pending) root.append(h("div", { className: "muse-reply-send-status", role: pending.phase === "failed" ? "alert" : "status", "data-testid": "reply-send-status" },
     pending.message ?? t(pending.phase === "sending" ? "mrSaving" : pending.phase === "failed" ? "mrSendFailed" : pending.signature ? "mrSendUnknown" : "mrSendRestored"),
@@ -3207,6 +3258,8 @@ function shortStatus(step: { name: string; args?: unknown }) {
   if (/search/.test(name)) return t("statusSearching");
   if (/(fetch|read|evidence\.page)/.test(name)) return site ? t("statusReading", { site }) : t("statusReadingPages");
   if (/(answer|voice|reply)/.test(name)) return t("statusWriting");
+  // Decision 0302: what the agent notes down for itself is part of its thinking.
+  if (clearStatus() && /^(todo|goal|schedule|followUp|watch|memory|discovery|idea|identity)\./.test(name)) return t("statusThinking");
   if (/(todo|goal|schedule|plan|reminder)/.test(name)) return t("statusSettingUp");
   if (/(memory|review|identity)/.test(name)) return t("statusRemembering");
   if (/(files?|write|edit|canvas|pages?)\b/.test(name)) return t("statusWorkingFiles");
@@ -3215,12 +3268,17 @@ function shortStatus(step: { name: string; args?: unknown }) {
 function updatePresence(view: View | null) {
   // The agent panel's connection line says what the header does.
   if (museMode()) refreshMuseConnection();
+  // Decision 0302: what the agent is doing is said in the language of the chat; that the Host is away, in the interface's.
+  const offline = t("connPresenceOffline");
+  inLanguage(clearStatus() ? view?.language : undefined, () => drawPresence(view, offline));
+}
+function drawPresence(view: View | null, offline: string) {
   if (!stageStatus?.isConnected) return;
   let label = "", timed: number | undefined;
   // Decision 0064 (C6): while the Host is away the header says so, never "Thinking".
   const away = hostUnreachable();
   stageStatus.toggleAttribute("data-away", away);
-  if (away) label = t("connPresenceOffline");
+  if (away) label = offline;
   else if (view?.busy) {
     const running = view.blocks.flatMap(block => block.kind.type === "thinking" ? (block.kind.trace as Trace).entries.flatMap(entry => entry.invocation && "running" in entry.invocation.outcome ? [entry.invocation] : []) : []).at(-1);
     label = running ? (richPagesOn() ? shortStatus(running) : running.purpose || running.name) : t(richPagesOn() ? "statusThinking" : "museAgentWorking");
@@ -4016,7 +4074,7 @@ function renderConversationHeader() {
           ? h("button", { type: "button", className: "chat-talk", "data-testid": "chat-talk", onclick: chatTalk }, icon("mic", 16), t("talk")) : null,
         contextRoute() ? h("button", { type: "button", className: "icon-button",
         "aria-label": t("spaceBackWorkbench"), "data-testid": "space-context-close", onclick: () => { const background = contextRoute(); if (background) go(routeHash(background)); } }, icon("close")) : null)));
-    if (searchAnchor?.id === id) header.append(h("div", { className: "muse-search-anchor-bar", role: "status", "data-testid": "search-anchor-status" }, t(searchAnchor.back ? "mrSource" : "searchAnchor"),
+    if (searchAnchor?.id === id) header.append(h("div", { className: "muse-search-anchor-bar", role: "status", "data-testid": "search-anchor-status" }, t(searchAnchor.back || searchAnchor.quoted ? "mrSource" : "searchAnchor"),
       h("button", { type: "button", className: "button secondary", "data-testid": "search-anchor-latest", onclick: () => {
         if (searchAnchor?.back) { searchAnchor.back(); return; }
         clearSearchAnchor(); void loadView().then(() => scrollToEnd(false));
@@ -5798,7 +5856,7 @@ function renderConversation(initial = false) {
     const waitingCard = handoffs() && kind.type === "confirm" && !!(kind as PromptKind).promptId;
     // Decision 0105 (step 3, 3c): a waiting card's answer can wait here only while the copy holds its chat, so the card is drawn again when that changes.
     const recovery = index <= turnStart || view.busy ? "past" : view.modelChanged ? "changed" : "current";
-    const signature = content + (state.expanded.has(block.id) ? "+" : "") + (liveTrace ? "~" : "") + (kind.type === "confirm" ? String(pending) + (codingAskOn() ? ":roomy" : "") : "")
+    const signature = content + (state.expanded.has(block.id) ? state.expanded.has(`${block.id}:all`) ? "++" : "+" : "") + (liveTrace ? "~" : "") + (kind.type === "confirm" ? String(pending) + (codingAskOn() ? ":roomy" : "") : "")
       + (kind.modelIssue ? `:${recovery}:${recovery === "current" ? JSON.stringify(view.summary.model) : ""}` : "")
       + (kind.type === "confirm" && (kind as PromptKind).promptId ? `:keeps:${cardsKeptIn(view.summary.id)}` : "")
       + (museMode() && !waitingCard ? `:actions:${view.messageActions?.revision ?? "unready"}:${view.busy}` : "")
@@ -5847,7 +5905,7 @@ function renderConversation(initial = false) {
     }
     if (kind.type === "agentContent" && !kind.failure) {
       const items = (kind.items as Item[] | undefined) ?? [];
-      texts.push(...items.flatMap(item => item.text ? [item.text] : []));
+      texts.push(...items.flatMap(item => item.text && !item.silent ? [item.text] : []));
       turnHasActions ||= items.some(item => !!item.source && !!messageActionHost.current(item.source));
     }
     endTurn(block, index);
@@ -5873,6 +5931,7 @@ function renderConversation(initial = false) {
   const writing = (() => { const end = view.blocks.at(-1); return end?.kind.type === "agentContent" && ((end.kind.items as Item[] | undefined) ?? []).at(-1)?.text !== undefined; })();
   // Decision 0076: a card waiting on its own doesn't hold the agent, so it doesn't hide that it's working.
   const holding = pending && !view.pendingPrompt?.handedOff;
+  if (clearStatus()) workingDot?.setAttribute("aria-label", inLanguage(view.language, () => t("statusThinking")));
   if (view.busy && !holding && (clearStatus() ? !!state.optimistic || !writing : state.optimistic || !lastKind || lastKind === "userText") && workingDot && !hostAway()) elements.push(workingDot);
   const failedTurn = museMode() && blocks.slice(Math.max(0, turnStart)).some(block => block.kind.type === "agentContent" && block.kind.failure);
   if (view.error && !view.busy && !failedTurn) elements.push(museMode() ? h("div", { className: "turn agent failure" },
@@ -6582,7 +6641,8 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
   const failure = items.length === 1 && !items[0]!.ref && !items[0]!.source ? items[0]!.text : undefined;
   if (museMode() && kind.failure && failure) {
     if (failure === "Stopped.") {
-      if (root.textContent !== t("stopped")) root.replaceChildren(h("p", {}, t("stopped")));
+      const stopped = inLanguage(kind.language as View["language"], () => t("stopped"));
+      if (root.textContent !== stopped) root.replaceChildren(h("p", {}, stopped));
       return root;
     }
     const issue = typeof kind.modelIssue === "string" ? kind.modelIssue : undefined;
@@ -6631,11 +6691,12 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
 function blockElement(block: Block, resolve: Resolve, pending: boolean, liveTrace = false, editable = false): HTMLElement {
   const kind = block.kind;
   if (kind.type === "userText" && typeof kind.schedule === "string") return scheduleBubble(kind.schedule);
-  if (kind.type === "toolStopped" && museMode()) return h("p", { className: "turn agent muted", role: "status", "data-testid": "tool-stopped" }, t("operationStopped"));
+  if (kind.type === "toolStopped" && museMode()) return h("p", { className: "turn agent muted", role: "status", "data-testid": "tool-stopped" }, inLanguage(kind.language as View["language"], () => t("operationStopped")));
   if (kind.type === "userText" && kind.skill) return skillMessage(kind.skill as { name: string; argument: string }, (kind.files as string[] | undefined) ?? [], resolve);
   if (kind.type === "userText") {
     const bubble = userBubble(String(kind.text ?? ""), (kind.files as string[] | undefined) ?? [], resolve, false,
       typeof kind.entry === "number" ? kind.entry : undefined, editable && startsRequest(block), generationLabel(kind));
+    if (museMode() && kind.quote && kind.reply) bubble.prepend(sentQuote(kind.quote as { text: string }, kind.reply as MessageRef));
     if (kind.steer === true && promptClarity()) bubble.append(h("div", { className: "queued-status", "data-testid": "steer-received" }, t("steerReceived")));
     return bubble;
   }
@@ -6684,12 +6745,14 @@ function arrange(view: View): Block[] {
           return;
         }
       }
-      body.push(block);
+      body.push(kind.failure && view.language || kind.type === "toolStopped" && view.language ? { ...block, kind: { ...kind, language: view.language } } : block);
     });
     if (head) out.push(head);
     const first = traces[0];
-    if (first && !working && entries.some(entry => entry.invocation)) {
-      out.push({ id: `steps:${first.id}`, createdAt: first.createdAt, kind: { type: "thinking", steps: true, trace: { entries } } });
+    const language = traces.find(trace => trace.kind.language)?.kind.language ?? view.language;
+    // Decision 0302: a request with nothing to list and no remark has no row.
+    if (first && !working && entries.some(entry => entry.invocation) && entries.some(entry => entry.invocation && !entry.invocation.quiet || entry.card || entry.note || entry.said)) {
+      out.push({ id: `steps:${first.id}`, createdAt: first.createdAt, kind: { type: "thinking", steps: true, ...language ? { language } : {}, trace: { entries } } });
     }
     const cards = first ? [{ id: `cards:${first.id}`, createdAt: first.createdAt, kind: { type: "cards", traces } }] : [];
     const said = body.findLastIndex(block => block.kind.type === "agentContent" && itemsOf(block).some(item => item.text !== undefined || item.progress !== undefined));
@@ -6709,7 +6772,31 @@ function thoughtFor(duration: number) {
   return t(seconds % 60 === 1 ? "thoughtForMinutesSecond" : "thoughtForMinutes", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 });
 }
 
+/** Decision 0302: a finished request's steps: what matters, a line each, in the language of the request. All details are one tap further. */
+function requestSteps(block: Block) {
+  const { entries } = block.kind.trace as Trace, key = `${block.id}:all`, expanded = state.expanded.has(block.id), all = state.expanded.has(key);
+  const listed = entries.filter(entry => entry.card || entry.note || entry.invocation && !entry.invocation.quiet), steps = listed.flatMap(entry => entry.invocation ? [entry.invocation] : []);
+  const last = steps.at(-1), preserveFocus = uiPolish() && fingerOnly.matches ? keepComposerFocus : undefined;
+  const turn = (id: string) => () => {
+    const closing = state.expanded.delete(id);
+    if (!closing) state.expanded.add(id);
+    const keepLatest = closing && uiPolish() && fingerOnly.matches && atEnd;
+    renderConversation();
+    if (keepLatest) resyncSoon();
+  };
+  const toggle = (id: string, open: boolean, testID: string, className: string, ...label: (Node | string | null)[]) => h("button", { type: "button", className, "aria-expanded": String(open), "data-testid": testID,
+    onpointerdown: preserveFocus, onmousedown: preserveFocus, onclick: turn(id) }, ...label, icon("chevron", 14));
+  const rows = all ? entries.map(entry => traceEntry(entry)) : listed.map(entry => entry.invocation
+    ? h("div", { className: "step", "data-testid": "activity-step" }, stepIcon(entry.invocation.outcome), h("div", { className: "step-body" }, h("div", { className: "step-title" }, entry.invocation.label ?? (entry.invocation.purpose || entry.invocation.name))))
+    : traceEntry(entry));
+  return h("div", { className: "activity", "data-testid": "activity" },
+    toggle(block.id, expanded, "activity-toggle", "activity-summary", last && "failed" in last.outcome ? h("span", { className: "step-status error" }, icon("close", 12)) : null,
+      h("span", {}, steps.length ? `${t("activity")} · ${steps.length === 1 ? t("step") : t("steps", { count: steps.length })}` : t("activity"))),
+    expanded ? h("div", { className: "activity-steps" }, ...rows, toggle(key, all, "activity-all", "activity-summary activity-all", h("span", {}, t("allDetails")))) : null);
+}
+
 function activity(block: Block, liveTrace = false) {
+  if (block.kind.steps && clearStatus()) return inLanguage(block.kind.language as View["language"], () => requestSteps(block));
   const trace = block.kind.trace as Trace;
   const invocations = trace.entries.flatMap(entry => entry.invocation ? [entry.invocation] : []);
   const running = invocations.filter(invocation => "running" in invocation.outcome);
@@ -6732,28 +6819,33 @@ function activity(block: Block, liveTrace = false) {
     } },
     working ? loader(16) : endedInFailure ? h("span", { className: "step-status error" }, icon("close", 12)) : null,
     h("span", { className: working ? "shimmer" : "" }, label), icon("chevron", 14));
-  const details = expanded ? h("div", { className: "activity-steps" }, ...trace.entries.map(entry => {
-    if (entry.card) {
-      const kind = entry.card.kind as PromptKind, { symbol, title, answer } = answeredCard(kind);
-      return h("div", { className: "step", "data-testid": "activity-card" }, h("span", { className: "step-status card" }, icon(symbol, 12)),
-        h("div", { className: "step-body" }, h("div", { className: "step-title" }, title, h("span", { className: "step-answer" }, answer)),
-          kind.promptKind === "approval" && kind.prompt ? h("div", { className: "step-lines" }, hostText(kind.prompt)) : null));
-    }
-    if (entry.note) return h("div", { className: "step", "data-testid": "activity-note" }, h("span", { className: "step-status card" }, icon("lock", 12)),
-      h("div", { className: "step-body" }, h("div", { className: "step-title" }, followNoteText(entry.note))));
-    if (entry.reasoning) return h("div", { className: "step reasoning" }, h("span", { className: "step-name" }, t("reasoning")),
-      h("p", { "data-ref": entry.reasoning.ref ?? null }, entry.reasoning.ref && live.has(entry.reasoning.ref) ? live.get(entry.reasoning.ref)!.text.slice(0, live.get(entry.reasoning.ref)!.shown) : entry.reasoning.text));
-    const invocation = entry.invocation!;
-    const result = Object.values(invocation.outcome)[0]?._0;
-    return h("div", { className: "step", "data-testid": "activity-step" }, stepIcon(invocation.outcome),
-      h("div", { className: "step-body" },
-        h("div", { className: "step-title" }, invocation.purpose || invocation.name, invocation.purpose ? h("span", { className: "step-name" }, invocation.name) : null),
-        invocation.args.path ? appPath(invocation.args.path) ? h("span", { className: "step-path" }, invocation.args.path)
-          : h("a", { href: fileURL(invocation.args.path), target: "_blank", rel: "noopener noreferrer", className: "file-link step-path" }, invocation.args.path) : null,
-        invocation.args.source ? h("details", { className: "code" }, h("summary", {}, t("showCode")), h("pre", {}, h("code", {}, invocation.args.source)),
-          typeof result === "string" && result ? h("pre", { className: "result" }, h("code", {}, result)) : null) : null));
-  })) : null;
+  const details = expanded ? h("div", { className: "activity-steps" }, ...trace.entries.map(traceEntry)) : null;
   return h("div", { className: `activity${working ? " running" : ""}`, "data-testid": "activity" }, toggle, details);
+}
+
+/** One thing in a request's record, with everything there is to it. */
+function traceEntry(entry: Trace["entries"][number]) {
+  if (entry.said) return h("div", { className: "step said", "data-testid": "activity-said", "data-search-source": entry.said.source ?? null }, h("span", { className: "step-status card" }, icon("chat", 12)),
+    h("div", { className: "step-body" }, h("div", { className: "step-title" }, entry.said.text)));
+  if (entry.card) {
+    const kind = entry.card.kind as PromptKind, { symbol, title, answer } = answeredCard(kind);
+    return h("div", { className: "step", "data-testid": "activity-card" }, h("span", { className: "step-status card" }, icon(symbol, 12)),
+      h("div", { className: "step-body" }, h("div", { className: "step-title" }, title, h("span", { className: "step-answer" }, answer)),
+        kind.promptKind === "approval" && kind.prompt ? h("div", { className: "step-lines" }, hostText(kind.prompt)) : null));
+  }
+  if (entry.note) return h("div", { className: "step", "data-testid": "activity-note" }, h("span", { className: "step-status card" }, icon("lock", 12)),
+    h("div", { className: "step-body" }, h("div", { className: "step-title" }, followNoteText(entry.note))));
+  if (entry.reasoning) return h("div", { className: "step reasoning" }, h("span", { className: "step-name" }, t("reasoning")),
+    h("p", { "data-ref": entry.reasoning.ref ?? null }, entry.reasoning.ref && live.has(entry.reasoning.ref) ? live.get(entry.reasoning.ref)!.text.slice(0, live.get(entry.reasoning.ref)!.shown) : entry.reasoning.text));
+  const invocation = entry.invocation!;
+  const result = Object.values(invocation.outcome)[0]?._0;
+  return h("div", { className: "step", "data-testid": "activity-step" }, stepIcon(invocation.outcome),
+    h("div", { className: "step-body" },
+      h("div", { className: "step-title" }, invocation.purpose || invocation.name, invocation.purpose ? h("span", { className: "step-name" }, invocation.name) : null),
+      invocation.args.path ? appPath(invocation.args.path) ? h("span", { className: "step-path" }, invocation.args.path)
+        : h("a", { href: fileURL(invocation.args.path), target: "_blank", rel: "noopener noreferrer", className: "file-link step-path" }, invocation.args.path) : null,
+      invocation.args.source ? h("details", { className: "code" }, h("summary", {}, t("showCode")), h("pre", {}, h("code", {}, invocation.args.source)),
+        typeof result === "string" && result ? h("pre", { className: "result" }, h("code", {}, result)) : null) : null));
 }
 
 function requestCard(block: Block, pending: boolean) {

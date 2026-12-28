@@ -12,6 +12,7 @@ export { combineCardKind, combineCardOf, type CombineCard, type CombineUndone } 
 export { reviewCardKind, reviewCardOf, reviewSeenOf, type ReviewAnswer, type ReviewCard, type ReviewCommand, type ReviewKept, type ReviewRepo, type ReviewSeen, type ReviewVerdict } from "./transcript";
 export { phoneKinds, type PhoneKind } from "./phone-contracts";
 export { continuationPrompt, defaultSoul, evidenceReply, isEvidenceModelMessage } from "./evidence";
+export { ownResult } from "./steer";
 export type { TranscriptMessage } from "./transcript";
 export type { AssistantMessage, Message, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 export { FileError, type FileInfo } from "@earendil-works/pi-durable/env";
