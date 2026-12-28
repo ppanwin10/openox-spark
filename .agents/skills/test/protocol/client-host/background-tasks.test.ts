@@ -56,7 +56,8 @@ async function ask(f: Fixture, model: Model, chat: number, calls: { name: string
 /** What the person says in these chats, which a task has to quote (decision 0296). */
 const words = "Please set this up";
 const create = (args: Record<string, unknown>) => ({ name: "ox_schedule_create", args: { name: "Water the plants", prompt: "Tell me it's time.", request: words, ...args } as Record<string, unknown> });
-const parsed = (text: string) => { try { return JSON.parse(text) as Record<string, any>; } catch { return { error: text } as Record<string, any>; } };
+/** What a tool returned, without what the Host adds for the agent (decision 0302). */
+const parsed = (text: string) => { try { return JSON.parse(text.replace(/\n\(Note from OpenOx: [^\n]*\)$/, "")) as Record<string, any>; } catch { return { error: text } as Record<string, any>; } };
 const finished = "The export has finished";
 const wait = (args: Record<string, unknown> = {}) => create({ name: "Export finished", prompt: "Tell me it's done.", frequency: "interval", intervalSeconds: 60, conversation: "current", condition: finished, where: { other: "The folder Exports" }, ...args });
 

@@ -31,7 +31,8 @@ test("RS-P1 a step that runs a command reads 'Running a command' (Mac 1280 Engli
     await page.context().close();
 
     const second = await newChat(f);
-    await f.json(messages(second), "POST", { text: "Run the tests again" });
+    // The line speaks the language of the message (decision 0302).
+    await f.json(messages(second), "POST", { text: "再跑一次测试" });
     const phone = await open(f, f.phone, 390, second, { language: "zh", dark: true, touch: true });
     await status(phone).filter({ hasText: "正在运行命令" }).waitFor();
     expect((await status(phone).innerText()).trim()).toBe("正在运行命令");
@@ -90,9 +91,9 @@ test("RS-P2 the line adds how long the request has worked from the first minute,
     await f.until(() => view(f, other), value => !value.busy);
     model.release();
     await f.until(() => view(f, chat), value => !value.busy);
-    model.plan = request => lastUser(request) === "delete that old chat" && !request.messages.some(message => message.role === "tool")
+    model.plan = request => lastUser(request) === "把那个旧聊天删掉" && !request.messages.some(message => message.role === "tool")
       ? callTool("execute", { purpose: "Delete the old chat", source: `return await ox.conversation.delete({ purpose: "Delete the old chat", id: ${JSON.stringify(target)} });` }) : undefined;
-    await f.json(messages(chat), "POST", { text: "delete that old chat" });
+    await f.json(messages(chat), "POST", { text: "把那个旧聊天删掉" });
     await f.until(() => view(f, chat), value => !!value.pendingPrompt);
     began(f, 10 * 60_000);
     await phone.reload();
