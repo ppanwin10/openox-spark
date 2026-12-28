@@ -4235,6 +4235,44 @@ A line at a shell's prompt that only looks, or does everyday work that stays on 
 | TRC-11 | The Mac's own card on a real Host, in both languages and appearances; open the command, approve | As TRC-10; the line runs once |
 | TRC-12 | Settings › Folders in both languages | It says which commands ask |
 
+## Speaking packet STT (decision 0301; gate `OPENOX_LOCAL_SPEECH`)
+
+Speech to text in the message box. In STT-01–26 the microphone, the app and the browser's recognizer are stand-ins (`fixtures/speaking.ts`): no sound is recorded. STT-30–36 run the apps' own code on made-up words. STT-S1–S5 are journeys in the iPhone Simulator with Apple's real recognizer, its real permission question and synthetic speech in place of the microphone. "Phone" is 390 wide, Chinese and dark; "desktop" is 1280 wide, English and light.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| STT-01 | Phone and desktop; the Host and the recognizer don't answer yet; tap the microphone | × where + was, the words' place, waveform, ✓. "Listening…". No menu, page or question; the box doesn't move or grow. The microphone is open at once. No language is named anywhere |
+| STT-02 | Loud, then quiet, then reduced motion | High bars, flat bars, bars that don't move |
+| STT-03 | Words that grow and are corrected, a burst of words, a long text | They stand in the box as they come, a burst word by word. A second line makes room (a card on the phone, with the waveform under the words). The newest words stay in sight |
+| STT-04 | Sound that rises evenly from the tap on; the Host, the recognizer and the capture file are late or never come | The recognizer gets it from the start and without a gap |
+| STT-05 | ✓, or Return on the desktop; the last words take 0.7 s; edit; Send | ✓ is off meanwhile. The final words stay, cursor after them, microphone closed, nothing sent. Send sends the edited text |
+| STT-06 | A draft of two lines with a selection; speak; ×, Escape, and × before it hears | Text, selection, shape and saved draft as before. The recognizer is told |
+| STT-07 | The cursor in, before and after words, in brackets, after a line; a selection; Chinese and English | The words go in there. A space between words, none between Chinese characters or after full-width marks |
+| STT-08, 08b | Type while it listens; tap into the words; letters of an input method not yet confirmed | It ends at once and keeps the words and what was typed. Later words don't come. The unconfirmed letters stay |
+| STT-10 | Hold the microphone; right-click; choose a language; open the settings | Menu with Automatic, the person's languages, Talk and settings, clear of the box. It doesn't listen. The choice is ticked there and in Settings |
+| STT-11 | Settings › Voice input | All languages by name, Automatic first. What the microphone does, and whether Apple may get the sound. Nothing about two languages |
+| STT-12, 12b | The microphone or speech recognition refused, dictation off, not allowed on the device, no connection for a language that needs one, no microphone; then allowed. The system's question makes the app inactive | One sentence that names the switch, and a button to it where there is one. The box as before. The next tap works. The question doesn't end what it was asked for |
+| STT-13, 14 | A call, a recognizer that stops, no connection, another app, a hidden page, another chat | The words stay in that chat's box, one line says so, the microphone is closed and doesn't open by itself. The Host going away doesn't end it |
+| STT-15 | ✓ without a word | The box as before; one line, with another language to choose |
+| STT-16 | Five minutes; a minute without a word | It ends and says why |
+| STT-17 | The Host can't be asked, or never answers | What it said last time counts; without that one line. Nothing hangs |
+| STT-18 | A service chosen in Settings | The same box. The words come after ✓; × and silence upload nothing |
+| STT-19 | A browser in French; its recognizer ends by itself; another language chosen; refused | It says once where speech may go. It listens in French and goes on after a pause. The choice stays |
+| STT-20 | An app from before this: both languages, one, none installed | It listens in the new box, and the start of a long text stays. Otherwise it says that the app needs an update |
+| STT-22 | Talk from +, from the header and from the held microphone | It works, hears the same languages and names none |
+| STT-23 | Something else writes into the box | It is left alone and listening ends |
+| STT-26 | Keyboard only; names for a screen reader | Everything can be reached, Return on × is ×, and the focus goes back |
+| STT-30 | Keyboards and system languages of many kinds; a choice; none that fits | The right one of Apple's list, and a second one only if just one of the two is written in Latin letters |
+| STT-31, 32 | Seventy seconds with and without a silence; a recognizer that ends by itself, starts its text over or fails | One text, nothing lost or twice |
+| STT-33 | It fails at once three times, or says why; the last words never come | It stops with the reason, and what was said stays |
+| STT-34 | 120 words in two languages | All of them, each from the recognizer that was surer |
+| STT-35, 36 | The device can or can't; permission refused; no connection; a chosen language | On the device first and without asking iOS. Then Apple's, asked once. The reason when neither can |
+| STT-S1 | First use on a phone in Chinese and dark; allow speech recognition; speak a language that is neither Chinese nor English; ✓; Send | iOS asks once. The words appear while they are spoken; the message is sent as edited |
+| STT-S2 | Refuse the microphone, then speech recognition; the button; allow; again | The sentence, OpenOx's page in the Settings app, and then it works |
+| STT-S3 | × in a draft, with the keyboard up | As before, keyboard included |
+| STT-S4 | Leave the app and come back; a recording of over a minute | The words are there; nothing is missing at the minute |
+| STT-S5 | WebKit's own test microphone in the real app | The waveform moves with it, and the app keeps running |
+
 ## Looks packet SEE (decision 0300; gate `OPENOX_FOLLOW_THROUGH` with `OPENOX_COMPUTER_TRUST`)
 
 A look at something the agent follows, or at what a person's wait is for. The Mac app is scripted (`macApp` with `places`): windows, tabs of Terminal, windows on another desktop, and whether macOS lets OpenOx read the tabs. SEE-12 runs the Mac app's own code.

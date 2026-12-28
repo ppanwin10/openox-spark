@@ -1,0 +1,133 @@
+import type { Page } from "../../../../../../apps/linux/node_modules/playwright-core";
+import type { Fixture, OpenOptions } from "./model-browser";
+
+/** Decision 0301: the message box while someone speaks. The microphone, and the app or browser that recognizes speech, are the test's: no sound is recorded and none leaves the computer. */
+export type Heard = {
+  /** How often the microphone was asked for, how many are open now, and what a request to it comes to. */
+  asked: number; open: number; deny?: string; holdMic?: boolean;
+  /** What the app was asked, without the sound; and of each piece of sound its first and last sample. */
+  calls: Record<string, string>[]; pieces: number[][];
+  words: string; final?: string; problem?: string; holdListen?: boolean; slow?: number; fail?: boolean;
+  answer: { state: string; languages?: string[]; device?: boolean };
+  info: { choice: string; mine: string[]; all: string[]; device: boolean };
+  haptics: string[];
+};
+export type Look = { name: string; phone: boolean; width: number; options: OpenOptions };
+export const phone: Look = { name: "phone", phone: true, width: 390, options: { language: "zh", dark: true, touch: true } };
+export const desktop: Look = { name: "desktop", phone: false, width: 1280, options: { language: "en" } };
+export const openChat = (f: Fixture, look: Look, chat: number, options: OpenOptions = {}) =>
+  f.open(look.phone ? f.phone : f.mac, look.width, { ...look.options, ...options, hash: `#/c/${chat}` });
+
+/** The microphone: a tone that the test makes loud or quiet, or a level that rises evenly, so that a gap in it can be seen. */
+export const microphone = (page: Page, options: { rising?: boolean; browser?: boolean } = {}) => page.evaluate(({ rising }) => {
+  const state = { asked: 0, open: 0, calls: [], pieces: [], words: "", haptics: [], answer: { state: "listening", languages: ["zh-CN"], device: true },
+    info: { choice: "", mine: ["zh-CN", "en-US"], all: ["ar-SA", "en-US", "fr-FR", "ja-JP", "zh-CN"], device: true } } as any;
+  Reflect.set(window, "__heard", state);
+  const sound = new AudioContext({ sampleRate: 16000 }), gain = sound.createGain(), tone = sound.createOscillator();
+  tone.frequency.value = 220; tone.connect(gain); tone.start(); gain.gain.value = 0.3;
+  state.loud = (value: number) => { gain.gain.value = value; };
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { async getUserMedia() {
+    state.asked++;
+    if (state.holdMic) await new Promise<void>(resolve => { state.letMic = resolve; });
+    if (state.deny) throw new DOMException("Refused", state.deny);
+    await sound.resume();
+    const output = sound.createMediaStreamDestination();
+    if (rising) {
+      const level = sound.createConstantSource();
+      level.offset.setValueAtTime(0, sound.currentTime); level.offset.linearRampToValueAtTime(1, sound.currentTime + 60);
+      level.connect(output); level.start();
+    } else gain.connect(output);
+    const track = output.stream.getAudioTracks()[0]!, stop = track.stop.bind(track);
+    let live = true;
+    const gone = () => { if (live) { live = false; state.open--; } };
+    state.open++;
+    track.stop = () => { gone(); stop(); };
+    // What iOS does when a call comes in.
+    state.lose = () => { gone(); stop(); track.dispatchEvent(new Event("ended")); };
+    state.mute = () => track.dispatchEvent(new Event("mute"));
+    return output.stream;
+  } } });
+}, { rising: options.rising === true });
+
+/** The app around the page. `older`: one from before this decision, and what it says about the language. */
+export const appSpeech = async (page: Page, options: { platform?: "ios" | "macos"; older?: "mixed" | "ready" | "missing"; rising?: boolean } = {}) => {
+  await microphone(page, options);
+  await page.evaluate(({ platform, older }) => {
+    const state = Reflect.get(window, "__heard");
+    const text = (value: string, problem?: string) => older ? value : JSON.stringify({ text: value, ...problem ? { problem } : {} });
+    Reflect.set(window, "openoxNative", { ...Reflect.get(window, "openoxNative"), platform, version: "fixture", haptic(kind: string) { state.haptics.push(kind); }, ...older ? {} : { speechAll: true },
+      async speech(input: Record<string, string>) {
+        if (input.action === "audio") {
+          const bytes = Uint8Array.from(atob(input.audio!), value => value.charCodeAt(0)), samples = new Int16Array(bytes.buffer);
+          state.pieces.push([samples[0], samples[samples.length - 1], samples.length]);
+          if (state.fail) throw new Error("speech unavailable");
+          return text(state.words, state.problem);
+        }
+        state.calls.push(input);
+        if (input.action === "status") return older ?? "unsupported";
+        if (input.action === "start" && older && older !== "missing") return "";
+        if (older && !["finish", "cancel"].includes(input.action!)) throw new Error("speech unavailable");
+        if (input.action === "languages") return JSON.stringify(state.info);
+        if (input.action === "choose") { state.info.choice = input.language; return ""; }
+        if (input.action === "listen") {
+          if (state.holdListen) await new Promise<void>(resolve => { state.letListen = resolve; });
+          return JSON.stringify(state.answer);
+        }
+        if (input.action === "finish") {
+          if (state.slow) await new Promise(resolve => setTimeout(resolve, state.slow));
+          return text(state.final ?? state.words);
+        }
+        return "";
+      } });
+  }, { platform: options.platform ?? "ios", older: options.older });
+};
+
+/** A browser's own recognizer. */
+export const browserSpeech = async (page: Page, options: { languages?: string[] } = {}) => {
+  await microphone(page);
+  await page.evaluate(({ languages }) => {
+    const state = Reflect.get(window, "__heard");
+    Object.assign(state, { starts: [], aborts: 0 });
+    if (languages) { Object.defineProperty(navigator, "language", { configurable: true, value: languages[0] }); Object.defineProperty(navigator, "languages", { configurable: true, value: languages }); }
+    const Engine = class {
+      lang = ""; continuous = false; interimResults = false;
+      onstart?: () => void; onresult?: (event: object) => void; onerror?: (event: object) => void; onend?: () => void;
+      results: object[] = [];
+      start() {
+        state.starts.push({ lang: this.lang, continuous: this.continuous, interim: this.interimResults });
+        // As Chrome has it: finished pieces stay in the list, the one being spoken is its last.
+        state.hear = (text: string, final = false) => {
+          const last = Object.assign([{ transcript: text }], { isFinal: final });
+          const results = [...this.results, last];
+          if (final) this.results.push(last);
+          this.onresult?.({ resultIndex: results.length - 1, results });
+        };
+        state.end = () => this.onend?.();
+        state.error = (error: string) => { this.onerror?.({ error }); this.onend?.(); };
+        this.onstart?.();
+      }
+      stop() { setTimeout(() => this.onend?.(), 10); }
+      abort() { state.aborts++; this.onend?.(); }
+    };
+    for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) Object.defineProperty(window, name, { value: Engine, configurable: true });
+  }, { languages: options.languages });
+};
+
+export const heard = (page: Page) => page.evaluate(() => { const { letMic, letListen, lose, loud, mute, hear, end, error, ...rest } = Reflect.get(window, "__heard"); return rest as any; }) as Promise<Heard & { starts?: { lang: string; continuous: boolean; interim: boolean }[]; aborts?: number }>;
+export const set = (page: Page, change: Partial<Heard>) => page.evaluate(value => { Object.assign(Reflect.get(window, "__heard"), value); }, change);
+export const does = (page: Page, name: "letMic" | "letListen" | "lose" | "mute" | "loud" | "hear" | "end" | "error", ...args: unknown[]) =>
+  page.evaluate(({ name, args }) => { Reflect.get(window, "__heard")[name](...args); }, { name, args });
+
+/** What the message box shows. */
+export const seen = (page: Page) => page.evaluate(() => {
+  const at = (id: string) => {
+    const node = document.querySelector<HTMLElement>(`[data-testid="composer"] [data-testid="${id}"]`), box = node?.getBoundingClientRect();
+    return node && box && node.getClientRects().length && getComputedStyle(node).visibility !== "hidden"
+      ? { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2), width: Math.round(box.width), height: Math.round(box.height) } : null;
+  };
+  const box = document.querySelector<HTMLElement>('[data-testid="composer"]')!, field = box.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')!, frame = box.getBoundingClientRect();
+  return { box: { top: Math.round(frame.top), bottom: Math.round(frame.bottom), left: Math.round(frame.left), right: Math.round(frame.right), height: Math.round(frame.height) }, card: box.hasAttribute("data-expanded"),
+    plus: at("attach"), mic: at("dictate"), send: at("send"), cancel: at("dictation-cancel"), wave: at("dictation-wave"), done: at("dictation-done"), text: at("composer-input"),
+    words: field.value, hint: field.placeholder, caret: [field.selectionStart, field.selectionEnd], over: !!document.querySelector(".menu, dialog[open]"), focus: document.activeElement?.getAttribute("data-testid") ?? "" };
+});
+export const wave = (page: Page) => page.getByTestId("dictation-wave").evaluate(node => [...node.children].map(bar => Number(/scaleY\(([\d.]+)\)/.exec((bar as HTMLElement).style.transform)?.[1] ?? 0)));
