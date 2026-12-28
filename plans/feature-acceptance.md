@@ -4236,6 +4236,46 @@ A line at a shell's prompt that only looks, or does everyday work that stays on 
 | TRC-11 | The Mac's own card on a real Host, in both languages and appearances; open the command, approve | As TRC-10; the line runs once |
 | TRC-12 | Settings › Folders in both languages | It says which commands ask |
 
+## Reply and steps packets QS and QR (decision 0302; gate `OPENOX_CLEAR_STATUS`)
+
+What the chat shows of a request, and what a reply answers. The model is scripted (`fixtures/telling.ts`): it can write, reason, call and wait in any order, and hand over words as reasoning the way some providers do. QS-04 and QS-10–14 use records built by hand, two of them shaped like real requests from before this decision. "Phone" is 390 wide, "desktop" 1280. QR belongs to the message actions.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| QS-01 | Look; "Couldn't see it on the first try; retrying."; look again; the reply | One message, the reply. The remark is kept with the steps, which stay one group. The agent still reads its own words. Without the gate every text is a message |
+| QS-02 | The model waits after a remark, in the middle of a long reply, and before a short one ends | While it waits after the remark: nothing in the chat or in the stream. The long reply is there as it is written, from its first letter. The short one comes when it is finished |
+| QS-03 | A long text, a list, a heading or two paragraphs beside a step; a short text before the agent's own bookkeeping, as a tool or in a script | Each stays a message |
+| QS-04 | Short words and a step, then an end without a word; the same stopped, failed, still working | The last words are shown. Not when it was stopped or failed, which the chat says itself, nor while it works |
+| QS-05 | The reply, then a goal, then nothing; the same with an epilogue | The reply is shown and is what the notification says. Nothing is asked again |
+| QS-06 | The reply arrives as reasoning beside a goal, then nothing; once more; twice nothing | Asked once, then the reply is there. The question is in no chat, title or search. Never asked twice: then a line says so, in the language of the message |
+| QS-07 | The result of a goal the agent saved, with and without words before it; in a script; after another step | It says whether the person has those words. After any other step nothing is added |
+| QS-08 | A thumbs-up alone; a stop; a task's own run | Silence stays silence |
+| QS-09 | The instructions, with and without the gate | No order to give progress updates; one section on the reply and the labels. Without the gate as before |
+| QS-10 | A table of functions and arguments | The agent's own, a look at a place, moving about, or something for the person |
+| QS-11 | Two real-shaped requests with 5 and 9 calls | Two and three steps are listed. All calls are still there. Each request has its own first looks |
+| QS-12 | Failed then worked; the same twice; "again"; failed for good | Only what counts. What was to be done and failed for good is listed |
+| QS-13 | Sentences, mixed names, links, "ok", other languages | zh, en, other, or nothing to tell by |
+| QS-14 | Labels in the wrong language; "ok" and a link after a Chinese message; a French message | A plain label in the right language, the original kept. "ok" changes nothing. French is left alone |
+| QS-15 | A short question the routing step finds unclear, in a chat and as its first message | In a chat the agent answers. As the first message it is still a question |
+| QS-16 | A real run: a list, the list again in a script, a script that looks and writes | The first look and the script that writes are listed. A second place is listed, the same place isn't |
+| QS-17 | Search for words of a remark and of the reply | Only the reply is found. The remark can still be quoted |
+| QS-20 | Phone and desktop, English interface, Chinese message; open the row, then all details | One bubble, "处理过程 · 2 个步骤". Plain labels, no function name or code. "全部细节" shows everything, the remark and the reasoning included. And the other way round |
+| QS-21 | The line under the name while it thinks, looks at the computer and saves a goal | In the language of the message. The last is thinking |
+| QS-22 | Bookkeeping alone; a remark with it | No row; a row without a number |
+| QS-23 | Every text the bubbles ever show while two remarks and a reply are written | No letter of a remark. The reply as it comes |
+| QS-24 | Copy the reply; reload | The reply alone. The same chat |
+| QS-25 | No reply came | The line, on the page |
+| QS-26 | Without the gate | Every text and every step, as before |
+| QS-27 | The native preview on the Mac and the iPhone reads the same chat | The same labels, number and language; all steps one tap further |
+| QS-S1–S3 | iPhone Simulator: a request with remarks, one whose reply doesn't arrive, one that quotes a remark | As QS-20, QS-06 and QR-04 |
+| QR-01 | Reply to a formatted message; × | One line of plain words over the box. Taken back, nothing is quoted |
+| QR-02 | Send it; reload | The same line above the bubble. No fields, signs or links. The agent is given the quote as before |
+| QR-03 | Tap the line; the original is far up | It is in view and marked for a moment. By keyboard as well |
+| QR-04 | The original is a remark | The steps open and it is marked |
+| QR-05 | The original was changed or deleted | The line stays, a tap says so |
+| QR-06 | A very long original; one's own message | Two lines at most, nothing runs out of the window |
+| QR-07 | The native preview | The line above the sent bubble; a tap goes to the original |
+
 ## Speaking packet STT (decision 0301; gate `OPENOX_LOCAL_SPEECH`)
 
 Speech to text in the message box. In STT-01–26 the microphone, the app and the browser's recognizer are stand-ins (`fixtures/speaking.ts`): no sound is recorded. STT-30–37 run the apps' own code on made-up words. STT-S1–S5 are journeys in the iPhone Simulator with Apple's real recognizer, its real permission question and synthetic speech in place of the microphone. "Phone" is 390 wide, Chinese and dark; "desktop" is 1280 wide, English and light.
