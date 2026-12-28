@@ -864,7 +864,8 @@ test("PM-26 a Main chat in use makes the wrap-up wait and try again, not fail; a
     await f.json(`/api/conversations/${turned.conversationId}/messages`, "POST", { text: "Tell me a long story" });
     await f.until(() => mainChat(f), value => !!value?.busy);
     await wrapNow(f);
-    const gaveUp = await f.until(async () => ({ row: await wrapRow(f), told: (await notices(f)).filter(item => item.tag === "routine-evening-wrap-up") }), value => value.told.length > 0);
+    // The row as it is once it has been said, not from the moment before.
+    const gaveUp = await f.until(async () => { const told = (await notices(f)).filter(item => item.tag === "routine-evening-wrap-up"); return { told, row: await wrapRow(f) }; }, value => value.told.length > 0);
     expect(gaveUp.row).toMatchObject({ lastRunAt: null, lastOutcome: null, enabled: true, waiting: false });
     expect(gaveUp.row.nextFireAt).toBe(turned.nextFireAt);
     expect(gaveUp.told).toHaveLength(1);
