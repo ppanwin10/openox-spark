@@ -155,6 +155,22 @@ export class ProfileMessageActions {
     return { ...owner, part };
   }
 
+  /** Decision 0302: an edit, Try again or a branch goes on in a chat of its own that holds the same messages, while its quotes still name the chat they were sent in. The sources of those whose original this chat has. */
+  async quotedHere(id: number, entries: readonly EntryRecord[]) {
+    const named = new Set(entries.flatMap(entry => {
+      const reply = inputData(entry)?.reply;
+      return Value.Check(messageRefSchema, reply) && reply.conversationId !== id && reply.profileId === this.profileId ? [reply.source] : [];
+    }));
+    if (!named.size) return named;
+    return this.commit(async tx => {
+      for (const source of named) {
+        const entry = Number(source.split(":")[0]) as EntryId;
+        if (!(await tx.scanEntries({ conversationId: id as ConversationId, minEntryId: entry, maxEntryId: entry }, 1)).items.length) named.delete(source);
+      }
+      return named;
+    });
+  }
+
   async project(id: number, entries: readonly EntryRecord[], epoch: number): Promise<MessageActionsView> {
     return this.commit(async tx => {
       const { state, metadata } = await this.current(tx, id), targets: MessageActionsView["targets"] = {};

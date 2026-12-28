@@ -1364,7 +1364,13 @@ test("MG-17 a transcript Activity row has a full touch target without growing th
         const bottom = () => reply.evaluate(node => node.getBoundingClientRect().bottom);
         const before = await bottom();
         await toggle.tap({ position: { x: 20, y: 2 } });
-        const step = page.getByTestId("activity-step"), code = step.locator("details.code > summary");
+        const step = page.getByTestId("activity-step"), code = step.locator("details.code > summary"), all = page.getByTestId("activity-all");
+        // Decision 0302: the step in plain words; its code is one press further.
+        await all.waitFor();
+        expect([await step.count(), await code.count()]).toEqual([1, 0]);
+        const more = (await all.boundingBox())!;
+        expect(Math.min(more.width, more.height)).toBeGreaterThanOrEqual(44);
+        await all.tap({ position: { x: 20, y: 2 } });
         await code.waitFor();
         expect(await input.evaluate(node => document.activeElement === node)).toBe(true);
         const area = (await code.boundingBox())!;

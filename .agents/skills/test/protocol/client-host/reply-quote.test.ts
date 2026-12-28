@@ -5,7 +5,7 @@ import { newChat, view } from "./fixtures/held-model";
 import { ask, script, useTeller, type Teller } from "./fixtures/telling";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
-// Decision 0302: a reply shows what it answers (QR-01–QR-13).
+// Decision 0302: a reply shows what it answers (QR-01–QR-14).
 const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
 const withModel = (work: (f: Fixture, teller: Teller) => Promise<void>, extra: Record<string, string> = on) => fixture(async f => work(f, await useTeller(f)), extra, { name: "reply-quote" });
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
@@ -305,11 +305,35 @@ test("QR-12 after an edit, Try again or a branch, which go on in a chat of their
     const edited = await f.until(() => view(f, rerun.id), value => !value.busy && value.blocks.some((block: any) => block.kind.text === "那就后天发"));
     const again = edited.blocks.findLast((block: any) => block.kind.type === "userText").kind;
     expect([again.quote?.text.slice(0, 7), again.reply.conversationId]).toEqual(["测试都过了：", rerun.id].map((value, index) => index ? value : "测试都过了： "));
+    // Fetched with what stands around it, as for an original far up, it says the same.
+    const own = Object.values<any>(edited.messageActions.targets).findLast(target => target.role === "user").ref;
+    const around = await f.json<any>(`/api/conversations/${rerun.id}/message-source?${new URLSearchParams({ source: own.source, revision: own.revision, profileId: own.profileId, epoch: String(own.epoch), window: "1" })}`);
+    expect(around.view.blocks.findLast((block: any) => block.kind.type === "userText").kind.reply?.conversationId).toBe(rerun.id);
     const page = await opened(f, rerun.id, 390, { touch: true, language: "zh" });
     await page.getByTestId("sent-quote").tap();
     await page.locator("[data-flash]").waitFor({ timeout: 5_000 });
     expect(await page.locator("[data-flash]").innerText()).toContain("都过了");
     expect(page.url()).toEndWith(`#/c/${rerun.id}`);
+    await page.context().close();
+  });
+}, 60_000);
+
+test("QR-14 a quote of a message in another chat leads to that chat, after an edit too", async () => {
+  await withModel(async (f, teller) => {
+    const { id } = await ask(f, teller, "测试怎么样", [[answerWith]]), shown = await view(f, id), first = shown.blocks.find((block: any) => block.kind.type === "agentContent").kind.items[0].source as string;
+    const { id: other } = await ask(f, teller, "今天做什么", [["先看测试。"]]);
+    const mine = async (chat: number, text: string) => (await f.until(() => view(f, chat), value => !value.busy && value.blocks.some((block: any) => block.kind.text === text))).blocks.findLast((block: any) => block.kind.type === "userText").kind;
+    teller.answers = [["好，明天早上发。"]];
+    await f.json(`/api/conversations/${other}/messages`, "POST", { text: "那就明天发", requestId: crypto.randomUUID(), reply: shown.messageActions.targets[first].ref });
+    const sent = await mine(other, "那就明天发");
+    teller.answers = [["好，后天早上发。"]];
+    const rerun = await f.json<{ id: number }>(`/api/conversations/${other}/rerun`, "POST", { entry: sent.entry, text: "那就后天发" }), again = await mine(rerun.id, "那就后天发");
+    expect([sent.reply.conversationId, again.reply.conversationId]).toEqual([id, id]);
+    const page = await opened(f, rerun.id, 390, { touch: true, language: "zh" });
+    await page.getByTestId("sent-quote").tap();
+    await page.locator("[data-flash]").waitFor({ timeout: 5_000 });
+    expect(await page.locator("[data-flash]").innerText()).toContain("都过了");
+    expect(page.url()).toEndWith(`#/c/${id}`);
     await page.context().close();
   });
 }, 60_000);

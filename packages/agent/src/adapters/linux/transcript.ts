@@ -36,6 +36,8 @@ export interface OpenNotice { id: string; busy?: boolean }
 export interface LiveTranscript {
   /** The chat the entries belong to: a card carried into a branch of another chat keeps its pictures out of this one (they are in the other chat's folder). */
   chat?: number;
+  /** Decision 0302: the sources of the quotes that name another chat although this one has their original, too. */
+  quotedHere?: ReadonlySet<string>;
   personalInitiative?: boolean;
   generationRequests?: ReadonlyMap<number, "feed" | "ideas">;
   toolStops?: boolean;
@@ -431,7 +433,7 @@ class Blocks {
     const input = record.data && typeof record.data === "object" && !Array.isArray(record.data) ? record.data.openoxInput : undefined;
     const reply = input && typeof input === "object" && !Array.isArray(input) ? input.reply : undefined;
     const quote = quoteOf(message, record);
-    this.push(`user:${seed}`, { type: "userText", text, attachments: [], files, entry: record.id, ...(reply ? { reply: this.live.chat === undefined || typeof reply !== "object" || Array.isArray(reply) ? reply : { ...reply, conversationId: this.live.chat }, ...(quote ? { quote } : {}) } : {}),
+    this.push(`user:${seed}`, { type: "userText", text, attachments: [], files, entry: record.id, ...(reply ? { reply: this.live.chat !== undefined && typeof reply === "object" && !Array.isArray(reply) && this.live.quotedHere?.has(String(reply.source)) ? { ...reply, conversationId: this.live.chat } : reply, ...(quote ? { quote } : {}) } : {}),
       // Decision 0120: a steer is not a request of its own, so the page does not offer to edit it.
       ...(isSteerMessage(message) ? { steer: true } : {}),
       ...(generationRequest ? { generationRequest } : {}),

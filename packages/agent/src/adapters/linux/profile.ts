@@ -3577,7 +3577,7 @@ export class LinuxProfile {
     const live = this.live(id);
     const entries = await this.entries(reference);
     const openNotice = await this.options.openNotice?.();
-    const { blocks, messages, language } = transcript(entries, { chat: id, ...openNotice ? { openNotice } : {}, personalInitiative: this.options.personalInitiative, partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
+    const { blocks, messages, language } = transcript(entries, { chat: id, quotedHere: await this.messageActionsOwner().quotedHere(id, entries), ...openNotice ? { openNotice } : {}, personalInitiative: this.options.personalInitiative, partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers, runs: this.options.clearStatus === true, quiet: this.options.clearStatus === true, working: this.busy(id), failed: !!live.error,
       ...this.options.clearStatus === true && this.sending.has(id) ? { startedAt: this.sendingSince.get(id) } : {} },
@@ -3598,7 +3598,7 @@ export class LinuxProfile {
     const bytes = Buffer.byteLength(JSON.stringify(entries));
     if (!entries.some(item => item.id === entry) || bytes > 1_048_576) throw new OxError("limit_exceeded", "The original target window exceeds the search preview budget.");
     signal.throwIfAborted();
-    const live = this.live(id), { blocks } = transcript(entries, { chat: id, steps: new Map(), quiet: this.options.clearStatus === true, personalInitiative: this.options.personalInitiative, toolStops: this.options.directTools,
+    const live = this.live(id), { blocks } = transcript(entries, { chat: id, quotedHere: await this.messageActionsOwner().quotedHere(id, entries), steps: new Map(), quiet: this.options.clearStatus === true, personalInitiative: this.options.personalInitiative, toolStops: this.options.directTools,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       publicApprovalReceipts: this.options.directTools }, await this.searchOwner().marks(id), true);
     const messageActions = this.options.messageActionsEpoch ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;
