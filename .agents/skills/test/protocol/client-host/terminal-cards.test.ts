@@ -424,6 +424,29 @@ test("TRC-05 what deletes, installs, changes settings or sends asks in one sente
   }, desk, alone);
 }, 90_000);
 
+test("AK-32 what the person allows from then on takes nothing back: what was put into a project just before still asks, what was approved in this request stays, and a card that waits in another chat can still be answered", async () => {
+  await standsAt(homedir(), () => fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), other = await newChat(f), builds = (await shell(f), "~/Library/Developer/Xcode/DerivedData"), because = "It may run what was put there just before.";
+    const send = (app: string): Step[] => [{ name: "ox_computer_open_app", args: { app } }, look[1]!, type("On my way"), { name: "ox_computer_act", args: { action: "press", key: "Enter", commits: "Send \"On my way\" to Ann" } }];
+    const remove: Step = { name: "execute", args: { purpose: "Tidy", source: `const [todo] = (await ox.todo.list({ purpose: "Look" })).todos; return await ox.todo.delete({ purpose: "Delete", id: todo.id, expectedRevision: todo.revision });` } };
+    const add = (title: string) => f.host.profile.todos.create({ title }, crypto.randomUUID()), write = command("echo 'x' >> ~/work/app/a.test.ts"), tests = [...command("cd ~/work/app && npm test"), clear];
+    await add("One");
+    const { cards } = await turn(f, model, chat, [...look, ...write, ...command(`rm -rf ${builds}/Game-abc`), remove, ...send("Messages"), ...look, ...command(`rm -rf ${builds}/Other-def`), ...tests], ["Approve", "Always approve", "Always approve", "Deny"]);
+    expect(cards.map(card => card.title)).toEqual(["Confirm in Terminal", "Delete a Todo", "Send a message to Messages", "Confirm in Terminal"]);
+    expect([cards[0]!.detail, cards[3]!.prompt.split("\n")[3]]).toEqual([`rm -rf ${builds}/Game-abc`, because]);
+    // Nor does a rule that the person changes meanwhile make the assistant forget what it has put there.
+    const change = () => { void f.json("/api/permissions", "PUT", { scope: "action", id: "ox.todo.delete", policy: "ask" }); };
+    expect((await turn(f, model, chat, [...look, ...write, ...send("WeChat"), ...look, ...tests], ["Deny", "Deny"], words, change)).cards[1]?.prompt).toContain(because);
+    // A card waits in another chat while something is allowed here.
+    await add("Two");
+    await turn(f, model, other, [remove], [undefined], "Tidy the list", undefined, async () => {
+      expect((await turn(f, model, chat, send("GitHub Copilot"), ["Always approve"])).cards).toHaveLength(1);
+      await f.json(`/api/conversations/${other}/respond`, "POST", { promptId: (await view(f, other)).pendingPrompt!.id, answer: "Approve" });
+    });
+    expect((await f.json<{ todos: unknown[] }>("/api/todos")).todos).toEqual([]);
+  }, { ...desk, OPENOX_CLEAR_STATUS: "1", OPENOX_FOLDER_ACCESS: "1", OPENOX_CODING_WORK: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1", OPENOX_APPROVE_CHAT: "1" }, alone));
+}, 90_000);
+
 test("TRC-06 it still asks where the person said so, from outside, and where the line isn't sure to stand at a shell's prompt; what can't be judged says so", async () => {
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f), mac = await shell(f), one = async (steps: Step[], answer = "Deny") => (await turn(f, model, chat, [...look, ...steps], [answer])).cards[0]!;

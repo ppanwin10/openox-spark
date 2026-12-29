@@ -18,7 +18,7 @@ import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { accessPanelsEnabled, browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, dataSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, setupSettingsEnabled, signOutReviewEnabled, storeSettingsEnabled } from "./config";
-import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
+import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, messageGrantsEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
 import { keepMessages, keepRefusal, reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
@@ -110,12 +110,15 @@ async function conversationView(host: Host, id: number, relayed: boolean) {
   }
   // Decision 0098: the messages waiting for this chat, oldest first. Decision 0099: when the request now working began.
   const started = runSignalsEnabled() ? host.profile.runStartedAt(id) : undefined;
+  // Decision 0303: for the lines that say what no longer asks.
+  const allowed = await host.noLongerAsks().catch(() => undefined);
   // Decision 0120: a waiting message is "for the run" only while the run it was sent to is the one that works; one whose run ended unread waits like any message.
   const view = { ...profileView, modelIssue: issue, ...modelChanged ? { modelChanged: true } : {},
     ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).filter(item => !item.speech)
     .map(({ id: message, text, files, at, held, steer, checkedFor }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {},
       ...held && checkedFor ? { manual: true as const } : {}, ...steer && steerRunEnabled() && steer === host.ownRun(id) ? { steer: true as const } : {} })) } : {},
     ...started !== undefined && profileView.busy ? { runStartedAt: started } : {},
+    ...allowed ? { allowed } : {},
     ...target && profileView.busy && !profileView.pendingPrompt && target === host.queueTarget(id) ? { queueTarget: target } : {},
     // Decision 0120: a message can go to this run, which is the person's own and works now, if the device reading the view could join it (one away from home cannot join a run that was started at home).
     ...host.steerRun(id, relayed) !== undefined ? { steerable: true as const } : {} };
@@ -371,7 +374,7 @@ function workspaceSettings(host: Host) {
       ...(nativeBrowserTasksEnabled() ? { nativeBrowserTasks: true } : {}),
       ...(nativeLinkPressEnabled() ? { nativeLinkPress: true } : {}),
       ...(localSpeechEnabled() ? { localSpeech: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(messageGrantsEnabled() ? { plainAnswers: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),

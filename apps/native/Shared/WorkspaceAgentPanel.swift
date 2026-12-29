@@ -94,6 +94,7 @@ struct WorkspaceAgentPanel: View {
                         .disabled(openingChat != nil)
                     }
                     if selected == .approvals {
+                        WorkspaceStandingList(client: client, session: session)
                         WorkspaceApprovalHistory(client: client, session: session, index: index) { approval = $0 }
                             .id("\(session.reload)-\(session.approvalRevision)")
                     } else if selected == .browsers {

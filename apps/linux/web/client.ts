@@ -52,7 +52,7 @@ export const failedMethod = (error: unknown) => typeof error === "object" && err
 
 /** Decision 0064 (C10): in the app shell, what a page last read stays readable while the Host can't be reached. The pages' own data only (not sign-in,
  * notices or receipts, which must be read fresh), in memory, for this page's life; a read that fails for the connection's sake gets the last answer. */
-const pageReads = /^\/api\/(?:goals|feed|ideas|library|spaces|files|todos|schedules|watches|review|identity|skills|services|repositories|connectors)(?:[/?]|$)/;
+const pageReads = /^\/api\/(?:goals|feed|ideas|library|spaces|files|todos|schedules|watches|review|identity|skills|services|repositories|connectors|approvals\/allowed)(?:[/?]|$)/;
 const lastReads = new Map<string, unknown>();
 export function retireWorkspaceViews() {
   lastReads.clear();

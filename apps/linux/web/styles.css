@@ -469,6 +469,21 @@ textarea.field { resize: vertical; }
 .skill-note-undo { border: 0; background: none; padding: 2px 4px; margin: -2px 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; }
 .skill-note-undo:disabled { opacity: .5; cursor: default; }
 .skill-note.undone svg { color: var(--text-secondary); }
+/* Decision 0303: what no longer asks, where its card was, and in the agent's panel */
+.allowed-line { display: flex; align-items: flex-start; gap: 6px; margin: 2px 0 12px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.allowed-line > svg { flex: none; margin-top: 2px; }
+.allowed-line[data-holds] > svg { color: light-dark(#17692F, #7BE39A); }
+.allowed-line > span { min-width: 0; overflow-wrap: anywhere; }
+.allowed-back { position: relative; flex: none; margin: 0 0 0 4px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--accent-text, var(--accent)); font: inherit; font-weight: 600; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.allowed-back::after { content: ""; position: absolute; inset: -13px -10px; }
+.allowed-back:disabled { opacity: .5; cursor: default; }
+.muse-allowed { display: grid; gap: 2px; margin-bottom: 14px; }
+.muse-allowed[hidden] { display: none; }
+.muse-allowed-row { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 6px 0; border-bottom: 1px solid var(--outline); }
+.muse-allowed-row > svg { flex: none; color: light-dark(#17692F, #7BE39A); }
+.muse-allowed-row strong { flex: 1; min-width: 0; font-size: 14px; line-height: 19px; font-weight: 500; overflow-wrap: anywhere; }
+.muse-allowed-row > .button { position: relative; flex: none; min-width: 60px; justify-content: center; }
+.muse-allowed-row > .button::after { content: ""; position: absolute; inset: -7px -4px; }
 /* Decision 0304: a request's skills, one small line of a kind under its reply */
 .skill-line { display: grid; gap: 3px; margin: 2px 0 10px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
 .skill-line-row { display: flex; align-items: flex-start; gap: 5px; min-width: 0; }
@@ -699,6 +714,9 @@ details.code pre.result { color: var(--text-secondary); }
 .request-fold > summary svg { flex: none; color: var(--text-tertiary); transition: transform 0.2s; }
 .request-fold[open] > summary svg { transform: rotate(90deg); }
 .request-fold > .request-detail { margin-top: 8px; }
+/* Decision 0303: of a long message, five rows; all of it takes their place. */
+.request-said { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-line-clamp: 5; line-clamp: 5; -webkit-box-orient: vertical; }
+.request-card:has(> .request-fold[open]) > .request-said { display: none; }
 @media (hover: hover) { .request-fold > summary:hover { color: var(--text); } }
 @media (pointer: coarse) { .request-fold > summary { min-height: 44px; margin-block: -12px; } .request-fold > summary:focus-visible { outline-offset: -10px; } }
 @media (prefers-reduced-motion: reduce) { .request-fold > summary svg { transition: none; } }
@@ -720,6 +738,12 @@ details.code pre.result { color: var(--text-secondary); }
 .request-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .request-options .button { min-width: 72px; }
 .watch-approval .request-options .button, .form-dialog:has(.watch-approval-arguments) .button { min-height: 44px; }
+/* Decision 0303: one answer a line. The one that allows more says beside it what that is and how to take it back. */
+.request-card .request-options.request-answers { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 440px; }
+.request-card .request-answers .button { height: auto; min-height: 44px; padding: 10px 16px; white-space: normal; text-align: center; }
+.request-answers .button:has(> small) { flex-direction: column; gap: 2px; border-radius: 22px; }
+.request-answers strong { font: inherit; }
+.request-answers small { font-size: 13px; line-height: 18px; font-weight: 400; color: light-dark(#5C5C5C, #B4B6B9); text-wrap: pretty; }
 /* Decision 0118: the command's card with its fifth answer is crowded on a phone, and two of its answers differ by a word: each button is 44 points high there. */
 @media (pointer: coarse) { .request-card[data-chat] .request-options .button { min-height: 44px; } }
 .watch-approval .request-head .request-info { width: 44px; height: 44px; min-width: 44px; }
@@ -4392,7 +4416,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-host-away] [data-testid^="pending-"]::after { content: var(--conn-answer-later); display: block; margin-top: 10px; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
 /* Decision 0105 (step 3, 3c): a card whose answer can wait on this device says it goes once the Host is back; under one answered here, the same until it has */
 :root[data-host-away] [data-testid^="pending-"][data-keeps]::after { content: var(--conn-answer-kept); }
-:root[data-host-away] :is([data-testid="retry-reply"], [data-testid="message-react"], [data-testid="message-reply"], [data-testid^="muse-attention-detail-"],
+:root[data-host-away] :is([data-testid="retry-reply"], [data-testid="message-react"], [data-testid="message-reply"], [data-testid="allowed-back"], [data-testid="muse-allowed-back"], [data-testid^="muse-attention-detail-"],
   [data-testid="notification-mark-read"], [data-testid="notification-read-recheck"]) { opacity: 0.4; }
 /* C8, C9: the toast saying why has the connection pill's sign, never a success's check: its warning, amber, while the Host is away; Updating's, grey */
 :root[data-muse] .toast.info[data-icon="warning"] > svg { color: light-dark(#B26A00, #FFB340); }

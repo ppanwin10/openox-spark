@@ -508,6 +508,8 @@ final class ComputerBridge {
                                      "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(), "locked": locked, "unlockSaved": MacUnlock.saved,
                                      // Decision 0296: it can read a window in the background and say how long nobody has used this Mac.
                                      "background": 1,
+                                     // Decision 0303: it checks what stands in a message box right before it is sent.
+                                     "drafts": 1,
                                      // Decision 0300: it finds one window or tab by its words, and says whether macOS lets it read the tabs of Terminal.
                                      "places": 1, "terminalTabs": terminalTabs.rawValue]
         if DesktopAgent.checkedPlans { status["checkedPlan"] = 1; status["checkedEvents"] = true }

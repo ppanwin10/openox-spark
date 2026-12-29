@@ -11,7 +11,9 @@ import { localLookupAnswer } from "./public-lookup";
 export type StepStatus = "running" | "ok" | "error";
 export interface FollowIntent { label: string; message: string }
 export type PromptKind = "choice" | "approval" | "form" | "page";
-export interface PromptDetails { kind: PromptKind; title?: string; persistentScope?: "site"; secure?: boolean; grants?: boolean; action?: string; translated?: Record<string, Record<string, string>>;
+/** Decision 0303: whom the card's longer answers would let the assistant write to (an app, or a program in one), and the permission they give. */
+export type MessageTarget = { action: string; app: string; place?: string };
+export interface PromptDetails { kind: PromptKind; title?: string; persistentScope?: "site"; secure?: boolean; grants?: boolean; action?: string; translated?: Record<string, Record<string, string>>; covers?: MessageTarget; allows?: string;
   /** Decision 0105 (step 3, 3c): on the waiting card only, with the gate: a device may answer it without the Host (an approval, with these options). */
   offline?: true | string[]; fields?: { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean }[]; page?: string; done?: string; detail?: string; submit?: string; login?: boolean; saveLogin?: boolean }
 export interface PageCard { id: string; title: string; url: string }
@@ -205,7 +207,7 @@ export function reviewCardOf(entry: EntryRecord): { card?: ReviewCard; answer?: 
 const date = (milliseconds: number) => milliseconds / 1000 - referenceSeconds;
 const promptFields = (prompt?: PromptDetails): Record<string, JsonValue> => {
   if (!prompt || prompt.kind === "choice") return { promptKind: "choice", ...(prompt?.offline === true ? { offline: true } : {}) };
-  return { promptKind: prompt.kind, ...(prompt.title ? { title: prompt.title } : {}), ...(prompt.detail ? { detail: prompt.detail } : {}), ...(prompt.translated ? { translated: prompt.translated } : {}),
+  return { promptKind: prompt.kind, ...(prompt.title ? { title: prompt.title } : {}), ...(prompt.detail ? { detail: prompt.detail } : {}), ...(prompt.translated ? { translated: prompt.translated } : {}), ...(prompt.covers ? { covers: { ...prompt.covers } } : {}), ...(prompt.allows ? { allows: prompt.allows } : {}),
     ...(prompt.persistentScope ? { persistentScope: prompt.persistentScope } : {}), ...(prompt.secure ? { secure: true } : {}),
     ...(prompt.offline ? { offline: prompt.offline === true ? true : [...prompt.offline] } : {}),
     ...(prompt.fields ? { fields: prompt.fields.map(field => ({ ...field })) } : {}), ...(prompt.page ? { page: prompt.page } : {}),

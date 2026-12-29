@@ -13,6 +13,8 @@ nonisolated struct DesktopOutline {
         let label: String
         let value: String?
         let terminalText: String?
+        /// Decision 0303: what stands at the foot of a terminal as it is there, where `value` leaves out its rules and wide gaps.
+        var foot: String?
         let secure: Bool
         let enabled: Bool
         let frame: CGRect
@@ -50,7 +52,7 @@ nonisolated struct DesktopOutline {
     /// `whole`: read for what it says (decision 0300). Of a long one its start and its end are kept, and what holds `named`: what a chat or a log says last comes last. Where time runs out, the end is read before what stands between.
     static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e", checked: Bool = false,
                      visibleTerminal: Bool = false, reviewWindow: Bool = false, terminalProgress: Bool = false, watchWindow: Bool = false,
-                     behind: AXUIElement? = nil, whole: Bool = false, named: String? = nil) -> DesktopOutline {
+                     behind: AXUIElement? = nil, whole: Bool = false, named: String? = nil, beside: AXUIElement? = nil) -> DesktopOutline {
         var outline = DesktopOutline(app: app)
         guard let app else { return outline }
         let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -66,18 +68,26 @@ nonisolated struct DesktopOutline {
             // Terminal's text is everything it still keeps, so the part that shows is asked for on its own.
             let names = asked + (terminal ? [] : [kAXValueAttribute]), begin = ContinuousClock.now
             var count = 0, silent = 0
-            let found = LookPlace.sweep(behind, first: { silent < 2 && visits < 4_000 && ContinuousClock.now < begin + .seconds(5) && (whole || count < limit) },
-                                        last: { silent < 2 && whole && visits < 8_000 && ContinuousClock.now < begin + .seconds(10) }) { node -> (item: Element?, children: [AXUIElement]) in
-                visits += 1
-                AXUIElementSetMessagingTimeout(node, 3)
-                guard let known = answers(node, names) else { silent += 1; return (nil, []) }
-                guard known[kAXRoleAttribute] as? String != kAXApplicationRole else { return (nil, []) }
-                let item = describe(node, display: display, id: "\(prefix)\(count + 1)", checked: checked, terminal: terminal, terminalProgress: terminalProgress, behind: true, whole: whole) {
-                    names.contains($0) ? known[$0] : attribute(node, $0)
+            /// `without`: a part of it that was read before.
+            func sweep(_ part: AXUIElement, without: AXUIElement? = nil) -> (items: [Element], cut: Bool) {
+                LookPlace.sweep(part, first: { silent < 2 && visits < (beside == nil ? 4_000 : 12_000) && ContinuousClock.now < begin + .seconds(5) && (whole || count < limit) },
+                                last: { silent < 2 && whole && visits < 8_000 && ContinuousClock.now < begin + .seconds(10) }) { node -> (item: Element?, children: [AXUIElement]) in
+                    guard node != without else { return (nil, []) }
+                    visits += 1
+                    AXUIElementSetMessagingTimeout(node, 3)
+                    guard let known = answers(node, names) else { silent += 1; return (nil, []) }
+                    guard known[kAXRoleAttribute] as? String != kAXApplicationRole else { return (nil, []) }
+                    let children = known[kAXChildrenAttribute] as? [AXUIElement] ?? []
+                    // Decision 0303: read for its message boxes, nothing else counts.
+                    if beside != nil, !SendCheck.roles.contains(known[kAXRoleAttribute] as? String ?? "") || !SendCheck.editable(node) || SendCheck.searches(name(node)) { return (nil, children) }
+                    let item = describe(node, display: display, id: "\(prefix)\(count + 1)", checked: checked, terminal: terminal, terminalProgress: terminalProgress, behind: true, whole: whole) {
+                        names.contains($0) ? known[$0] : attribute(node, $0)
+                    }
+                    if item != nil { count += 1 }
+                    return (item, children)
                 }
-                if item != nil { count += 1 }
-                return (item, known[kAXChildrenAttribute] as? [AXUIElement] ?? [])
             }
+            let found = beside.map { SendCheck.nearest(to: $0, top: behind, parent: { element($0, kAXParentAttribute) }) { sweep($0, without: $1) } } ?? sweep(behind)
             outline.elements = found.items
             outline.unread = found.cut || silent > 0
             outline.truncated = outline.unread
@@ -155,7 +165,7 @@ nonisolated struct DesktopOutline {
         let label = String((named ?? (role == "AXStaticText" ? text : nil) ?? "").prefix(200))
         let editable = role == "AXTextField" || role == "AXTextArea" || role == "AXComboBox"
         if label.isEmpty, !editable, role != "AXCell" { return nil }
-        return Element(id: id, element: node, role: role, label: label, value: secure || !editable ? nil : text, terminalText: sample?.status, secure: secure,
+        return Element(id: id, element: node, role: role, label: label, value: secure || !editable ? nil : text, terminalText: sample?.status, foot: sample?.foot, secure: secure,
                        enabled: (get(kAXEnabledAttribute) as? Bool) ?? !checked,
                        frame: CGRect(x: (frame.minX - display.minX) / display.width, y: (frame.minY - display.minY) / display.height,
                                      width: frame.width / display.width, height: frame.height / display.height))
@@ -172,6 +182,7 @@ nonisolated struct DesktopOutline {
                                             "x": round(item.frame.minX), "y": round(item.frame.minY), "width": round(item.frame.width), "height": round(item.frame.height)]
                 if item.secure { entry["secure"] = true } else if let value = item.value { entry["value"] = value }
                 if let status = item.terminalText { entry["terminalText"] = status }
+                if let foot = item.foot { entry["foot"] = foot }
                 return entry
             },
             "truncated": truncated,
@@ -180,6 +191,11 @@ nonisolated struct DesktopOutline {
 
     static func describe(_ app: NSRunningApplication) -> [String: Any] {
         ["name": app.localizedName ?? "", "bundleID": app.bundleIdentifier ?? "", "pid": Int(app.processIdentifier)]
+    }
+
+    /// A control's own name.
+    static func name(_ node: AXUIElement) -> String {
+        [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute].lazy.compactMap { string(node, $0) }.first { !$0.isEmpty } ?? ""
     }
 
     static func attribute(_ node: AXUIElement, _ name: String) -> AnyObject? {
@@ -239,7 +255,19 @@ nonisolated struct DesktopOutline {
         return summary
     }
 
-    private static func terminalSample(_ node: AXUIElement, limit: Int, compact: Bool = false, behind: Bool = false) -> (text: String?, status: String) {
+    private static func terminalSample(_ node: AXUIElement, limit: Int, compact: Bool = false, behind: Bool = false) -> (text: String?, status: String, foot: String?) {
+        guard let shown = terminalShows(node, behind: behind) else { return (nil, "unavailable", nil) }
+        let sample = terminalExcerpt(shown.text, clipped: shown.clipped, limit: limit, compact: compact)
+        return (sample.text, sample.status, terminalFoot(shown.text, compact: compact, status: sample.status))
+    }
+
+    /// Only where the excerpt isn't what stands there.
+    static func terminalFoot(_ text: String, compact: Bool, status: String) -> String? {
+        compact && status == "visible-tail" ? text.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+
+    /// The newest 4,096 characters of what a terminal shows.
+    static func terminalShows(_ node: AXUIElement, behind: Bool = false) -> (text: String, clipped: Bool)? {
         /// What is on the line of the window in front may be about to change; one behind it is only read.
         func inUse() -> Bool {
             var pid: pid_t = 0
@@ -257,16 +285,15 @@ nonisolated struct DesktopOutline {
                   range.location <= count - range.length else { return nil }
             return range
         }
-        let unavailable: (String?, String) = (nil, "unavailable")
-        guard let first = visible() else { return unavailable }
+        guard let first = visible() else { return nil }
         let length = min(first.length, 4_096)
         var part = CFRange(location: first.location + first.length - length, length: length)
         var result: CFTypeRef?
         guard let range = AXValueCreate(.cfRange, &part),
               AXUIElementCopyParameterizedAttributeValue(node, kAXStringForRangeParameterizedAttribute as CFString, range, &result) == .success,
               let text = result as? String, text.utf16.count == length,
-              let last = visible(), first.location == last.location, first.length == last.length else { return unavailable }
-        return terminalExcerpt(text, clipped: first.length > length, limit: limit, compact: compact)
+              let last = visible(), first.location == last.location, first.length == last.length else { return nil }
+        return (text, first.length > length)
     }
 
     static func terminalExcerpt(_ text: String, clipped: Bool, limit: Int, compact: Bool) -> (text: String?, status: String) {
@@ -320,5 +347,111 @@ nonisolated struct DesktopOutline {
         AXUIElementSetMessagingTimeout(system, 1)
         guard let focused = element(system, kAXFocusedUIElementAttribute) else { return false }
         return string(focused, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
+    }
+}
+
+/// Decision 0303: what has to stand in a message box at the moment it is sent, so that nothing goes but what the assistant wrote. The Host has seen it before; between its look and the key the person may have come,
+/// typed or gone to another tab. This is read right before the key or the click, with nothing in between.
+nonisolated enum SendCheck {
+    struct Field { let label, value: String; let focused: Bool }
+
+    /// Words without spaces and invisible marks, with quotes, dashes and dots as they are typed: an app may put its own there. The Host compares in the same way (`own-words.ts`).
+    static func bare(_ text: String) -> String {
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars where !CharacterSet.whitespacesAndNewlines.contains(scalar) && !["\u{200B}", "\u{FEFF}", "\u{2060}"].contains(scalar) {
+            switch scalar {
+            case "“", "”", "„": out.append("\"")
+            case "‘", "’": out.append("'")
+            case "-", "–", "—": if out.last != "-" { out.append("-") }
+            case "…": out.append(contentsOf: "...".unicodeScalars)
+            default: out.append(scalar)
+            }
+        }
+        return String(out)
+    }
+
+    /// What was found nearest to a control: in the smallest part of its window that has any. What stands elsewhere, such as a document that is open beside a chat, isn't what a button there sends.
+    /// `look`: what a part has, without the part inside it that was looked at before. `cut`: not all of it could be read, so something may be nearer.
+    static func nearest<Node: Equatable, Item>(to control: Node, top: Node, parent: (Node) -> Node?, look: (_ part: Node, _ without: Node?) -> (items: [Item], cut: Bool)) -> (items: [Item], cut: Bool) {
+        var part = control, inner: Node?
+        while true {
+            let found = look(part, inner)
+            if found.cut || !found.items.isEmpty || part == top { return found }
+            guard let next = parent(part) else { return ([], true) }
+            (inner, part) = (part, next)
+        }
+    }
+
+    /// How many letters `bare` leaves, counted as the Host counts them.
+    static func letters(_ text: String) -> Int { bare(text).precomposedStringWithCanonicalMapping.utf16.count }
+
+    /// A button that takes away something attached to a message. What it stands for goes with the words, and no text says so.
+    static func removes(_ label: String) -> Bool { label.range(of: #"\bremove\b|移除|删除(?:附件|图片|文件)"#, options: [.regularExpression, .caseInsensitive]) != nil }
+
+    /// How many of those stand with this box: in the smallest part of its window that has any button. Nothing where that couldn't be told.
+    static func attached(to field: AXUIElement, in window: AXUIElement) -> Int? {
+        var visits = 0
+        let found = nearest(to: field, top: window, parent: { DesktopOutline.element($0, kAXParentAttribute) }) { part, without in
+            LookPlace.sweep(part, first: { visits < 600 }, last: { false }) { node -> (item: String?, children: [AXUIElement]) in
+                guard node != without else { return (nil, []) }
+                visits += 1
+                let button = DesktopOutline.string(node, kAXRoleAttribute) == kAXButtonRole
+                return (button ? DesktopOutline.name(node) : nil, button ? [] : DesktopOutline.attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+            }
+        }
+        return found.cut ? nil : found.items.filter(removes).count
+    }
+
+    static func searches(_ label: String) -> Bool { label.range(of: #"\b(?:search|filter|find)\b|搜索|查找|筛选"#, options: [.regularExpression, .caseInsensitive]) != nil }
+
+    /// Return goes to the control with the focus, which has to hold these words and nothing else. A button may send what any box beside it holds, and another key what any of the window does.
+    static func holds(_ drafts: [String], fields: [Field], key: Bool) -> Bool {
+        let own = drafts.map(bare)
+        guard let first = own.first, !first.isEmpty else { return false }
+        if key { return fields.first(where: \.focused).map { bare($0.value) == first } ?? false }
+        let filled = fields.filter { !searches($0.label) }.map { bare($0.value) }.filter { !$0.isEmpty }
+        return filled.contains(first) && filled.allSatisfy(own.contains)
+    }
+
+    /// The box of an agent's program as the Host has seen it, still at the foot of the tab in front, under a title that names the same program.
+    static func holds(_ box: String, end: String, shown: String?, title: String?) -> Bool {
+        guard let shown, let title, !box.isEmpty, !end.isEmpty, title.hasSuffix(end), let at = shown.range(of: box, options: [.backwards, .literal]) else { return false }
+        return shown[at.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false).count <= 5
+    }
+
+    /// The boxes beside one control, or of a whole window, in which something can be written, as they were found.
+    struct Boxes { let id: String; let pid: pid_t; let window: AXUIElement; let fields: [AXUIElement] }
+    /// What is about to be clicked, for a look away from the main actor.
+    struct Control: @unchecked Sendable { let element: AXUIElement }
+
+    static let roles: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole]
+
+    /// Whether something can be written there. A text that is only shown, such as a message of the chat, is no box. Where the app doesn't say, it is one.
+    static func editable(_ node: AXUIElement) -> Bool {
+        var settable = DarwinBoolean(true)
+        return AXUIElementIsAttributeSettable(node, kAXValueAttribute as CFString, &settable) != .success || settable.boolValue
+    }
+
+    static func value(_ node: AXUIElement) -> String? { DesktopOutline.attribute(node, kAXValueAttribute) as? String }
+
+    /// `boxes`: what was found for a click, or for a key that may send the whole window. The words are read last, with nothing between that and the key or the click.
+    static func stands(_ expected: [String: Any], key: Bool, pid: pid_t?, boxes: [Boxes]) -> Bool {
+        guard let pid, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == pid else { return false }
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 1)
+        guard let window = DesktopOutline.element(root, kAXFocusedWindowAttribute) else { return false }
+        if let box = expected["box"] as? String, let end = expected["end"] as? String {
+            guard key, app.bundleIdentifier == "com.apple.Terminal", let focused = DesktopOutline.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) else { return false }
+            return holds(box, end: end, shown: DesktopOutline.terminalShows(focused)?.text, title: DesktopOutline.string(window, kAXTitleAttribute))
+        }
+        guard let drafts = expected["drafts"] as? [String] else { return false }
+        if key, expected["boxes"] == nil {
+            guard let field = DesktopOutline.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute), attached(to: field, in: window) == 0,
+                  !DesktopOutline.focusIsSecure(), let value = DesktopOutline.focusedValue() else { return false }
+            return holds(drafts, fields: [Field(label: "", value: value, focused: true)], key: true)
+        }
+        guard let id = expected["boxes"] as? String, let found = boxes.first(where: { $0.id == id && $0.pid == pid && $0.window == window }), found.fields.allSatisfy({ attached(to: $0, in: window) == 0 }) else { return false }
+        // One that is gone holds nothing any more.
+        return holds(drafts, fields: found.fields.map { Field(label: DesktopOutline.name($0), value: value($0) ?? "", focused: false) }, key: false)
     }
 }

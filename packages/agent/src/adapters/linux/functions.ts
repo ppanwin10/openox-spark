@@ -167,9 +167,18 @@ const productSchema = { type: "object", description: "The product and price this
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 /** Contract variants a Host's gates choose. */
-export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; watchPreflight?: boolean; taskGrants?: boolean; ownSteps?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean; quietSteps?: boolean };
+export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; watchPreflight?: boolean; taskGrants?: boolean; ownSteps?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean; quietSteps?: boolean; messageGrants?: boolean };
 /** Decision 0093 (OPENOX_COMPUTER_TRUST): where a key goes, and what the Host asks before on this computer, as it is with the gate. */
 const trustedActs = new WeakMap<Contract, Contract>();
+/** Decision 0303 (OPENOX_APPROVE_CHAT with it): the person allows messages of a kind on the card itself, and nowhere else. */
+const allowingActs = new WeakMap<Contract, Contract>();
+function allowingAct(contract: Contract): Contract {
+  let found = allowingActs.get(contract);
+  if (!found) allowingActs.set(contract, found = { ...contract, description: contract.description.replace("unless the user allowed them in Settings › Permissions › Computer, before", "unless the user allowed them, before")
+    + " On the card for a message (in an app that isn't a browser or a mail program, or typed into the box of an agent program such as GitHub Copilot in Terminal) the user can allow messages to that app or program from then on; then such messages go without a card in every chat, and they can take it back in the chat."
+    + " If they ask why you keep asking, tell them to choose that on the next card. Never send them to Settings or Permissions for it. Paying, ordering, deleting, passwords and system settings ask every time." });
+  return found;
+}
 function trustedAct(contract: Contract): Contract {
   let found = trustedActs.get(contract);
   if (!found) trustedActs.set(contract, found = { ...contract, description: contract.description
@@ -301,7 +310,7 @@ function contractFor(name: string, supported: ReadonlySet<string>, options: Cont
     return found;
   }
   if (options.nonblockingHandoffs) return withHandBack(name, contractFor(name, supported, { ...options, nonblockingHandoffs: false }));
-  if (options.computerTrust && name === "ox.computer.act") return trustedAct(contractFor(name, supported, { ...options, computerTrust: false }));
+  if (options.computerTrust && name === "ox.computer.act") { const trusted = trustedAct(contractFor(name, supported, { ...options, computerTrust: false })); return options.messageGrants ? allowingAct(trusted) : trusted; }
   if (options.fastComputerUse && Object.hasOwn(fastComputerUseContracts, name)) return fastComputerUseContracts[name as keyof typeof fastComputerUseContracts] as unknown as Contract;
   const contract = catalog[name]!;
   if (name === "ox.settings.open" && supported.has(folderRequestAction)) return folderSettingsHandoff;

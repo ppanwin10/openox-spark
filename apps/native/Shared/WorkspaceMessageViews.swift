@@ -652,9 +652,15 @@ extension WorkspaceClient.Block {
 
     /// The Host's own lines in the reader's language; what the step types, presses or sends stays as it is.
     private func computerText(_ text: String, ui: WorkspaceStrings) -> String {
-        guard kind.promptKind == "approval", let title = kind.title, title.hasPrefix("Confirm in ") else { return text }
+        guard kind.promptKind == "approval", let title = kind.title else { return text }
+        // Where the Host gave its own words for a line of this one card, they are said.
+        let own = kind.translated?[ui.code] ?? [:]
+        guard title.hasPrefix("Confirm in ") else {
+            return own.isEmpty ? text : text.components(separatedBy: "\n").map { own[$0] ?? $0 }.joined(separator: "\n")
+        }
         let app = String(title.dropFirst("Confirm in ".count))
         return text.components(separatedBy: "\n").map { line in
+            if let said = own[line] { return said }
             if line == title { return ui("Confirm in \(app)") }
             if line == "Always approve covers only messages sent in \(app). You can change it in Permissions." {
                 return ui("Always approve covers only messages sent in \(app). You can change it in Permissions.")
@@ -683,11 +689,79 @@ extension WorkspaceClient.Block {
     }
 
     func commandWords(_ ui: WorkspaceStrings) -> CommandWords? {
-        guard kind.promptKind == "approval", let command = kind.detail, let prompt = kind.prompt, let own = kind.translated?["zh-Hans"] else { return nil }
-        let lines = prompt.components(separatedBy: "\n"), said = kind.translated?[ui.code] ?? [:]
+        guard kind.promptKind == "approval", !asksForMessage, let command = kind.detail, let prompt = kind.prompt, let own = kind.translated?["zh-Hans"] else { return nil }
+        let lines = asked(prompt).components(separatedBy: "\n"), said = kind.translated?[ui.code] ?? [:]
         guard let at = lines.firstIndex(where: { own[$0] != nil }), lines.indices.contains(at + 1) else { return nil }
         func words(_ line: String) -> String { said[line] ?? permissionText(line, ui: ui) }
         return CommandWords(before: lines[..<at].map(words), does: words(lines[at]), then: words(lines[at + 1]), notes: lines[(at + 2)...].map(words), command: command)
+    }
+}
+
+extension WorkspaceClient.Block {
+    /// Decision 0303: the card for a message: to whom, what is sent, and all of a long one.
+    struct MessageWords: Equatable {
+        let title: String
+        let said: [String]
+        let whole: String?
+    }
+
+    /// Decision 0303: what stands beside the answer that allows more: what it allows, and where to take it back. `still`: what goes on asking.
+    struct AllowsMore: Equatable {
+        let more: String
+        let still: String?
+    }
+
+    func allowsMore(_ ui: WorkspaceStrings) -> AllowsMore? {
+        guard kind.promptKind == "approval", kind.options?.contains("Always approve") == true else { return nil }
+        if kind.covers != nil, let lines = kind.prompt?.components(separatedBy: "\n"), lines.count > 2 {
+            return AllowsMore(more: permissionText(lines[lines.count - 2], ui: ui), still: permissionText(lines[lines.count - 1], ui: ui))
+        }
+        let name = kind.allows ?? kind.title ?? ""
+        return AllowsMore(more: kind.persistentScope == "site" ? ui("From now on, this is allowed on \(name). To take it back, open Settings › Permissions.")
+            : ui("From now on, “\(ui.catalog(name))” is allowed. To take it back, open Settings › Permissions."), still: nil)
+    }
+
+    /// The card's words without the last two lines, which the Host writes for that answer.
+    func asked(_ text: String) -> String { kind.covers == nil ? text : text.components(separatedBy: "\n").dropLast(2).joined(separator: "\n") }
+
+    var asksForMessage: Bool { kind.promptKind == "approval" && kind.covers?.action.hasPrefix("ox.computer.send:") == true }
+
+    func messageWords(_ ui: WorkspaceStrings) -> MessageWords? {
+        guard asksForMessage, let title = kind.title, let prompt = kind.prompt else { return nil }
+        return MessageWords(title: permissionText(title, ui: ui), said: asked(prompt).components(separatedBy: "\n").map { permissionText($0, ui: ui) }, whole: kind.detail)
+    }
+}
+
+/// Decision 0303: what no longer asks since the person said so on a card, where that card was, and taking it back.
+struct WorkspaceStandingLine: View {
+    @Environment(\.workspaceStrings) private var ui
+    let line: WorkspaceClient.Standing
+    let chat: WorkspaceClient.Chat
+    let session: WorkspaceSession
+    @State private var ending = false
+
+    var body: some View {
+        let holds = chat.holds(line)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: holds ? "checkmark.shield" : "shield")
+                .foregroundStyle(holds ? Theme.allowed : Theme.workspaceSecondary).accessibilityHidden(true)
+            Text(verbatim: line.words(ui, holds: holds)).foregroundStyle(Theme.workspaceSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if holds {
+                Button {
+                    ending = true
+                    Task { await session.takeBack(line.action); ending = false }
+                } label: {
+                    Text(ui("Take back")).fontWeight(.semibold).foregroundStyle(Theme.workspaceAccent).fixedSize()
+                        .padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).disabled(ending || session.sending)
+                .padding(.vertical, -13)
+                .accessibilityIdentifier("workspace.take-back.\(line.id)")
+            }
+        }
+        .font(.footnote).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("workspace.allowed.\(line.id)")
     }
 }
 
@@ -742,7 +816,7 @@ struct WorkspaceDecisionReceipt: View {
                 if let title = kind.title { Text(verbatim: block.permissionText(title, ui: ui)).fontWeight(.medium) }
                 Text(verbatim: block.commandWords(ui)?.does ?? block.permissionText(prompt, ui: ui)).foregroundStyle(Theme.secondaryText)
                 if let answer = kind.answer {
-                    let label = kind.promptKind == "approval" ? WorkspaceClient.Chat.Approval(rawValue: answer)?.label(site: kind.persistentScope == "site", ui: ui) : nil
+                    let label = kind.promptKind == "approval" ? WorkspaceClient.Chat.Approval(rawValue: answer)?.label(site: kind.persistentScope == "site", plain: kind.covers != nil || kind.allows != nil, more: true, ui: ui) : nil
                     Label(label ?? answer, systemImage: "person.crop.circle")
                 } else { Text(verbatim: kind.resolution ?? ui("Not answered")) }
             }
@@ -904,15 +978,49 @@ struct WorkspaceDecisionCard: View {
         }
     }
 
+    @ViewBuilder private func message(_ words: WorkspaceClient.Block.MessageWords) -> some View {
+        Label(words.title, systemImage: "shield").font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.secondaryText).accessibilityAddTraits(.isHeader)
+        // Of a long message, five rows; all of it takes their place.
+        if words.whole == nil || !expanded {
+            ForEach(Array(words.said.enumerated()), id: \.offset) { _, line in
+                Text(verbatim: line).font(.body).lineLimit(words.whole == nil ? nil : 5).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        if let whole = words.whole {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 6) {
+                    Text(ui("Show all of it"))
+                    Image(systemName: "chevron.right").imageScale(.small).rotationEffect(.degrees(expanded ? 90 : 0)).accessibilityHidden(true)
+                }
+                .font(.callout).foregroundStyle(Theme.secondaryText).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress()).padding(.vertical, -10)
+            .accessibilityValue(expanded ? ui("Expanded") : ui("Collapsed")).accessibilityIdentifier("workspace.message-fold")
+            if expanded {
+                ScrollView {
+                    Text(verbatim: whole).font(.callout).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                }
+                .frame(maxHeight: 220).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityIdentifier("workspace.message-text")
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             let words = block.commandWords(ui)
+            let plain = chat.allowed != nil, more = plain ? block.allowsMore(ui) : nil
+            let sent = block.messageWords(ui)
             let titles = review.flatMap { block.publicationTitles(for: $0.source.run) }
             let spaces = SpaceRead(block.kind, ui: ui)
             if let titles, let detail = block.kind.detail, let page = review?.source.run.kind {
                 publication(titles, detail: detail, page: page)
             } else if let words {
                 command(words)
+            } else if let sent {
+                message(sent)
             } else if let spaces, let body = block.kind.prompt {
                 HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 10) {
                     Image(systemName: "shield").font(.callout).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
@@ -935,7 +1043,7 @@ struct WorkspaceDecisionCard: View {
                 Text(ui("Allow this background task?")).font(.body.weight(.medium)).accessibilityAddTraits(.isHeader)
                 WorkspaceTaskScope(description: body).accessibilityIdentifier("workspace.task-scope")
             } else {
-                Text(verbatim: block.permissionText(prompt.prompt, ui: ui)).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: block.permissionText(block.asked(prompt.prompt), ui: ui)).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
             }
             if let procedure = block.procedure {
                 VStack(alignment: .leading, spacing: 8) {
@@ -946,7 +1054,7 @@ struct WorkspaceDecisionCard: View {
                 }
                 .padding(14).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
                 .textSelection(.enabled)
-            } else if titles == nil, spaces == nil, words == nil, let detail = block.kind.detail {
+            } else if titles == nil, spaces == nil, words == nil, sent == nil, let detail = block.kind.detail {
                 Text(verbatim: detail).font(.callout).textSelection(.enabled)
             }
             let simple = block.kind.promptKind == "approval" && prompt.options == ["Approve", "Deny"]
@@ -955,12 +1063,17 @@ struct WorkspaceDecisionCard: View {
                 ForEach(Array((simple ? ["Deny", "Approve"] : prompt.options).enumerated()), id: \.offset) { index, option in
                     let approval = prompt.allowsCustomAnswer ? nil : WorkspaceClient.Chat.Approval(rawValue: option)
                     let title = block.kind.title == "Allow this background task?" && approval == .approve ? ui("Allow for this task") :
-                        spaces != nil && approval == .always ? ui("Always allow listing Spaces") :
-                        (spaces != nil || block.kind.title == "Allow one Terminal step?") && approval == .approve ? ui("Approve once") :
-                        approval?.label(site: block.kind.persistentScope == "site", ui: ui) ?? option
+                        !plain && spaces != nil && approval == .always ? ui("Always allow listing Spaces") :
+                        !plain && (spaces != nil || block.kind.title == "Allow one Terminal step?") && approval == .approve ? ui("Approve once") :
+                        approval?.label(site: block.kind.persistentScope == "site", plain: plain, more: more != nil || block.kind.title == "Allow one Terminal step?", ui: ui) ?? option
+                    let beside = approval == .always ? more?.more : nil
                     Button { Task { await session.respond(to: chat, option: option, review: review) } } label: {
-                        Text(verbatim: title).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                            .font(.body.weight(.medium)).padding(.vertical, 10).padding(.horizontal, 14)
+                        VStack(spacing: 3) {
+                            Text(verbatim: title).font(.body.weight(.medium))
+                            if let beside { Text(verbatim: beside).font(.footnote).foregroundStyle(Theme.secondaryText) }
+                        }
+                            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 10).padding(.horizontal, 14)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .foregroundStyle(approval == .approve || approval == .once ? Color.workspaceBackground : Theme.text)
                             .background(approval == .approve || approval == .once ? Theme.text : Color.workspaceBackground,
@@ -968,9 +1081,13 @@ struct WorkspaceDecisionCard: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress())
-                    .accessibilityHint(block.scopedPermission ? block.permissionText(block.kind.prompt ?? "", ui: ui) : "")
+                    .accessibilityLabel(title)
+                    .accessibilityHint(beside ?? (block.scopedPermission ? block.permissionText(block.kind.prompt ?? "", ui: ui) : ""))
                     .accessibilityIdentifier(simple ? "workspace.\(option.lowercased())" : "workspace.option.\(index)")
                 }
+            }
+            if let still = more?.still {
+                Text(verbatim: still).font(.footnote).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
             }
             if prompt.allowsCustomAnswer {
                 HStack {

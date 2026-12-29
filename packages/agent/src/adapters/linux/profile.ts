@@ -182,6 +182,8 @@ export interface LinuxProfileOptions {
   /** Decision 0073: follow-throughs wait 24 hours when no limit is given, carry on once a wait lapses, and record the final step the person asked for. */
   /** Decision 0093: the computer-use act tool says what the Host asks before with OPENOX_COMPUTER_TRUST. */
   computerTrust?: boolean;
+  /** Decision 0303: the card for a message lets the person allow more of them, in the chat or everywhere. */
+  messageGrants?: boolean;
   /** Decision 0299: the newest line of the Host's whose button still waits to be pressed. */
   openNotice?(): Promise<OpenNotice | undefined> | undefined;
   followThroughUntilDone?: boolean;
@@ -450,7 +452,7 @@ export class LinuxProfile {
     this.state = join(options.directory, "state");
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
-    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, desktopProgress: options.desktopProgress === true, watchPreflight: options.watchPreflight === true, taskGrants: options.taskGrants === true, ownSteps: options.ownSteps === true, computerTrust: options.computerTrust === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true, quietSteps: options.clearStatus === true });
+    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, desktopProgress: options.desktopProgress === true, watchPreflight: options.watchPreflight === true, taskGrants: options.taskGrants === true, ownSteps: options.ownSteps === true, computerTrust: options.computerTrust === true, messageGrants: options.messageGrants === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true, quietSteps: options.clearStatus === true });
     this.workerOnly = options.taskGrants && !options.planning ? ["ox.schedule.event", "ox.todo.create", "ox.todo.list", "ox.goal.list"] : [];
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions,
       ...options.personalLearning ? learningDirectFunctions : [],
@@ -1586,7 +1588,7 @@ export class LinuxProfile {
 
   private async invoke(id: number, name: string, args: unknown, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>, execution: ExecutionBudget, dispatch: ScriptCall, requestID: string) {
     if (this.options.clearTools) args = withAliases(name, args);
-    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true, computerTrust: this.options.computerTrust === true, nonblockingHandoffs: this.options.nonblockingHandoffs === true,
+    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true, computerTrust: this.options.computerTrust === true, messageGrants: this.options.messageGrants === true, nonblockingHandoffs: this.options.nonblockingHandoffs === true,
       desktopProgress: this.options.desktopProgress === true, watchPreflight: this.options.watchPreflight === true, taskGrants: this.options.taskGrants === true, ownSteps: this.options.ownSteps === true, clearTools: this.options.clearTools === true });
     if (this.options.browserJobs && this.live(id).evidenceMode === "act") {
       if (fn === "ox.web.browser.executeScript") throw new OxError("permission_denied", "Browser jobs do not run raw page scripts. Use ox.web.browser.interact to click, type, select or press, and ox.web.browser.readText or getPageState to read the page.");
@@ -1681,7 +1683,7 @@ export class LinuxProfile {
     if (live.prompt) throw new OxError("conflict", "Another request is already waiting for the user", "Wait for the pending request before asking again.");
     const options = request.kind === "choice" ? request.options : request.kind === "approval" ? [...(request.options ?? approvalOptions)] : [];
     const details = request.kind === "choice" ? { kind: "choice" as const } : request.kind === "approval" ? { kind: "approval" as const, title: request.title,
-      ...(request.detail ? { detail: request.detail } : {}), ...(request.translated ? { translated: request.translated } : {}), ...(request.persistentScope ? { persistentScope: request.persistentScope } : {}),
+      ...(request.detail ? { detail: request.detail } : {}), ...(request.translated ? { translated: request.translated } : {}), ...(request.covers ? { covers: request.covers } : {}), ...(request.allows ? { allows: request.allows } : {}), ...(request.persistentScope ? { persistentScope: request.persistentScope } : {}),
       // Decision 0105 (step 3, 3c): with the gate, the action it approves and whether approving writes a permission, kept with its step, so the Host decides
       // again whether a device may answer it once it no longer waits.
       ...(this.options.offlineCards || request.grants || request.action === folderRequestAction || request.action === windowImageAction

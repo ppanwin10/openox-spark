@@ -1177,6 +1177,20 @@ final class WorkspaceSession {
         }
     }
 
+    /// Decision 0303: what was allowed on a card asks again from now on.
+    func takeBack(_ action: String) async {
+        guard current, let client else { return }
+        do {
+            try await client.takeBack(action)
+            guard current else { return }
+            approvalRevision += 1
+            if chatID != nil { chatRequest += 1 }
+        } catch {
+            accessFailed(error, from: client)
+            if current { notice = WorkspaceStrings.failure(error) }
+        }
+    }
+
     func markRead(_ id: Int) async {
         guard !Task.isCancelled, current, page == nil, sourceWindow == nil, id == chatID, chat?.summary.unread == true, let client else { return }
         do {
@@ -1369,7 +1383,9 @@ final class WorkspaceSession {
                         }
                         await refreshUpdateCounts(client)
                     }
-                case "approvalHistory": approvalRevision += 1
+                case "approvalHistory":
+                    approvalRevision += 1
+                    if chat?.allowed != nil, chat?.busy == false, !sending, !loading, page == nil { chatRequest += 1 }
                 case "todos", "schedules":
                     panelRevision += 1
                     taskRevision += 1

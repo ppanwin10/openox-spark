@@ -80,6 +80,13 @@ extension WorkspaceClient {
         var recorded: Bool { !listed.isEmpty || !decisions.isEmpty || record.contains { $0.said != nil } }
         func holds(remark source: String?) -> Bool { source != nil && record.contains { $0.said?.source == source } }
         var tasks: [Step.CreatedTask] { steps.compactMap(\.created) }
+        /// Decision 0303: what the person allowed on this request's cards from then on. It stays where the card was, whether the steps are shown or not.
+        var standing: [Standing] {
+            decisions.compactMap { block in
+                guard let covers = block.kind.covers, block.kind.answer.flatMap(Chat.Approval.init) == .always else { return nil }
+                return Standing(id: block.id, action: covers.action, app: covers.app, place: covers.place)
+            }
+        }
 
         var replyText: String {
             body.compactMap { block -> String? in
@@ -87,6 +94,21 @@ extension WorkspaceClient {
                       let text = block.kind.items?.first?.text, !text.isEmpty else { return nil }
                 return text
             }.joined(separator: "\n\n")
+        }
+    }
+
+    /// Decision 0303: a permission the person gave on a card: messages to an app (or to a program in it) or commands in a terminal.
+    nonisolated struct Standing: Identifiable, Equatable, Sendable {
+        let id, action, app: String
+        let place: String?
+        var commands: Bool { action == "ox.computer.terminal" }
+
+        static func name(_ app: String, in place: String?, _ ui: WorkspaceStrings) -> String { place.map { ui(LocalizedStringResource("standing.place", defaultValue: "\(app) in \($0)")) } ?? app }
+
+        func words(_ ui: WorkspaceStrings, holds: Bool) -> String {
+            if commands { return holds ? ui("Commands in a terminal no longer ask") : ui("Taken back. Commands in a terminal ask again") }
+            let name = Self.name(app, in: place, ui)
+            return holds ? ui("Messages to \(name) no longer ask") : ui("Taken back. Messages to \(name) ask again")
         }
     }
 
@@ -555,6 +577,12 @@ extension WorkspaceClient.Chat {
         return result
     }
 
+    /// Whether what was allowed on a card is still so. Allowed again after it was taken back, only the newest line can be in force.
+    nonisolated func holds(_ line: WorkspaceClient.Standing) -> Bool {
+        guard allowed?.contains(line.action) == true else { return false }
+        return requests.flatMap(\.standing).last { $0.action == line.action }?.id == line.id
+    }
+
     nonisolated func target(for block: WorkspaceClient.Block) -> WorkspaceClient.MessageTarget? {
         let source = block.fromPerson ? block.kind.source : block.kind.items?.count == 1 ? block.kind.items?.first?.source : nil
         guard let source, let target = messageActions?.targets[source],
@@ -623,8 +651,13 @@ extension WorkspaceClient.Chat {
         case chat = "Approve for this chat", always = "Always approve", myself = "I'll do it myself"
         case takeOver = "I'll do it", cancel = "Cancel"
 
-        func label(site: Bool, ui: WorkspaceStrings) -> String {
+        /// `plain`: on a card with at most one answer that allows more than this once (decision 0303). `more`: it has that one.
+        func label(site: Bool, plain: Bool = false, more: Bool = false, ui: WorkspaceStrings) -> String {
             switch self {
+            case .approve where plain && !more: ui("Allow")
+            case .approve where plain, .once where plain: ui("Allow once")
+            case .always where plain: ui("Always allow this kind")
+            case .deny where plain: ui("Don’t allow")
             case .approve: ui("Approve")
             case .deny: ui("Deny")
             case .once: ui("Approve once")
@@ -662,5 +695,30 @@ extension WorkspaceClient.Block.Kind.Skills {
             default: return several ? ui("Used skills: \(names)") : ui("Used skill: \(names)")
             }
         }
+    }
+}
+
+extension WorkspaceClient {
+    /// Decision 0303: everything that no longer asks because the person said so on a card. Nil where the Host doesn't know it.
+    nonisolated struct StandingPermission: Decodable, Identifiable, Equatable, Sendable {
+        let action: String
+        let app, place: String?
+        var id: String { action }
+
+        func what(_ ui: WorkspaceStrings) -> String {
+            action == "ox.computer.terminal" ? ui("Commands in a terminal") : ui("Messages to \(Standing.name(app ?? action, in: place, ui))")
+        }
+    }
+
+    nonisolated func standingPermissions() async throws -> [StandingPermission]? {
+        struct Reply: Decodable { let allowed: [StandingPermission] }
+        do { return try await (get("approvals/allowed") as Reply).allowed }
+        catch let failure as ComputerAPI.Failure where failure.status == 404 { return nil }
+    }
+
+    /// It asks again, in every chat.
+    nonisolated func takeBack(_ action: String) async throws {
+        struct Reply: Decodable { let ended: Int }
+        let _: Reply = try await write("DELETE", "approvals/allowed?action=\(ComputerAPI.segment(action))", [String: String]())
     }
 }

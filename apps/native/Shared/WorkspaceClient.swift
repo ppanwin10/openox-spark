@@ -209,6 +209,10 @@ nonisolated struct WorkspaceClient: Sendable {
             let modelIssue: String?
             let promptKind, promptId, prompt, title, detail, persistentScope, answer, resolution: String?
             let translated: [String: [String: String]]?
+            /// Decision 0303: what the answer of a card that allows more is about: messages to an app, or to a program in one, or commands in a terminal; `allows` names any other permission.
+            struct Covers: Decodable, Equatable, Sendable { let action, app: String; let place: String? }
+            let covers: Covers?
+            let allows: String?
             let options: [String]?
             let secure: Bool?
         }
@@ -293,6 +297,8 @@ nonisolated struct WorkspaceClient: Sendable {
         let pendingPrompt: Prompt?
         let proactive: ChatEvents?
         let messageActions: MessageActions?
+        /// Decision 0303: what no longer asks since the person said so on a card. Nil where the Host doesn't have it, and its cards have their earlier answers.
+        let allowed: [String]?
         let nativeBranches, nativeReruns: TurnOffer?
         let nativeReplies: Bool?
         var queued: [Queued]?

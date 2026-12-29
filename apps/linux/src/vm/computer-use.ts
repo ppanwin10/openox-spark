@@ -12,12 +12,15 @@ import { alwaysApproveAnswer, approvalAnswer, Approvals, putThere, recordApprova
 import { commitLabel, secretField } from "./browser/session";
 import { Brought, passing, standing } from "./brought";
 import type { ComputerRun, VMFactory } from "./context";
-import { desktopProgressEnabled } from "../config";
+import { desktopProgressEnabled, messageGrantsEnabled } from "../config";
 import { blockerOf, desktopView, FollowThroughRuns, noticeBody, sameEnding, sameTerminal, terminalView, type Blocker, type FollowNotice } from "./follow-through";
 import { gitRuns, remotesOf } from "./git-remotes";
 import { alsoRuns, calledIn, effectOf, leftBy, partsIn, runsProjectCode, type Reading } from "./shell-line";
 import { fromBang, fromHistory, onlyAnswers, risky, weighty } from "./terminal-lines";
 import { shellAt, shells } from "./terminal-place";
+import { isMail } from "./mail-programs";
+import { endings, OwnWords, type Judged, type Moment } from "./own-words";
+import { agentPrograms, boxIn, holds, isMessage, programIn, programName, sendKeys, sendsIn, saysProgram, showsAnother, titleEnd, type Program } from "./terminal-programs";
 import { afterPrompt, afterShell, asksHere, atPrompt, heldLine, isTerminalName, joinsDraft, questionOf, shellLine } from "./terminal-screen";
 import { acceptsImages } from "./web/attach";
 
@@ -34,7 +37,7 @@ type Interrupted = { stopped: true } | { paused: true };
 type Category = "delete" | "terminal" | "settings" | "install" | "trash";
 type Verdict = "allow" | "ask" | "block" | "outside" | "unknown";
 
-const limits = { elements: 150, label: 200, value: 1_000, terminal: 4_000, outline: 36_000, screenshot: 5_000_000,
+const limits = { elements: 150, label: 200, value: 1_000, terminal: 4_000, /** Letters in a message box; a text that is longer is a document. */ message: 4_000, outline: 36_000, screenshot: 5_000_000,
   /** Decision 0300: a window read behind the person's work, from its start and its end, and a terminal's text with what has scrolled away. */ behind: 300, earlier: 20_000 };
 const quiet = 1_500;
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -96,19 +99,49 @@ export const computerPermissions: { id: `ox.computer.${Category}`; label: string
 ];
 /** Decision 0297: a final step that only sends words to someone. Money, orders, deleting, publishing and the like ask each time; what stands in quotes is the message itself. */
 const sendsWords = /\b(?:send|reply|message|answer|tell)\b|发(?![布表现生起票货动明展红])|回复|告诉|转告/i;
+/** Decision 0303: the same in other words: queued for someone, handed or passed on. */
+const passesOn = /\b(?:queue|hand|pass)\b|排(?:给|进)|交给|转给|传给|递给|转达|传达/i;
 const morethanWords = /[$€£¥￥₹]|\b(?:pay|payment|buy|purchase|order|book|booking|reserve|checkout|subscribe|donate|tip|cash|money|gift|envelope|transfer|wire|refund|delete|erase|remove|post|publish|tweet|submit|sign|apply|accept|agree|confirm|install|trade|sell|withdraw|bid|invite|share|upload|file|photo|location|password|passcode|code)\b|付款|支付|购买|买单|下单|订购|预订|预约|订阅|转账|红包|打赏|捐款|退款|删除|清空|移除|发布|发表|提交|签署|同意|接受|确认|安装|上传|分享|文件|照片|定位|密码|验证码/i;
 /** An amount of money that names no sign of it. */
 const amounts = /\b(?:usd|eur|gbp|jpy|cny|rmb|cad|aud|chf|hkd|krw|inr|sgd|twd|mxn|brl|btc|eth|usdt|usdc|dollars?|bucks?|euros?|pounds?|yen|yuan|cents?)\b|\d\s*(?:元|块|角|美元|美金|欧元|英镑|日元|港币|人民币)/i;
 /** A browser is any site, so a longer answer there would cover them all. */
-const browsers = /^(?:com\.apple\.Safari|com\.google\.Chrome|org\.chromium|org\.mozilla|com\.microsoft\.edgemac|company\.thebrowser|com\.brave|com\.operasoftware|com\.vivaldi|com\.duckduckgo|com\.kagi|com\.openai\.atlas|ai\.perplexity|net\.imput)/i;
-const onlySends = (step: string, ...labels: string[]) => { const plain = step.replace(/"[^"]*"|“[^”]*”|「[^」]*」/g, " "); return sendsWords.test(plain) && ![plain, ...labels].some(text => morethanWords.test(text) || amounts.test(text)); };
+const browsers = /^(?:com\.apple\.Safari|com\.google\.Chrome|org\.chromium|org\.mozilla|com\.microsoft\.edgemac|company\.thebrowser|com\.brave|com\.operasoftware|com\.vivaldi|com\.duckduckgo|com\.kagi|com\.openai\.atlas|ai\.perplexity|net\.imput|app\.zen-browser|org\.torproject|net\.waterfox|io\.gitlab\.librewolf|com\.sigmaos|ru\.yandex\.desktop|com\.naver\.Whale)/i;
+const onlySends = (step: string, ...labels: string[]) => { const plain = step.replace(/"[^"]*"|“[^”]*”|「[^」]*」/g, " "); return (sendsWords.test(plain) || messageGrantsEnabled() && passesOn.test(plain)) && ![plain, ...labels].some(text => morethanWords.test(text) || amounts.test(text)); };
 const grantNote = (grant: string, app: string) => grant === "ox.computer.terminal" ? "Always approve covers commands in a terminal. Deleting, acting as administrator and sending things out still ask. You can change it in Permissions."
   : `Always approve covers only messages sent in ${app}. You can change it in Permissions.`;
+/** Decision 0303: whom a message goes to, with the permission that would let the assistant write there. */
+type To = { action: string; app: string; place?: string };
+/** What the assistant typed into the box of an agent's program (decision 0303): all of it since the box was last sent or cleared. `fresh`: nothing stood there before. */
+type Typed = Moment & { pid: number; at: number; pieces: string[]; fresh: boolean };
+type AgentBox = { program: Program; text: string; fresh: boolean; expects: { box: string; end: string }; /** The words are typed with their own Return, so they don't stand there before. */ typing?: true };
+/** What the Mac app has to find there right before the key or the click: the box of an agent's program under its window's title, or what the assistant has typed. */
+type Expects = { box: string; end: string } | { drafts: string[]; boxes?: string };
+/** The button for sending, as it is called in other languages than English. */
+const sendLabel = /^(?:发送|傳送|寄出|送信|보내기|senden|envoyer|enviar|invia|verzenden|skicka|wyślij|отправить|gönder)(?:$|[\s(（,，])/i;
+/** What has the keyboard and is no box: Return presses it, or goes on in it. */
+const noBox = /^AX(?:Button|Link|List|Outline|Table|Row|Cell|Grid|Menu\w*|PopUpButton|CheckBox|Radio\w+|Image|Tab\w*|Slider|DisclosureTriangle|Toolbar)$/;
+/** Why a card for a message offers no longer answer. */
+const holdsMore = "The message box may also hold something that OpenOx didn't put there.", holdsMoreZh = "输入框里可能还有不是 OpenOx 放进去的内容。";
+const cannotRead = "OpenOx can't read the message box of this app, so it asks each time.", cannotReadZh = "OpenOx 读不到这个 app 的输入框，所以每次都会问。";
+/** Decision 0303: the last two lines of a card with an answer that allows more: what it allows and where to take it back, which stands beside that answer, and what goes on asking. */
+const allowsMore = (what: string, still: string, zh: { what: string; still: string }) => {
+  const more = `From now on, ${what} are allowed in every chat. To take it back, choose “Take back” in the chat, or tap the avatar and open Approvals.`;
+  return { lines: [more, still], translated: { [more]: `以后${zh.what}都允许，所有对话都算。想收回，点聊天里的“收回”，或点头像打开“审批”。`, [still]: zh.still } };
+};
+/** The card for a message, in the Host's words. */
+const messageWords = ({ app, place }: To) => {
+  const name = place ? `${app} in ${place}` : app, zh = place ? `${place} 里的 ${app}` : app, title = `Send a message to ${name}`;
+  const more = allowsMore(`messages to ${name}`, "Paying, deleting, passwords and system settings ask every time.", { what: `给 ${zh} 发消息`, still: "付款、删除、密码和系统设置每次都会问。" });
+  return { title, more: more.lines, translated: { "zh-Hans": { [holdsMore]: holdsMoreZh, [cannotRead]: cannotReadZh, [title]: `发消息给 ${zh}`, ...more.translated } } };
+};
+const commandsMore = allowsMore("commands in a terminal", "Deleting, installing, changing settings, acting as administrator and sending things out ask every time.",
+  { what: "在终端里运行命令", still: "删除、安装、改设置、用管理员身份运行和向外发送每次都会问。" });
 /** Decision 0298: a line that stands at a shell's prompt, and what it would do there. On a card, `words` say it in one sentence with what follows from it, the command itself is folded, and approving
  * covers the same (`covers`) for the rest of the request. */
 type ShellStep = { text: string; reading: Reading; tty: string; /** Not there before it. */ makes: { paths: string[]; simulators: string[] } };
 type Plain = { words: { does: string; then: string; zh: { does: string; then: string } }; command: string; covers?: string };
 const coversMore = "Approving it covers more of the same in this request.", coversMoreZh = "批准后，这次请求里同样的操作不再问。";
+const coversSame = "Allowing it covers more of the same in this request.", coversSameZh = "允许后，这次请求里同样的操作不再问。";
 const coversJudged = "Always approve covers commands in a terminal. Deleting, installing, changing settings, acting as administrator and sending things out still ask. You can change it in Permissions.",
   coversJudgedZh = "选“始终批准”后，在终端里运行命令不再询问；删除、安装、改设置、用管理员身份运行和向外发送仍会问你。可以在“权限”里更改。";
 const onlyLooked = { does: "Run a command that only looks.", then: "It changes nothing.", zh: { does: "运行一条只查看的命令。", then: "不会改动任何东西。" } };
@@ -132,6 +165,8 @@ const controlOf = (key: string) => { const { base, mods } = combo(key); return m
 const runKey = (key: string) => combo(key).base === "Enter" || ["m", "j", "o"].includes(controlOf(key) ?? "");
 // ⌃[ is Escape; ⌘. is Terminal's Break, as ⌃C.
 const stopKey = (key: string) => combo(key).base === "Escape" || ["c", "d", "z", "\\", "["].includes(controlOf(key) ?? "") || only(key, ".", "ControlOrMeta");
+/** A mail program's own keys for sending. */
+const mailSends = (app: App, key: string) => { const { base, mods } = combo(key); return isMail(app.bundleID) && mods.has("ControlOrMeta") && (base === "Enter" || mods.has("Shift") && (base.toLowerCase() === "d" || /superhuman/i.test(app.bundleID) && base.toLowerCase() === "z")); };
 const closeKey = (key: string) => only(key, "w", "ControlOrMeta") || only(key, "w", "ControlOrMeta", "Shift") || only(key, "w", "ControlOrMeta", "Alt");
 const quitKey = (key: string) => only(key, "q", "ControlOrMeta");
 // Pasted text can run: lines pasted into a shell without bracketed paste, or into a program reading its input, run as they arrive.
@@ -162,10 +197,12 @@ const navigationButton = /(?:…|\.\.\.)$|^(?:back|cancel|close|done|返回|取�
 const searching = (element: Element | undefined) => !!element && (element.role === "AXSearchField" || /^(?:search|搜索)$/i.test(element.label.trim()));
 
 type TerminalStep = "run" | "stop" | "close" | "quit" | "paste" | "key";
-/** Decision 0093: what of a step in a terminal runs or stops something there; nothing else in a terminal asks. */
-function terminalStep(action: string, key: string, typed: string, subject: Element | undefined): TerminalStep | undefined {
+/** Decision 0093: what of a step in a terminal runs or stops something there; nothing else in a terminal asks. `program`: the agent's program in front, as last seen, in which other keys than Return may send too (decision 0303). */
+function terminalStep(action: string, key: string, typed: string, subject: Element | undefined, program?: Program): TerminalStep | undefined {
+  const sends = (pressed: string) => !!program && sendsIn(program, pressed);
   if (action === "press") {
-    if (runKey(key)) return "run";
+    // ⌃I is the same byte as Tab.
+    if (runKey(key) || messageGrantsEnabled() && controlOf(key) === "q" || sends(controlOf(key) === "i" ? "Tab" : key)) return "run";
     if (stopKey(key)) return "stop";
     if (closeKey(key)) return "close";
     if (quitKey(key)) return "quit";
@@ -173,12 +210,14 @@ function terminalStep(action: string, key: string, typed: string, subject: Eleme
     const control = controlOf(key);
     return control !== undefined && !editingControls.has(control) ? "key" : undefined;
   }
-  if (action === "type") return lineBreaks.test(typed) ? "run" : undefined;
+  if (action === "type") return lineBreaks.test(typed) || typed.includes("\t") && sends("Tab") ? "run" : undefined;
   if (!["click", "double_click"].includes(action)) return undefined;
   const label = subject?.label.trim() ?? "";
   return stopLabel.test(label) ? "stop" : runLabel.test(label) ? "run" : pasteLabel.test(label) ? "paste" : undefined;
 }
 
+/** Those, where a tab sends as Return does. */
+const moreControls = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]/;
 // Decision 0093: control characters other than Return's (CR, LF), and tabs: they move the cursor, edit the line or complete it in ways the Host can't see.
 const otherControls = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029\t]/;
 // Decision 0093: words that make a command wait for more when they come first (compound commands, zsh's loops), and words that may come before them.
@@ -272,12 +311,12 @@ function settingsChange(action: string, key: string, subject: Element | undefine
 }
 
 /** Decision 0093: the kind of a step with OPENOX_COMPUTER_TRUST: only what's critical has one. `alert`: Finder may be asking whether to delete for good. */
-function trustCategory(action: string, key: string, typed: string, subject: Element | undefined, app: App | null, drop: Element | undefined, alert = false): Category | undefined {
+function trustCategory(action: string, key: string, typed: string, subject: Element | undefined, app: App | null, drop: Element | undefined, alert = false, program?: Program): Category | undefined {
   const parts = key.split("+"), base = parts.at(-1)!;
   const opens = action === "double_click" || action === "press" && ["Enter", "ControlOrMeta+o", "ControlOrMeta+ArrowDown"].includes(key);
   if (isInstaller(app) || opens && packageFile.test(subject?.label ?? "")) return "install";
   if (isSettings(app)) return settingsChange(action, key, subject) ? "settings" : undefined;
-  if (isTerminal(app)) return terminalStep(action, key, typed, subject) ? "terminal" : undefined;
+  if (isTerminal(app)) return terminalStep(action, key, typed, subject, program) ? "terminal" : undefined;
   if (action === "drag" && trashLabel.test(drop?.label ?? "")) return "trash";
   if (app?.bundleID !== "com.apple.finder") return undefined;
   const label = subject?.label.trim() ?? "";
@@ -290,10 +329,10 @@ function trustCategory(action: string, key: string, typed: string, subject: Elem
 /** Decision 0093: a card's two lines with OPENOX_COMPUTER_TRUST: what the step does, then the step. A command shows only what the Host knows is on its line:
  * all of it, or (not knowing what was there before) what the agent typed at its end. */
 function trustLines(kind: Category, action: string, key: string, typed: string, subject: Element | undefined, app: Named | null, line: Line,
-  trash: boolean): [string, string] {
+  trash: boolean, program?: Program): [string, string] {
   const step = stepLine(action, subject, key, typed, trash);
   if (kind !== "terminal") return [trustReasons[kind], step];
-  switch (terminalStep(action, key, typed, subject)) {
+  switch (terminalStep(action, key, typed, subject, program)) {
     case "run": {
       if (action !== "type" && action !== "press") return ["Run a command", step];
       // Everything up to the typed text's last line break runs (each line a command, shown with ↵); what follows stays on the line.
@@ -402,6 +441,8 @@ export const computerUseModule: VMFactory = context => {
     front = unknownFront();
     focused = undefined;
     cardAnswered = false;
+    // Stopping at the Mac is a No to all that this chat has typed and not sent, whatever the assistant is doing by then.
+    task.stopped.addEventListener("abort", () => letGo({ chat: task.conversation }), { once: true });
   };
   /** Decision 0057: a follow-through's quiet check may look (observe, open an app) but not act; its final step runs in the chat like the user's own turn. */
   const allowed = async (call: FunctionCall, op: "observe" | "open_app" | "act") => {
@@ -545,7 +586,10 @@ export const computerUseModule: VMFactory = context => {
             : `Someone is using the mouse or keyboard on ${host}. When you're done, choose Continue and OpenOx looks at the screen again before its next step.` }, undefined, agent ? handBack : undefined);
       log(call, "paused", app, ` by=${by} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
       if (task.stopped.aborted) return halted(call, task);
-      if (answer.kind !== "answer") throw new OxError("cancelled", "The user stopped this computer task. Nothing more was sent.", "Stop. Don't use the computer again unless the user asks.");
+      if (answer.kind !== "answer") {
+        letGo({ chat: call.conversationId });
+        throw new OxError("cancelled", "The user stopped this computer task. Nothing more was sent.", "Stop. Don't use the computer again unless the user asks.");
+      }
       // Decision 0092: handing back ends control on any device still holding it (it goes back to watching), so the agent can go on.
       if (agent) computer.endControl();
       if (agent && call.handedOff !== undefined) task.resuming = Date.now();
@@ -810,6 +854,12 @@ export const computerUseModule: VMFactory = context => {
     throw new OxError("permission_denied", `${permissionOf(kind).label} is set to Block on ${host}, so nothing was done.`,
       "Tell the user. They can change it in Settings › Permissions › Computer.");
   };
+  /** Decision 0303: the person has set messages there to Deny. */
+  const refuseMessage = async (call: FunctionCall, action: string, title: string, app: Named): Promise<never> => {
+    await recordApproval(call, "ox.computer.act", "blockedByPolicy", "action", undefined, undefined, title);
+    log(call, "refused", app, ` permission=${action}`);
+    throw new OxError("permission_denied", `${title} is set to Deny, so nothing was sent.`, "Tell the user in one sentence. They set that themselves in Settings › Permissions › Computer, and can change it there.");
+  };
   const enforce = async (call: FunctionCall, computer: Computer, apps: (Named | null)[]) => {
     let asking: Named | undefined;
     for (const app of apps) {
@@ -842,15 +892,19 @@ export const computerUseModule: VMFactory = context => {
     computer.recordAgent(call.conversationId, app, "handoff");
     return result;
   };
-  const confirm = async (call: FunctionCall, task: AgentTask, app: Named | null, lines: string[], action: string, reason: string | undefined, handable: boolean, grant?: string, plain?: Plain) => {
-    const where = app?.name ?? "the app in front", covers = plain?.covers;
-    const answer = await ask(call, task, { kind: "approval", title: `Confirm in ${where}`, body: [...lines, ...grant ? [plain ? coversJudged : grantNote(grant, where)] : covers ? [coversMore] : []].join("\n"),
-      ...plain ? { detail: plain.command, translated: { "zh-Hans": { [plain.words.does]: plain.words.zh.does, [plain.words.then]: plain.words.zh.then, [coversMore]: coversMoreZh, [coversJudged]: coversJudgedZh } } } : {},
-      options: [covers ? "Approve" : "Approve once", ...grant ? ["Approve for this task", alwaysApproveAnswer] : [], ...handable ? ["I'll do it myself"] : [], "Deny"] }, action);
+  const confirm = async (call: FunctionCall, task: AgentTask, app: Named | null, lines: string[], action: string, reason: string | undefined, handable: boolean, grant?: string, plain?: Plain, to?: To, whole?: string) => {
+    const where = app?.name ?? "the app in front", covers = plain?.covers, message = to && messageWords(to), label = message?.title, one = messageGrantsEnabled(), same = one ? coversSame : coversMore;
+    const more = !grant ? covers ? [same] : [] : message ? message.more : one ? commandsMore.lines : [plain ? coversJudged : grantNote(grant, where)];
+    const answer = await ask(call, task, { kind: "approval", title: message?.title ?? `Confirm in ${where}`, body: [...lines, ...more].join("\n"),
+      ...message ? { translated: message.translated, ...whole ? { detail: whole } : {} } : one && !plain && (grant || lines.includes(holdsMore)) ? { translated: { "zh-Hans": { ...commandsMore.translated, [holdsMore]: holdsMoreZh } } } : {},
+      ...grant && one ? { covers: message ? { ...to! } : { action: grant, app: where } } : {},
+      ...plain ? { detail: plain.command, translated: { "zh-Hans": { [plain.words.does]: plain.words.zh.does, [plain.words.then]: plain.words.zh.then, [coversMore]: coversMoreZh, [coversSame]: coversSameZh, [coversJudged]: coversJudgedZh, ...commandsMore.translated } } } : {},
+      // Where nothing longer can be offered, the person may do it themselves.
+      options: [covers ? "Approve" : "Approve once", ...grant ? [...one ? [] : ["Approve for this task"], alwaysApproveAnswer] : [], ...handable && !(grant && one) ? ["I'll do it myself"] : [], "Deny"] }, action);
     log(call, reason ? "ask" : "commit", app, `${reason ? ` reason=${reason}` : ""} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
-    if (task.stopped.aborted) { await recordApproval(call, action, "cancelled", "once"); return halted(call, task); }
+    if (task.stopped.aborted) { await recordApproval(call, action, "cancelled", "once", undefined, undefined, label); return halted(call, task); }
     if (answer.kind !== "answer") {
-      await recordApproval(call, action, "cancelled", "once");
+      await recordApproval(call, action, "cancelled", "once", undefined, undefined, label);
       throw new OxError("cancelled", `The step was cancelled. Nothing was sent to ${where}.`, "Stop. Do not repeat it unless the user asks.");
     }
     if (grant && answer.text === "Approve for this task" || covers && answer.text === "Approve") {
@@ -859,14 +913,15 @@ export const computerUseModule: VMFactory = context => {
       return "approved" as const;
     }
     if (grant && answer.text === alwaysApproveAnswer) {
-      await approvals.set(grant, "allow");
-      await recordApproval(call, action, "alwaysApproved", "action");
+      if (one) await approvals.allowFromCard(grant); else await approvals.set(grant, "allow");
+      await recordApproval(call, action, "alwaysApproved", "action", undefined, undefined, label);
+      if (one) context.emit({ type: "approvalHistory" });
       return "approved" as const;
     }
-    await recordApproval(call, action, answer.text === "Approve once" ? "approved" : "denied", "once");
+    await recordApproval(call, action, answer.text === "Approve once" ? "approved" : "denied", "once", undefined, undefined, label);
     if (answer.text === "Approve once") return "approved" as const;
     if (handable && answer.text === "I'll do it myself") return "handover" as const;
-    throw new OxError("permission_denied", `The user declined this step. Nothing was sent to ${where}.`, "Stop this step. Do not retry it unless the user asks.");
+    throw new OxError("permission_denied", `The user declined this step. Nothing was sent to ${where}.`, `Stop this step. Do not retry it unless the user asks.${message ? " What you typed still stands in the message box: take it out, unless something of the person's is there too." : ""}`);
   };
   const at = (point: Point, conversation: number) => latest?.conversation !== conversation ? undefined : [...latest.elements.values()]
     .filter(item => point.x >= item.x && point.x <= item.x + item.width && point.y >= item.y && point.y <= item.y + item.height)
@@ -1135,11 +1190,103 @@ export const computerUseModule: VMFactory = context => {
     return { typed: JSON.stringify([windowOf(result.data.window)?.title.replace(/^\(\d+\)\s*/, ""), ...fields.map(item => item.value ?? "")]), shown: all ? rest.map(item => `${item.role} ${item.label} ${item.value ?? ""}`).join("\n") : "" };
   };
   /** What Terminal's front window shows at this moment, for the Host's own checks before Return; undefined where this Mac can't say. */
-  const shownNow = async (call: FunctionCall, computer: Computer, app: App) => {
+  const shownNow = async (call: FunctionCall, computer: Computer, app: App) => (await frontTerminal(call, computer, app))?.text;
+  const frontTerminal = async (call: FunctionCall, computer: Computer, app: App) => {
     if (app.bundleID !== "com.apple.Terminal" || !computer.readsInBackground || !visibleTerminalEnabled()) return undefined;
-    const result = await call.untimed(() => computer.command("look", { app: app.bundleID, maxElements: 60, visibleTerminal: true }, undefined, call.signal));
-    const areas = (result.ok && isObject(result.data) && Array.isArray(result.data.elements) ? result.data.elements : []).map(raw => elementOf(raw, app)).filter(item => item?.terminalText && item.terminalText !== "unavailable");
-    return areas.length === 1 ? areas[0]!.value : undefined;
+    // While a program writes, its text may change just as it is read, so a look that fails is taken again.
+    for (const wait of [0, 150, 300]) {
+      if (wait) await Bun.sleep(wait);
+      const result = await call.untimed(() => computer.command("look", { app: app.bundleID, maxElements: 60, visibleTerminal: true }, undefined, call.signal));
+      const data = result.ok && isObject(result.data) ? result.data : {}, areas = (Array.isArray(data.elements) ? data.elements : []).map(raw => elementOf(raw, app)).filter(item => item?.terminalText && item.terminalText !== "unavailable");
+      // Of a full screen the text comes without its rules; what stands at its foot comes as it is.
+      const whole = (Array.isArray(data.elements) ? data.elements : []).find(raw => isObject(raw) && raw.id === areas[0]?.id), foot = isObject(whole) && typeof whole.foot === "string" ? whole.foot.slice(-limits.terminal) : undefined;
+      if (areas.length === 1 && areas[0]!.value !== undefined) return { text: areas[0]!.value, foot: foot ?? areas[0]!.value, title: windowOf(data.window)?.title ?? "" };
+      if (areas.length > 1 || call.signal.aborted) return undefined;
+    }
+    return undefined;
+  };
+  /** Decision 0303: what the assistant has typed into the box of an agent's program and not sent yet. */
+  let inBox: Typed | undefined;
+  /** The person has just said yes to words with line breaks, in this turn: that is for the key that sends them as well. Any other step in a terminal ends it. */
+  let oneYes: AgentTask | undefined;
+  /** What one chat has typed isn't another one's to send. Once the turn is over, or someone else has used the computer in it, what stands above the part of the box that shows isn't known (`fresh`): between turns the Mac app doesn't watch for that. */
+  const typedHere = (app: App, now: Moment) => inBox?.pid === app.pid && inBox.chat === now.chat && Date.now() - inBox.at < 600_000 ? { ...inBox, fresh: inBox.fresh && inBox.turn === now.turn && inBox.epoch === now.epoch } : undefined;
+  /** The person has said no to what stands in this app's box, or has stopped this chat, so it isn't the assistant's to send any more. */
+  const letGo = (where: { pid: number } | { chat: number }) => { oneYes = undefined; ownWords.forget(where); if ("pid" in where ? inBox?.pid === where.pid : inBox?.chat === where.chat) inBox = undefined; };
+  /** Which of these words the program in front has in its box, and nothing else; `fresh` is about the first. What was typed may not be drawn yet. */
+  const stillIn = async (call: FunctionCall, computer: Computer, app: App, texts: string[], fresh: boolean, program?: Program) => {
+    for (const wait of [0, 250, 500]) {
+      if (wait) await Bun.sleep(wait);
+      const seen = await frontTerminal(call, computer, app), found = seen && programIn(seen.title), box = seen && boxIn(seen.foot), end = seen && titleEnd(seen.title);
+      if (program && found !== program || !box || !end) return undefined;
+      const which = texts.findIndex((text, index) => holds(box, text, fresh && !index));
+      if (which >= 0) return { program: found, text: texts[which]!, fresh: fresh && !which, expects: { box: box.block, end } };
+    }
+    return undefined;
+  };
+  /** An agent's program in Terminal's front tab, for a step that sends what stands in its box. `box`: that is exactly what the assistant has typed, so it is a message and runs nothing. `own`: it is the assistant's own (`text`), but no message, such as
+   * a command of the program's or a bare yes. Otherwise nobody can vouch for it; `more`: something of the person's may stand there. Where the title names no program, as in tmux or over ssh, a box at the foot tells that there is one. */
+  const inAgent = async (call: FunctionCall, computer: Computer, task: AgentTask, app: App, action: string, key: string, text: string): Promise<{ program?: Program; own: boolean; text?: string; box?: AgentBox; more?: boolean } | undefined> => {
+    const person = computer.personEpoch, typed = typedHere(app, { chat: call.conversationId, turn: task, epoch: person });
+    const found = action === "press" && typed ? await stillIn(call, computer, app, endings(typed.pieces), typed.fresh) : undefined;
+    // Unless someone has used the computer since the screen was read, so that what stands there now isn't known.
+    if (found && computer.personEpoch === person) {
+      const { program } = found, message = program && isMessage(found.text) && sendsIn(program, key) && (await shells.programs(app.pid).catch(() => [])).some(item => item.program === program);
+      return { ...program ? { program } : {}, own: true, text: found.text, ...message ? { box: { ...found, program } } : {} };
+    }
+    const seen = await frontTerminal(call, computer, app), title = seen?.title ?? front.window?.title ?? "", program = programIn(title), box = seen && boxIn(seen.foot);
+    // Where neither the screen nor the title tells what runs there, it may be one.
+    if (!program && !box) return !seen && computer.readsInBackground && visibleTerminalEnabled() && (!title || showsAnother(title)) ? { own: false, more: true } : undefined;
+    // What is typed with its own Return joins what stands there.
+    const held = action !== "type" || !box || computer.personEpoch !== person ? undefined : !box.text.trim() ? "" : typed && endings(typed.pieces).find((piece, index) => holds(box, piece, typed.fresh && !index)), end = seen && titleEnd(seen.title);
+    if (held === undefined) return { ...program ? { program } : {}, own: false, more: !seen || !!box?.text.trim() };
+    // Each part goes by itself, so each has to be a message.
+    const all = `${held}${text}`, message = program && end && !(sendsIn(program, "Tab") ? moreControls : otherControls).test(all) && all.split(/[\r\n\t]+/).every(part => !part.trim() || isMessage(part))
+      && (await shells.programs(app.pid).catch(() => [])).some(item => item.program === program);
+    return { ...program ? { program } : {}, own: true, text: all, ...message ? { box: { program, text: all, fresh: true, expects: { box: box!.block, end }, typing: true } } : {} };
+  };
+  /** Whether that box still stands as it was when the person was asked: with the words that are to go, or as it was before they are typed. */
+  const asItWas = async (call: FunctionCall, computer: Computer, app: App, box: AgentBox): Promise<{ expects: AgentBox["expects"] } | undefined> => {
+    if (!box.typing) return stillIn(call, computer, app, [box.text], box.fresh, box.program);
+    const seen = await frontTerminal(call, computer, app);
+    return seen && boxIn(seen.foot)?.block === box.expects.box && titleEnd(seen.title) === box.expects.end ? box : undefined;
+  };
+  /** The program in which Tab may send what stands there. Where one shows another session's screen, that can't be told, unless a shell waits at its foot; where the title doesn't say what runs, any in that terminal counts. */
+  const tabbed = async (call: FunctionCall, computer: Computer, app: App): Promise<Program | undefined> => {
+    const seen = await frontTerminal(call, computer, app), title = seen?.title ?? front.window?.title ?? "";
+    if (showsAnother(title)) return (shellLine(seen?.text ?? "")?.rows ?? 9) <= 2 ? undefined : "codex";
+    return saysProgram(title) ? programIn(title) : (await shells.programs(app.pid).catch(() => [])).find(item => sendsIn(item.program, "Tab"))?.program;
+  };
+  /** What has the keyboard in this app at this moment, and how many letters it holds; undefined where the Mac app can't say. */
+  const keyboardIn = async (call: FunctionCall, computer: Computer, app: App) => {
+    if (!computer.checksDrafts) return undefined;
+    const result = await call.untimed(() => computer.command("look", { app: app.bundleID, fields: "focus" }, undefined, call.signal)), raw = result.ok && isObject(result.data) && Array.isArray(result.data.elements) ? result.data.elements[0] : undefined, item = elementOf(raw, app);
+    return item && { item, letters: isObject(raw) && typeof raw.letters === "number" ? raw.letters : 0 };
+  };
+  /** Decision 0303: what the assistant has typed into other apps, and whether a step sends that and nothing else. */
+  const ownWords = new OwnWords();
+  const judgeWords = async (call: FunctionCall, computer: Computer, task: AgentTask, app: App, action: string, key: string, at: { element: string } | Point | undefined): Promise<Judged | undefined> => {
+    if (!["press", "click"].includes(action)) return undefined;
+    if (!computer.checksDrafts) return "unreadable";
+    // Return sends what has the focus. A shortcut, such as a mail app's, may send the whole window.
+    const press = action === "press", one = press && key === "Enter", person = computer.personEpoch, result = await call.untimed(() => computer.command("look", { app: app.bundleID, ...one ? { fields: "focus" } : press ? { fields: "window" } : { fields: "beside", ...at } }, undefined, call.signal));
+    const data = result.ok && isObject(result.data) ? result.data : {}, fields = (Array.isArray(data.elements) ? data.elements : []).flatMap(raw => { const item = elementOf(raw, app);
+      return item && !secret(item) && textFields.has(item.role) ? [{ ...item, ...isObject(raw) && typeof raw.letters === "number" ? { letters: raw.letters } : {} }] : []; });
+    const judged = ownWords.judge(app.pid, { chat: call.conversationId, turn: task, epoch: person }, fields, one);
+    // Someone is using the computer right now, or what was to be clicked is gone, so it can't be said.
+    if (computer.personEpoch !== person || !result.ok && result.error === "element_gone") return undefined;
+    // With the keyboard on a button, or on a list, there is no box to speak of.
+    if (one && !fields.length && Array.isArray(data.elements) && data.elements.some(raw => isObject(raw) && noBox.test(String(raw.role)))) return undefined;
+    // A file or a picture beside the words goes with them. Without a number, it couldn't be told.
+    if (typeof judged === "object" && data.attached !== 0) return typeof data.attached === "number" ? "other" : "unreadable";
+    if (one || typeof judged !== "object") return judged;
+    // Where not all of it could be read, a box may be missing.
+    return data.truncated === false && typeof data.boxes === "string" ? { ...judged, boxes: data.boxes } : "unreadable";
+  };
+  /** Follows what the assistant types there. `empty`: the box was seen to be empty before, which was at that moment (`now`). */
+  const noteBox = (app: App, now: Moment, action: string, text: string, targeted: boolean, empty: boolean) => {
+    const before = empty ? undefined : typedHere(app, now);
+    inBox = action === "type" && !targeted ? { ...now, pid: app.pid, at: Date.now(), pieces: [...before?.pieces ?? [], text], fresh: before ? before.fresh : empty } : undefined;
   };
   /** Decision 0298: the line that Return, or the text itself, would run, where it certainly stands at a shell's prompt with nothing else on it that the Host can't see. */
   const atShell = async (call: FunctionCall, computer: Computer, app: App, action: string, key: string, typed: string, line: Line): Promise<ShellStep | undefined> => {
@@ -1459,22 +1606,32 @@ export const computerUseModule: VMFactory = context => {
       // Only from this task, and for a little while: the person may have used the computer since (decision 0093).
       const realFocus = real && real.pid === checked.pid && real.epoch === computer.personEpoch && real.task === task && Date.now() - real.at < 120_000 ? real.element : undefined;
       const judged = trusted && (action === "press" || action === "type" && !element && !point) ? realFocus : subject;
+      // Where the person has said something about messages in this app, Return in its message box is one, also if the model doesn't say so. A long document that is open there is none.
+      const mayBe = trusted && messageGrantsEnabled() && !commits && action === "press" && key === "Enter" && apps.length === 1 && !isTerminal(checked) && !browsers.test(checked.bundleID) && !isMail(checked.bundleID)
+        && approvals.resolution(`ox.computer.send:${checked.bundleID}`, "ask").scope === "action" ? await keyboardIn(call, computer, checked) ?? (judged && { item: judged, letters: 0 }) : undefined;
+      const quiet = mayBe?.item.role === "AXTextArea" && !searching(mayBe.item) && mayBe.letters <= limits.message;
       // A key goes to the focus; the element it names may be a Send button the agent means (either makes it a final step).
       const commitsTo = !!commits || (action === "click" || action === "double_click" || action === "press" && key === "Enter")
-        && (commitLabel.test(judged?.label ?? "") || trusted && action === "press" && commitLabel.test(subject?.label ?? ""));
+        && (commitLabel.test(judged?.label ?? "") || trusted && action === "press" && commitLabel.test(subject?.label ?? ""))
+        || trusted && messageGrantsEnabled() && (action === "press" ? mailSends(checked, key) : action === "click" && sendLabel.test(judged?.label.trim() ?? "")) || quiet;
+      // Decision 0303: words in the box of an agent's program are a message to it, whatever the model calls it. Where commands in a terminal are blocked, that is no way around it.
+      const talksThere = messageGrantsEnabled() && !planned && !terminal?.scope && isTerminal(checked), tabs = action === "press" ? key === "Tab" || controlOf(key) === "i" : action === "type" && typed.includes("\t");
+      const program = talksThere && tabs ? await tabbed(call, computer, checked) : undefined;
+      const agent = talksThere && checked.bundleID === "com.apple.Terminal" && terminalStep(action, key, typed, judged, program) === "run" && ["press", "type"].includes(action) ? await inAgent(call, computer, task, checked, action, key, typed) : undefined;
+      const box = computer.checksDrafts && !asking && !follow && apps.length === 1 && approvals.policy("ox.computer.terminal", "ask") !== "block" ? agent?.box : undefined;
       const screens = !trusted || !isTerminal(checked) || latest?.conversation !== call.conversationId ? []
         : [...latest.elements.values()].flatMap(item => item.terminalText && item.terminalText !== "unavailable" && item.value ? [item.value.trimEnd().split("\n").slice(-14)] : []);
       const asks = screens.find(asksHere), onLine = trusted && isTerminal(checked) ? lineFor(computer, checked) : unknownLine;
       // One key may answer at once what a program asks there, and also where the Host can't read the terminal, unless it goes on with a line the Host knows.
-      const answering = (!!asks || trusted && visibleTerminalEnabled() && isTerminal(checked) && !screens.length && !(onLine.known && onLine.text))
+      const answering = !box && (!!asks || trusted && visibleTerminalEnabled() && isTerminal(checked) && !screens.length && !(onLine.known && onLine.text))
         && (action === "press" && character(key) || action === "type" && typed.trim().length === 1 && !lineBreaks.test(typed));
       const alert = trusted && checked.bundleID === "com.apple.finder" && (binned || !!latest && sameApp(latest.app, checked)
         && [...latest.elements.values()].some(item => item.role === "AXButton" && permanentLabel.test(item.label.trim()) || permanentText.test(item.label)));
-      const found = apps.map(app => ({ app, kind: trusted ? trustCategory(action, key, typed, judged, app, drop, alert) ?? (answering && app === checked ? "terminal" as const : undefined) : category(action, key, typed, subject, app, drop) }))
+      const found = box ? undefined : apps.map(app => ({ app, kind: trusted ? trustCategory(action, key, typed, judged, app, drop, alert, program) ?? (answering && app === checked ? "terminal" as const : undefined) : category(action, key, typed, subject, app, drop) }))
         .find(item => item.kind), where = found?.app ?? checked;
       // Typing at a target clicks it first, which may be another window or pane of the terminal: the line isn't known then.
       const line = action === "type" && (element || point) ? elsewhere(onLine) : onLine;
-      const step = found?.kind === "terminal" ? terminalStep(action, key, typed, judged) : undefined, stops = step === "stop" || step === "close" || step === "quit";
+      const step = found?.kind === "terminal" ? terminalStep(action, key, typed, judged, program) : undefined, stops = step === "stop" || step === "close" || step === "quit";
       // Decision 0298: a line at a shell's prompt is judged by what it would do there, not by what the model calls it. What only looks, and everyday work that stays on this computer, needs no card.
       const mine = approvals.personalRequest(call.conversationId), away = !!context.relayOrigin?.(call.conversationId);
       const shell = trusted && step === "run" && !follow && !planned && apps.length === 1 ? await atShell(call, computer, checked, action, key, typed, line) : undefined;
@@ -1484,10 +1641,10 @@ export const computerUseModule: VMFactory = context => {
       const reading: Reading | undefined = !shell || !doubtful?.why || shell.reading.own || shell.reading.kind === "look" ? shell?.reading : shell.reading.kind === "work" ? runsProjectCode(doubtful.runs, doubtful.why) : alsoRuns(shell.reading, doubtful.runs);
       const rule = approvals.resolution("ox.computer.terminal", "ask"), own = asking || away || rule.policy === "ask" && rule.scope !== "fallback";
       const free = !own && (reading?.kind === "look" || reading?.kind === "work"), effect = reading && reading.kind !== "look" && reading.kind !== "work" && reading.kind !== "unknown" ? reading : undefined;
-      const covers = effect?.scope && mine && !own ? `ox.computer.terminal:${effect.kind}:${effect.scope}` : undefined, committing = commitsTo && !shell;
+      const covers = effect?.scope && mine && !own ? `ox.computer.terminal:${effect.kind}:${effect.scope}` : undefined, committing = !!box || commitsTo && !shell;
       // Decision 0297: sending words in an app, or running something in a terminal, is asked for once: what the person allowed for this request, or from then on, isn't asked again.
       // For a line that can't be judged, what the model says it does counts.
-      const words = !(shell && reading?.kind === "unknown" ? commitsTo : committing) || onlySends(commits || judged?.label || "", judged?.label ?? "", subject?.label ?? "");
+      const words = !!box || quiet || !(shell && reading?.kind === "unknown" ? commitsTo : committing) || onlySends(commits || judged?.label || "", judged?.label ?? "", subject?.label ?? "");
       // Not a command of more weight or one the Host can't see, nor the answer to what another program asks on the terminal's last lines: those are asked each time.
       // What the last look showed there is on the line too, unless the Host knows the whole line.
       const commands = trusted && step === "run" ? ["", ...line.known ? [] : screens.map(rows => afterPrompt(rows.at(-1)!))].map(start => `${start} ${line.text}${typed}`.trim()) : [];
@@ -1495,28 +1652,62 @@ export const computerUseModule: VMFactory = context => {
       // Return after a key that was just approved as the answer is the same answer, as long as that question still stands there: a menu that acts on the key alone may show its next one.
       const sameAnswer = trusted && action === "press" && key === "Enter" && answered?.task === task && answered.pid === checked.pid && line.text.trim() === answered.text && answered.until > Date.now()
         && questionOf((await shownNow(call, computer, checked) ?? "").trimEnd().split("\n").slice(-20)).includes(answered.question);
-      const careful = shell ? !!effect || reading?.kind === "unknown" && (!words || weighty(shell.text) || fromHistory(shell.text) || fromBang(shell.text) || onlyAnswers(shell.text)) : unsure || commands.some(weighty) || trusted && (step === "paste" || step === "key");
-      const grant = !trusted || asking || careful || apps.length !== 1 || !words || follow || !mine || away ? undefined
-        : found?.kind === "terminal" ? "ox.computer.terminal" : !found && committing && where.bundleID && !browsers.test(where.bundleID) ? `ox.computer.send:${where.bundleID}` : undefined;
-      const granted = covers && approvals.taskAllows(call, covers) ? "task" as const : !grant ? undefined : approvals.taskAllows(call, grant) ? "task" as const : approvals.policy(grant, "ask") === "allow" ? "action" as const : undefined;
+      // What stands in such a box beside the assistant's own words goes only when the person says so, also where commands in a terminal are always allowed. What they have set for messages there holds for all else it says there, such as a bare yes, but
+      // not for the program's own commands.
+      const toProgram = agent?.program && { action: `ox.computer.send:${checked.bundleID}#${agent.program}`, app: programName(agent.program), place: checked.name }, setThere = agent && (agent.program ? [agent.program] : agentPrograms).map(program => approvals.resolution(`ox.computer.send:${checked.bundleID}#${program}`, "ask")).find((found, index, all) => all.length === 1 || found.scope === "action" && found.policy !== "allow");
+      const doubted = !!agent && !box && (!agent.own || setThere?.scope === "action" && setThere.policy !== "allow" && !/^\s*[/!&$]/.test(agent.text ?? ""));
+      if (doubted && toProgram && setThere!.policy === "block") return refuseMessage(call, toProgram.action, messageWords(toProgram).title, where);
+      const careful = box ? false : doubted ? true : shell ? !!effect || reading?.kind === "unknown" && (!words || weighty(shell.text) || fromHistory(shell.text) || fromBang(shell.text) || onlyAnswers(shell.text)) : unsure || commands.some(weighty) || trusted && (step === "paste" || step === "key");
+      const messages = box ? `ox.computer.send:${checked.bundleID}#${box.program}` : trusted && !found && committing && words && apps.length === 1 && where.bundleID && !browsers.test(where.bundleID) ? `ox.computer.send:${where.bundleID}` : undefined;
+      if (messages && messageGrantsEnabled() && approvals.policy(messages, "ask") === "block") return refuseMessage(call, messages, messageWords(box ? { action: messages, app: programName(box.program), place: checked.name } : { action: messages, app: where.name }).title, where);
+      // What the person's answer to a card goes on with is still their request.
+      const theirs = mine || !!messages && messageGrantsEnabled() && approvals.answersCard(call.conversationId);
+      const offered = trusted && !asking && !careful && apps.length === 1 && words && !follow && theirs && !away && !(messages && messageGrantsEnabled() && isMail(messages));
+      // A longer answer is for what the assistant wrote itself. What the person has written there goes only when they say so.
+      const written = offered && messages && !box && messageGrantsEnabled() ? await judgeWords(call, computer, task, checked, action, key, element ? { element: element.id } : point) : undefined, unsaid = written === "other" || doubted && agent.more ? holdsMore : written === "unreadable" ? cannotRead : undefined;
+      const grant = !offered || messages && !box && messageGrantsEnabled() && typeof written !== "object" ? undefined : messages ?? (found?.kind === "terminal" ? "ox.computer.terminal" : undefined);
+      let expects: Expects | undefined = box?.expects ?? (typeof written === "object" ? written : undefined);
+      const known = computer.personEpoch;
+      const allows = () => covers && approvals.taskAllows(call, covers) ? "task" as const : !grant ? undefined : approvals.taskAllows(call, grant) ? "task" as const : approvals.policy(grant, "ask") === "allow" ? "action" as const
+        // Whoever always lets commands run there means messages as well, unless they have said something about those.
+        : box && approvals.resolution(grant, "ask").scope === "fallback" && approvals.policy("ox.computer.terminal", "ask") === "allow" ? "action" as const : undefined;
+      const granted = allows();
+      const to: To | undefined = !messageGrantsEnabled() ? undefined : box ? { action: grant ?? "", app: programName(box.program), place: checked.name } : offered && messages ? { action: grant ?? "", app: where.name } : undefined;
+      /** Decision 0303: right before a message goes without a card, something isn't as it was when that was decided. */
+      const notSent = async () => {
+        forget(call.conversationId);
+        await recordApproval(call, "ox.computer.act", "cancelled", "once", undefined, undefined, to && messageWords(to).title);
+        return new OxError("conflict", `What stands in the message box of ${to?.app ?? checked.name}, or who is using ${host}, changed just before it was sent. Nothing was sent.`,
+          "Look at it again. If the box holds only what you have typed, send it. If it holds words of the person's, leave them there and say so.");
+      };
       const decide = async (kind: Category | undefined, trash: boolean) => {
         const commit = committing && !trash, step = stepLine(action, judged, key, typed, trash);
         // Decision 0093: with the gate, the card says what the step does in plain words (a command: what the Host knows is on its line).
-        const [first, last] = answering && !terminalStep(action, key, typed, judged) && !commit ? [step, "It answers what's running here."]
-          : trusted && kind && !commit ? trustLines(kind, action, key, typed, judged, where, line, trash)
+        const [first, last] = answering && !terminalStep(action, key, typed, judged, program) && !commit ? [step, "It answers what's running here."]
+          : trusted && kind && !commit ? trustLines(kind, action, key, typed, judged, where, line, trash, program)
           : [kind ? (trusted ? trustReasons : reasons)[kind] : undefined, commit ? commits || step : step];
-        const told = (said: string) => plainly(visible(said)), judgement = !shell || !reading ? undefined : reading.kind === "look" ? onlyLooked : reading.kind === "work" ? everyday : reading;
+        const told = (said: string) => plainly(visible(said)), said = box?.text.replace(/\s*[\r\n]+\s*/g, " ") ?? (quiet && typeof written === "object" ? written.drafts[0] : undefined), quoted = said && visible(plainly(said)), judgement = !shell || !reading ? undefined : reading.kind === "look" ? onlyLooked : reading.kind === "work" ? everyday : reading;
         const plain: Plain | undefined = judgement && { words: { does: told(judgement.does), then: judgement.then, zh: { does: told(judgement.zh.does), then: judgement.zh.then } }, command: visible(plainly(shell!.text)), ...covers ? { covers } : {} };
         const asksFirst = asking && !trash ? ["This app asks before each step"] : [];
-        const lines = plain ? [...asksFirst, plain.words.does, plain.words.then] : [...first ? [first] : [], ...asksFirst, last].map(text => trusted ? plainly(text) : text);
+        const lines = quoted !== undefined ? [`“${quoted.length > 400 ? `${quoted.slice(0, 380).trimEnd()}…` : quoted}”`] : plain ? [...asksFirst, plain.words.does, plain.words.then] : [...first ? [first] : [], ...asksFirst, last, ...unsaid ? [unsaid] : []].map(text => trusted ? plainly(text) : text);
         // The person may use the Mac while the card waits, so what was typed there has to be what it was when they were asked.
         // What only stops something doesn't depend on that.
         const read = () => typedIn(call, computer, checked, !words, answering || onlyAnswers(`${line.text}${typed}`));
-        const person = computer.personEpoch, before = trash || stops ? undefined : await read();
-        const decision = await confirm(call, task, where, lines, commit ? "ox.computer.act" : kind ? `ox.computer.${kind}` : "ox.computer.app", commit ? undefined : kind ?? "app", commit, trash || effect ? undefined : grant, plain);
+        // For the box of an agent's program that is compared as a whole, below.
+        const person = computer.personEpoch, before = trash || stops || box ? undefined : await read();
+        let decision: Awaited<ReturnType<typeof confirm>> | undefined;
+        try { decision = await confirm(call, task, where, lines, commit ? "ox.computer.act" : kind ? `ox.computer.${kind}` : "ox.computer.app", commit ? undefined : kind ?? "app", commit, trash || effect ? undefined : grant, plain, trash ? undefined : to, quoted && quoted.length > 160 ? said : undefined); }
+        finally { if (decision !== "approved") letGo({ pid: checked.pid }); }
         if (decision === "handover") return handOver(call, computer, task, where, "commit", commits || step);
         if (decision !== "approved") return decision;
         ready(computer, "accessibility", call);
+        // Whoever answers at the Mac itself has used it as well, so that alone doesn't count here.
+        const still = box && await asItWas(call, computer, checked, box);
+        if (still) expects = still.expects;
+        if (box && !still) {
+          forget(call.conversationId);
+          throw new OxError("conflict", `What stands in the box of ${programName(box.program)} changed while the card waited. Nothing was sent.`, "Look at it again. If the words are still right, clear the box, type them again and send them; it asks once more. Otherwise say what is left.");
+        }
         const now = before && computer.personEpoch !== person ? await read() : before, asked = lines.join("\n");
         // Asked a second time, what else the window shows may go on changing by itself.
         if (before && (now?.typed !== before.typed || now.shown !== before.shown && asksAgain.get(task) !== asked)) {
@@ -1531,7 +1722,7 @@ export const computerUseModule: VMFactory = context => {
         checkTerminal();
         if (desktop) desktop.view = undefined;
         if (terminal?.scope) terminal.uncertainInput = true;
-        return send(call, computer, task, "act", { action, ...(element ? { element: element.id } : point ?? {}),
+        return send(call, computer, task, "act", { action, ...expects ? { expects } : {}, ...(element ? { element: element.id } : point ?? {}),
           ...visibleTerminalEnabled() ? { visibleTerminal: true } : {},
           ...terminal?.expected && !terminal.sent ? { terminalInput: true, terminalStart: follow?.typed === undefined } : {},
           ...terminal?.scope ? { terminalTarget: terminal.view?.binding, ...action === "press" ? { terminalLine: follow?.typed } : {} } : {},
@@ -1565,11 +1756,18 @@ export const computerUseModule: VMFactory = context => {
           throw new OxError("conflict", "There was already text on that line, so Return wasn't pressed. The new text is typed after it.", "Say so, and leave it to the user.");
         follow.onItsWay = "sending";
       }
+      const again = !!box && !box.typing && oneYes === task;
+      if (isTerminal(checked)) oneYes = undefined;
       if (free) await recordApproval(call, "ox.computer.terminal", "allowedByPolicy", rule.scope, undefined, undefined, reading!.kind === "look" ? "Run a command that only looks" : undefined);
-      else if ((committing || found && permission !== "allow" || asking) && !asked && !granted && !sameAnswer) {
+      else if ((committing || found && permission !== "allow" || asking) && !asked && !granted && !again && !sameAnswer) {
         const answer = await decide(found?.kind, trash);
         if (answer) return answer;
-      } else if (granted) await recordApproval(call, committing ? "ox.computer.act" : `ox.computer.${found!.kind}`, "allowedByPolicy", granted);
+        if (box?.typing) oneYes = task;
+      } else if (granted || again) {
+        await recordApproval(call, committing ? "ox.computer.act" : `ox.computer.${found!.kind}`, "allowedByPolicy", granted ?? "task", undefined, undefined, to && messageWords(to).title);
+        // Writing that took a moment, in which it may have been taken back or someone may have come to the Mac.
+        if (expects && (!again && !allows() || computer.personEpoch !== known)) throw await notSent();
+      }
       else if (permission === "allow") await recordApproval(call, `ox.computer.${found!.kind}`, "allowedByPolicy", scopeOf(found!.kind!));
       if (planned) await planned.prepare();
       if (follow?.asked && action === "type") {
@@ -1581,6 +1779,9 @@ export const computerUseModule: VMFactory = context => {
       if (cardAnswered) await fits();
       const partly = follow?.phase === "final" && !follow.asked && action !== "scroll", there = shell?.tty ? await shells.groups(shell.tty).catch(() => undefined) : undefined, began = Date.now();
       if (partly) follow.onItsWay = action === "type" ? "typing" : key === "Enter" ? "sending" : "acting";
+      // Of long words the box may show only the end. Then it has to have been empty before them.
+      const inTerminal = messageGrantsEnabled() && checked.bundleID === "com.apple.Terminal", moment = { chat: call.conversationId, turn: task, epoch: computer.personEpoch };
+      const empty = inTerminal && action === "type" && !element && !point && boxIn((await frontTerminal(call, computer, checked))?.foot ?? "")?.text.trim() === "";
       let result = await perform(trash), trashed = trash || found?.kind === "trash";
       if (follow && result !== "stopped") follow.onItsWay = undefined;
       if (partly && result !== "stopped" && result.ok) follow.acted = action === "type" && follow.acted !== "partway" ? "typed" : "partway";
@@ -1607,6 +1808,7 @@ export const computerUseModule: VMFactory = context => {
         // Decision 0071: an own_app refusal says what of OpenOx's covers the point; with nothing said, OpenOx itself is the app in front.
         const covering = result.error === "own_app" && (result.message === "notice" || result.message === "window") ? result.message : undefined;
         log(call, "act", checked, ` action=${action} error=${result.error}${covering ? ` covering=${covering}` : ""}`);
+        if (result.error === "draft_changed") throw await notSent();
         if (result.error === "secure_field") return handOver(call, computer, task, checked, "secure", subject?.label);
         if (result.error === "front_changed") {
           forget(call.conversationId);
@@ -1656,10 +1858,13 @@ export const computerUseModule: VMFactory = context => {
         // The person has said that this may run.
         if (doubtful || shell.reading.own) for (const { at } of projects) if (at) brought.settle(at);
       }
+      if (inTerminal) noteBox(checked, moment, action, typed, !!(element || point), empty);
+      if (box) commandLines.delete(checked.pid);
       if (trusted) {
-        if (isTerminal(checked)) remember(computer, checked, action, key, typed, action === "type" && !!(element || point));
+        if (isTerminal(checked) && !box) remember(computer, checked, action, key, typed, action === "type" && !!(element || point));
         if (trashed && checked.bundleID === "com.apple.finder") binned = true;
         const now = isObject(data.focused) && data.focused.pid === next?.pid && next ? focusedOf(data.focused, next) : null;
+        if (!isTerminal(checked)) ownWords.note(checked.pid, { ...moment, epoch: computer.personEpoch }, { action, key, text: typed, sent: committing }, now && next?.pid === checked.pid && textFields.has(now.role) ? now : undefined);
         real = now && next ? { pid: next.pid, epoch: computer.personEpoch, task, at: Date.now(), element: { id: "", x: 0, y: 0, width: 0, height: 0, role: now.role,
           label: now.label, ...now.secure ? { secure: true as const } : {} } } : undefined;
       }
@@ -1891,7 +2096,9 @@ export const computerUseModule: VMFactory = context => {
       if (image) return [image];
       return !computerOutlineOnly() && !windowViewRequested() && latest.screenshot ? [{ marker: latest.id, data: latest.screenshot, mimeType: "image/jpeg" }] : [];
     },
-    conversationRemoved: async id => { forget(id); },
+    conversationRemoved: async id => { forget(id); letGo({ chat: id }); },
+    // Stopping is a No to what stands there and wasn't sent yet.
+    conversationStopped: async id => { letGo({ chat: id }); },
     requestSettled: async id => {
       follows.clearCandidate(id);
       if (latest?.conversation === id) delete latest.windowImage;

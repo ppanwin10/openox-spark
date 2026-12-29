@@ -57,6 +57,8 @@ final class DesktopAgent {
     private var observations = 0
     private var windowID: String?
     private var controlIDs: [AXUIElement: String] = [:]
+    /// Decision 0303: the message boxes that stood beside what was about to be clicked, newest last.
+    private var boxes: [SendCheck.Boxes] = []
     private var terminalTargets: [(window: AXUIElement, field: AXUIElement, id: String, expires: Date)] = []
     private struct TaskWindow {
         let window: AXUIElement
@@ -135,7 +137,45 @@ final class DesktopAgent {
         }
         if locked { return Self.failure("locked") }
         guard AXIsProcessTrusted() else { return Self.failure("no_accessibility") }
+        if message["fields"] as? String == "focus" { return await readBoxes(of: app) }
+        if message["fields"] as? String == "window" { return await readBoxes(of: app, whole: true) }
+        if message["fields"] as? String == "beside" {
+            let named = message["element"] as? String, known = named.flatMap { id in outline.elements.first { $0.id == id }?.element }
+            let point = (message["x"] as? NSNumber).flatMap { x in (message["y"] as? NSNumber).map { CGPoint(x: x.doubleValue, y: $0.doubleValue) } }
+            guard let control = known ?? (named == nil ? point.flatMap(Self.element(at:)) : nil) else { return Self.failure("element_gone") }
+            return await readBoxes(of: app, beside: SendCheck.Control(element: control))
+        }
         return await Task.detached(priority: .userInitiated) { LookRequest.window(request) }.value.reply(DesktopOutline.describe(app))
+    }
+
+    private nonisolated struct BoxesRead: @unchecked Sendable { var data: [String: Any]?; var boxes: SendCheck.Boxes? }
+
+    /// Decision 0303: what stands in the message boxes of the window in use: in the one with the focus, in those that stand with what is about to be clicked, or in all of them.
+    private func readBoxes(of app: NSRunningApplication, beside control: SendCheck.Control? = nil, whole: Bool = false) async -> [String: Any] {
+        let pid = app.processIdentifier
+        let read = await Task.detached(priority: .userInitiated) { () -> BoxesRead in
+            guard let app = NSRunningApplication(processIdentifier: pid) else { return BoxesRead() }
+            let root = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(root, 2)
+            guard let window = DesktopOutline.element(root, kAXFocusedWindowAttribute) else { return BoxesRead() }
+            guard let control = control?.element ?? (whole ? window : nil) else {
+                guard let field = DesktopOutline.element(root, kAXFocusedUIElementAttribute), DesktopOutline.string(field, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return BoxesRead() }
+                let text = SendCheck.value(field) ?? "", one: [String: Any] = ["id": "f1", "letters": SendCheck.letters(text), "role": DesktopOutline.string(field, kAXRoleAttribute) ?? "", "label": String(DesktopOutline.name(field).prefix(200)), "value": String(text.prefix(500)), "x": 0, "y": 0, "width": 0, "height": 0]
+                return BoxesRead(data: ["elements": [one], "truncated": false].merging(SendCheck.attached(to: field, in: window).map { ["attached": $0] } ?? [:]) { $1 })
+            }
+            let found = DesktopOutline.read(app, limit: 60, prefix: "f", behind: window, beside: control), id = UUID().uuidString
+            // A password that stands there is nothing to vouch for.
+            var data = found.json
+            data["truncated"] = found.truncated || found.elements.contains(where: \.secure)
+            data["boxes"] = id
+            data["elements"] = zip(data["elements"] as? [[String: Any]] ?? [], found.elements).map { entry, element in entry.merging(["letters": SendCheck.letters(SendCheck.value(element.element) ?? "")]) { $1 } }
+            let attached = found.elements.map { SendCheck.attached(to: $0.element, in: window) }
+            if !attached.contains(nil) { data["attached"] = attached.compactMap { $0 }.max() ?? 0 }
+            return BoxesRead(data: data, boxes: SendCheck.Boxes(id: id, pid: pid, window: window, fields: found.elements.map(\.element)))
+        }.value
+        guard let data = read.data else { return Self.failure("no_window") }
+        if let found = read.boxes { boxes = boxes.suffix(7) + [found] }
+        return ["ok": true, "data": data]
     }
 
     private nonisolated struct LookRequest: Sendable {
@@ -440,9 +480,18 @@ final class DesktopAgent {
         if checking && (!checkPlan(message, target: target, point: point, pid: checked) || stopped()) { return Self.failure("element_gone") }
         // What typing or a key does to the focused control's value is reported with the result (decision 0071).
         var before: String?? = nil
+        /// Decision 0303: a message goes only while its box holds what the Host has seen there. A program in Terminal that is writing may change its text just as it is read, so that is read once more.
+        func stands(key: Bool) async -> Bool {
+            guard let expected = message["expects"] as? [String: Any] else { return true }
+            if SendCheck.stands(expected, key: key, pid: checked, boxes: boxes) { return true }
+            guard expected["box"] != nil else { return false }
+            try? await Task.sleep(for: .milliseconds(120))
+            return !stopped() && SendCheck.stands(expected, key: key, pid: checked, boxes: boxes)
+        }
         switch action {
         case "click", "double_click", "right_click":
             guard let point else { return Self.failure("failed", "Say where to click.") }
+            guard await stands(key: false) else { return Self.failure("draft_changed") }
             click(at: point, button: action == "right_click" ? "right" : "left", times: action == "double_click" ? 2 : 1)
         case "type":
             guard let text = message["text"] as? String, !text.isEmpty else { return Self.failure("failed", "Say what to type.") }
@@ -453,6 +502,8 @@ final class DesktopAgent {
             if stopped() { return Self.failure("stopped") }
             if DesktopOutline.focusIsSecure() { return Self.failure("secure_field") }
             before = .some(DesktopOutline.focusedValue(visibleTerminal: visibleTerminal))
+            // Words that are typed with their own Return are sent with what stands there.
+            guard await stands(key: true) else { return Self.failure("draft_changed") }
             if checking {
                 guard let target, !stopped(), windowID != nil,
                       DesktopOutline.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) == target.element,
@@ -463,6 +514,7 @@ final class DesktopAgent {
             guard let key = message["key"] as? String, !key.isEmpty else { return Self.failure("failed", "Say which key to press.") }
             if Self.typesText(key), DesktopOutline.focusIsSecure() { return Self.failure("secure_field") }
             before = .some(DesktopOutline.focusedValue(visibleTerminal: visibleTerminal))
+            guard await stands(key: true) else { return Self.failure("draft_changed") }
             input.handle(["type": "key", "key": key])
         case "scroll":
             let at = point ?? CGPoint(x: 0.5, y: 0.5)

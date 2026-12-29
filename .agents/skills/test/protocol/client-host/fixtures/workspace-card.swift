@@ -85,8 +85,9 @@ struct CommandCard {
         _ = try await page.callAsyncJavaScript("""
             localStorage.setItem('ox.onboarded', '1'); localStorage.setItem('ox.whatsNew', release); localStorage.setItem('ox.fullCopy', 'no')
             """, arguments: ["release": input.latestRelease], in: nil, contentWorld: .page)
-        page.load(URLRequest(url: link))
-        try await until { try await page.evaluateJavaScript("!!window.openoxReleaseWorkspace && !!document.querySelector('.message-part')") as? Bool == true }
+        // The welcome may stand on the page already, and then it rightly doesn't let go. Now that it has been seen, the page starts again.
+        _ = try? await page.evaluateJavaScript("window.before = true; location.hash = '#\(link.fragment ?? "")'; location.reload(); null")
+        try await until { (try? await page.evaluateJavaScript("!window.before && !!window.openoxReleaseWorkspace && !!document.querySelector('.message-part')")) as? Bool == true }
         try await until { await app.chooseNativeMain(true); return app.usesNativeMain }
         try await until { app.webView == nil && app.mainWorkspace?.index != nil && app.mainWorkspace?.loading == false }
         guard let session = app.mainWorkspace else { throw Failure(line: #line) }

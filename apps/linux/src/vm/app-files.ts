@@ -1,7 +1,7 @@
 import { FileError, OxError, type AppFileRequest, type FileBackend, type FileInfo, type FunctionCall, type ModelChoice } from "@openox/agent/linux";
 import type { VMContext } from "./context";
 import { actionLabel, builtInActions, defaultPolicy, sourceID, type Policy } from "./approvals";
-import { startWithoutCardEnabled } from "../config";
+import { messageGrantsEnabled, startWithoutCardEnabled } from "../config";
 import { addedProvider, providerDefinition } from "./models";
 import { exposedActions, qualifiedName } from "./services/catalog";
 import type { Services } from "./services/manager";
@@ -11,7 +11,8 @@ import { canonicalJSON, isObject, same } from "./services/support";
 const files = ["providers.json", "services.json", "policy.json", "status.json", "logs.jsonl"];
 const writable = new Set(["providers.json", "services.json"]);
 const purpose = "Read app configuration";
-const logsNotice = "Read app-wide diagnostic logs\nLogs may include private data from other conversations and become available to the current model. Always approve applies to all app logs.";
+/** Where the card says beside its answer what that allows (decision 0303), this doesn't. */
+const logsNotice = () => `Read app-wide diagnostic logs\nLogs may include private data from other conversations and become available to the current model.${messageGrantsEnabled() ? "" : " Always approve applies to all app logs."}`;
 const pretty = (value: unknown) => JSON.stringify(JSON.parse(canonicalJSON(value)), null, 2) + "\n";
 const filename = (action: string) => `${encodeURIComponent(action)}.json`;
 const entry = (path: string, directory = false): FileInfo => ({ path, name: path.split("/").at(-1)!, kind: directory ? "directory" : "file", size: 0, mtimeMs: 0 });
@@ -116,7 +117,7 @@ export function appFiles(context: VMContext, services: Services) {
         });
       }
       case "logs.jsonl":
-        await gate?.("ox.app.logs", logsNotice);
+        await gate?.("ox.app.logs", logsNotice());
         return context.logs.snapshot().map(row => {
           const characters = Array.from(redacted(row.message));
           return JSON.stringify({ timestamp: row.time, level: row.level, category: row.category, message: characters.slice(0, 2_048).join(""), truncated: characters.length > 2_048 }) + "\n";

@@ -1,7 +1,13 @@
 import SwiftUI
 
 private extension WorkspaceClient.ApprovalRecord {
-    func title(_ ui: WorkspaceStrings) -> String { ui.catalog(label) }
+    func title(_ ui: WorkspaceStrings) -> String {
+        let start = "Send a message to ", place = " in Terminal"
+        guard action == "ox.computer.act", label.hasPrefix(start) else { return ui.catalog(label) }
+        var name = String(label.dropFirst(start.count))
+        if name.hasSuffix(place) { name = WorkspaceClient.Standing.name(String(name.dropLast(place.count)), in: "Terminal", ui) }
+        return ui("Send a message to \(name)")
+    }
 
     func outcome(_ ui: WorkspaceStrings) -> String {
         switch decision {
@@ -44,6 +50,66 @@ private struct DecisionNote: View {
             #endif
             .foregroundStyle(Theme.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Decision 0303: everything that no longer asks because the person said so on a card: where it holds, and a way to take it back.
+struct WorkspaceStandingList: View {
+    @Environment(\.workspaceStrings) private var ui
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    @State private var standing: [WorkspaceClient.StandingPermission] = []
+    @State private var ending: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !standing.isEmpty {
+                Text(ui("No longer asks"))
+                    #if os(macOS)
+                    .font(.system(size: 16))
+                    #else
+                    .font(.headline)
+                    #endif
+                    .accessibilityAddTraits(.isHeader).padding(.bottom, 4)
+                ForEach(standing) { item in
+                    row(item)
+                    Divider()
+                }
+                Text(ui("Paying, deleting, passwords and system settings ask every time."))
+                    .font(.footnote).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8).padding(.bottom, 16)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("workspace.standing")
+        .task(id: session.approvalRevision) {
+            do {
+                let result = try await client.standingPermissions() ?? []
+                if !Task.isCancelled, session.uses(client) { standing = result }
+            } catch { if !Task.isCancelled { session.accessFailed(error, from: client) } }
+        }
+    }
+
+    private func row(_ item: WorkspaceClient.StandingPermission) -> some View {
+        let what = item.what(ui)
+        return HStack(spacing: 12) {
+            Image(systemName: "checkmark.shield").foregroundStyle(Theme.allowed).accessibilityHidden(true)
+            Text(verbatim: what).font(.subheadline.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                ending = item.id
+                Task {
+                    await session.takeBack(item.action)
+                    ending = nil
+                }
+            } label: {
+                Text(ui("Take back")).font(.callout.weight(.medium)).fixedSize().padding(.horizontal, 14).frame(minHeight: 34)
+                    .background(Theme.surface, in: Capsule()).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress()).disabled(ending != nil)
+            .accessibilityLabel(ui("Take back: \(what)")).accessibilityIdentifier("workspace.standing-back.\(item.id)")
+        }
+        .padding(.vertical, 6).frame(minHeight: 56)
     }
 }
 

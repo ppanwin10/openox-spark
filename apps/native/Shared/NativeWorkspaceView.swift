@@ -1170,6 +1170,7 @@ private struct WorkspaceChat: View {
                             WorkspaceActivity(request: request, shown: request.holds(remark: quoted) ? quoted : nil, told: session.index?.clearStatus == true) { opened.remove(request.id) }
                                 .id("activity." + request.id)
                         }
+                        ForEach(request.standing) { line in WorkspaceStandingLine(line: line, chat: chat, session: session) }
                         if let client = session.client {
                             ForEach(request.tasks) { created in
                                 WorkspaceTaskCard(created: created, task: chatTasks?.first { $0.id == created.id }, read: chatTasks != nil, session: session, client: client)

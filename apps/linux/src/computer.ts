@@ -542,6 +542,8 @@ export class Computer {
   background?: (conversation: number) => boolean;
   /** The Mac app can read an app's window without bringing it forward, and says how long ago the person last used the Mac. */
   readsInBackground = false;
+  /** Decision 0303: the Mac app checks, at the moment of a key or a click, that a message box holds only what it is told. */
+  checksDrafts = false;
   /** Decision 0300: the Mac app finds one window or tab by its name, and whether macOS lets it read Terminal's tabs (`closed`: Terminal isn't open, so macOS doesn't say). */
   readsPlaces = false;
   terminalTabs: "allowed" | "ask" | "denied" | "closed" = "closed";
@@ -685,6 +687,7 @@ export class Computer {
     this.checkedVersion = 0;
     this.checkedEvents = false;
     this.readsInBackground = false;
+    this.checksDrafts = false;
     this.readsPlaces = false;
     this.terminalTabs = "closed";
     this.checkedEpoch++;
@@ -724,6 +727,7 @@ export class Computer {
       this.checkedVersion = checkedVersion;
       this.checkedEvents = value.checkedEvents === true;
       this.readsInBackground = value.background === 1;
+      this.checksDrafts = value.drafts === 1;
       const tabs = this.terminalTabs;
       this.readsPlaces = value.places === 1;
       this.terminalTabs = this.readsPlaces ? (["allowed", "ask", "denied"] as const).find(state => state === value.terminalTabs) ?? "closed" : "closed";
@@ -953,11 +957,11 @@ export class Computer {
           viewer.handoff.pause !== this.task?.state || this.task.state.kind !== "paused") {
         throw new HTTPError(409, "This task is no longer waiting for this viewer.");
       }
-      this.handBack(device);
+      this.handBack(device, requestChannels.has(request));
       return json({ ok: true });
     }
     if (action === "hand-back" && !sub && request.method === "POST" && computerUseEnabled() && computerTakeOverEnabled()) {
-      this.handBack(device);
+      this.handBack(device, requestChannels.has(request));
       return json(this.status(device));
     }
     throw new HTTPError(404, "Not found");
@@ -1237,9 +1241,11 @@ export class Computer {
 
   /** Decision 0092: the person gives the computer back to the agent: no device keeps control, and the agent goes on, answering the card it waits on
    * (or, before its card came, its next step says paused, so it looks again first). */
-  handBack(device: DeviceInfo) {
+  handBack(device: DeviceInfo, relayed = false) {
     this.endControl();
     const task = this.task;
+    // What goes on after that is asked for from outside, as with the answer to its card.
+    if (relayed && task) this.host.relayChats.add(task.conversation);
     if (!task || task.state.kind !== "paused") { this.agentChanged(); return; }
     this.host.logs.info("computer", `agent handed back conversation=${task.conversation} device=${device.id}`);
     const card = task.waitingCard;

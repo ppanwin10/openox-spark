@@ -12,6 +12,7 @@ enum Theme {
     static let surface = Color(light: 0xF4F4F4, dark: 0x272829)
     static let outline = Color(light: 0xE4E4E4, dark: 0x363738)
     static let danger = Color(red: 1, green: 59 / 255, blue: 48 / 255)
+    static let allowed = Color(light: 0x17692F, dark: 0x7BE39A)
 
     #if os(iOS)
     static let buttonHeight: CGFloat = 50

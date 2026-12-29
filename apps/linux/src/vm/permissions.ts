@@ -8,6 +8,8 @@ import { exposedActions, qualifiedName } from "./services/catalog";
 import type { Services } from "./services/manager";
 import { isObject } from "./services/support";
 import { directProtocols, protocolEnabled } from "./network-policy";
+import { appName } from "./app-names";
+import { programName } from "./terminal-programs";
 
 const strictness: Record<Policy, number> = { allow: 0, ask: 1, block: 2 };
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
@@ -96,19 +98,23 @@ export function musePermissionRoute(services: Services): VMRoute {
     if (computerTrustEnabled()) {
       const machine = context.computer?.() ?? null, policy = machine?.appPolicy, rules = policy?.rules ?? {};
       const names = new Map((machine?.recentApps() ?? []).map(app => [app.bundleID, app.name]));
-      const chosen = Object.keys(stored.actions).flatMap(key => /^ox\.computer\.(?:app|send):/.test(key) ? [key.slice(key.indexOf(":") + 1)] : []);
-      const apps = [...new Set([...names.keys(), ...Object.keys(rules), ...chosen])].filter(bundle => /^[A-Za-z0-9._-]{1,200}$/.test(bundle)).map(bundle => {
+      const chosen = Object.keys(stored.actions).flatMap(key => /^ox\.computer\.(?:app|send):/.test(key) ? [key.slice(key.indexOf(":") + 1).split("#")[0]!] : []);
+      const bundles = [...new Set([...names.keys(), ...Object.keys(rules), ...chosen])].filter(bundle => /^[A-Za-z0-9._-]{1,200}$/.test(bundle));
+      await Promise.all(bundles.filter(bundle => !names.has(bundle)).map(async bundle => { const name = await appName(bundle); if (name) names.set(bundle, name); }));
+      const apps = bundles.map(bundle => {
         const name = names.get(bundle) ?? bundle, rule = rules[bundle];
         // As computer use enforces it: the Mac's own rule (set only at the Mac), which a choice here may only make stricter, so an app the Mac limits is
         // shown, not changed, here. The Advanced default is for steps, not apps.
         const mac: Policy = rule === "ask" || rule === "block" ? rule : rule === "allow" || policy?.mode !== "allowlist" ? "allow" : "block";
         const id = `ox.computer.app:${bundle}`, picked = stored.actions[id], applies = !!picked && strictness[picked] >= strictness[mac];
         // Decision 0297: what a card's "Always approve" for messages in this app wrote, to be seen and taken back; without one there is nothing to change.
-        const send = `ox.computer.send:${bundle}`;
-        return { id: bundle, name, available: true, custom: picked !== undefined || stored.actions[send] !== undefined,
+        const send = `ox.computer.send:${bundle}`, inside = Object.keys(stored.actions).filter(key => key.startsWith(`${send}#`)).sort();
+        return { id: bundle, name, available: true, custom: picked !== undefined || stored.actions[send] !== undefined || inside.length > 0,
           actions: [{ ...action(id, `Use ${name}`, "write", mac, mac === "allow", mac === "allow" ? undefined : "Set on the computer itself."),
             effective: applies ? picked! : mac, scope: applies ? "action" : "fallback" },
-          ...stored.actions[send] === undefined ? [] : [action(send, `Send messages in ${name}`, "write", "ask")]] };
+          ...stored.actions[send] === undefined ? [] : [action(send, `Send messages in ${name}`, "write", "ask")],
+          // Decision 0303: the same for a program in it, which takes the messages there.
+          ...inside.map(key => action(key, `Send messages to ${programName(key.slice(send.length + 1))} in ${name}`, "write", "ask"))] };
       }).sort((one, other) => one.name.localeCompare(other.name));
       computer = [{ id: "@computer", name: "Steps on the computer", available: true, custom: computerPermissions.some(row => stored.actions[row.id] !== undefined),
         actions: computerPermissions.map(row => action(row.id, row.label, "write", row.fallback)) }, ...apps];
@@ -208,7 +214,7 @@ export function musePermissionRoute(services: Services): VMRoute {
       const remove = (key: string) => kind === "browser" ? key.startsWith("ox.web.browser.")
         : kind === "connector" ? approvals.belongs(key, id, `${stateKind(id)}:${id}`) || key === `ox.connector.background:${id}`
         : kind === "website" ? key === `ox.web.browser:${id}` || key.startsWith(`ox.web.browser:${id}:`)
-        : kind === "computer" ? id === "@computer" ? computerPermissions.some(row => row.id === key) : key === `ox.computer.app:${id}` || key === `ox.computer.send:${id}`
+        : kind === "computer" ? id === "@computer" ? computerPermissions.some(row => row.id === key) : key === `ox.computer.app:${id}` || key === `ox.computer.send:${id}` || key.startsWith(`ox.computer.send:${id}#`)
         : kind === "conversations" ? key === "ox.conversation.search"
         : kind === "coding" ? key === "ox.code.run" || key === "ox.code.start" || key === "ox.code.review"
         : key.startsWith(kind === "space" ? `ox.space.bridge:${id}` : `ox.schedule.execute:${id}`);

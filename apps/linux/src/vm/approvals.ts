@@ -3,7 +3,10 @@ import { folderRequestAction, windowImageAction, OxError, rollReceipts, type App
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
-import { browserTrustEnabled, chatApprovalEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, startWithoutCardEnabled, personalAgentEnabled, personalInitiativeEnabled, proactiveAgentEnabled, recallEnabled, reviewCarryEnabled } from "../config";
+import { appName } from "./app-names";
+import { isMail } from "./mail-programs";
+import { programName } from "./terminal-programs";
+import { browserTrustEnabled, chatApprovalEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, messageGrantsEnabled, museParityEnabled, oneSignInEnabled, startWithoutCardEnabled, personalAgentEnabled, personalInitiativeEnabled, proactiveAgentEnabled, recallEnabled, reviewCarryEnabled } from "../config";
 import { metadataPage } from "./metadata-page";
 import { lstat, readFile } from "node:fs/promises";
 import { protocolEnabled, protocolKey, type DirectProtocol } from "./network-policy";
@@ -30,7 +33,7 @@ type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL
   /** Decision 0296: it only reads, so what the person allowed for it holds for the agent's own follow-ups as well. */
   reads?: boolean };
 const trustedBrowser = new Set(["visit", "publicPages", "read", "interact", "download"]);
-type TaskScope = { id: string; expires: number; foreground: boolean; person?: boolean; liveSpeech?: true;
+type TaskScope = { id: string; expires: number; foreground: boolean; person?: boolean; /** Decision 0303: the person's answer to a card of their own request has started it (decision 0076). */ answer?: true; liveSpeech?: true;
   /** Decision 0295: nobody can answer a card here (a task's own worker), so what would ask is refused instead. */
   unattended?: true; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string>;
   discoveryActive?: () => boolean;
@@ -398,7 +401,8 @@ export class Approvals {
     }); }
     catch { throw ownerUnavailable(); }
     this.file = next;
-    for (const task of this.tasks.values()) task.grants.clear();
+    // What was put somewhere in this request is no approval, so it is still known.
+    for (const task of this.tasks.values()) { const put = task.grants.has(putThere); task.grants.clear(); if (put) task.grants.add(putThere); }
     // Decision 0114: an approval kept for a follow-up is withdrawn with the rest when the person changes a rule.
     this.approvedForTask.clear(); this.carried.clear();
     // Decision 0118: so are the approvals for a chat.
@@ -415,6 +419,18 @@ export class Approvals {
       if (museParityEnabled() || this.file.muse?.version === 1) await this.verifyOwnerPolicy();
       if (this.file.actions[action] === undefined) await this.allowNew(action);
     });
+  }
+  /** Decision 0303: the person's answer on a card that allows the same from then on. It restricts nothing, so it takes nothing back: what they have approved meanwhile stays, and a card that waits in another chat can still be answered. */
+  allowFromCard(action: string) {
+    return this.serial.run(async () => {
+      await this.load();
+      if (museParityEnabled() || this.file.muse?.version === 1) await this.verifyOwnerPolicy();
+      await this.fromCard(action);
+    });
+  }
+  private async fromCard(action: string) {
+    await this.allowNew(action);
+    if (museParityEnabled()) for (const changed of this.changes) changed();
   }
   private async allowNew(action: string) {
     const next = clone(this.file);
@@ -490,12 +506,13 @@ export class Approvals {
       this.file = next;
     });
   }
-  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>, person = false, discoveryActive?: () => boolean) {
+  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>, person = false, discoveryActive?: () => boolean, answer = false) {
     if (!museParityEnabled()) return work();
     if (this.tasks.has(conversation) || this.tasks.size >= 128) throw fail("conflict", "This task's original permission identity is unavailable.");
-    const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, discoveryURLs, expires: schedule ? Date.now() + taskLifetime() : Infinity, ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.unattended ? { unattended: true as const } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
+    const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, ...answer && this.left.get(conversation) === true ? { answer: true } : {}, discoveryURLs, expires: schedule ? Date.now() + taskLifetime() : Infinity, ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.unattended ? { unattended: true as const } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
       discoveryActive, grants: new Set([...schedule?.goal ? ["ox.goal.update"] : [], ...person && this.carried.delete(id) ? [carriedAction] : []]), denials: new Set() };
     this.tasks.set(conversation, task);
+    if (answer) this.left.delete(conversation);
     try {
       if (!schedule && publicLookup?.kind === "search" && publicLookup.ticker) {
         const policy = await this.current();
@@ -590,6 +607,11 @@ export class Approvals {
     const task = this.tasks.get(id);
     return task?.person === true && !task.schedule && !task.goal && task.expires > Date.now();
   }
+  /** Decision 0303: the turn goes on with the person's request because they answered a card that had ended it, such as handing the Mac back. */
+  private readonly left = new Map<number, boolean>();
+  /** A turn leaves a card that the person answers later: whether it is their request, and not a chat the agent has started or goes on with by itself. */
+  leavesCard(id: number) { const task = this.tasks.get(id); this.left.set(id, task?.person === true || task?.answer === true); if (this.left.size > 256) this.left.delete(this.left.keys().next().value!); }
+  answersCard(id: number) { const task = this.tasks.get(id); return task?.answer === true && !task.schedule && !task.goal; }
   personalScope(call: FunctionCall): object | undefined {
     const task = this.tasks.get(call.conversationId);
     return !call.page && !call.signal.aborted && this.personalRequest(call.conversationId) && this.validTask(call, task) ? task : undefined;
@@ -727,6 +749,19 @@ export class Approvals {
     return this.mutate(next => { next.actions = Object.fromEntries(Object.entries(next.actions).filter(([, policy]) => policy !== "allow")); });
   }
 
+  /** Decision 0303: what no longer asks because the person said so on a card: messages to an app, or to a program in one, and commands in a terminal. */
+  async allowed() {
+    await this.current();
+    return Object.keys(this.file.actions).filter(key => this.file.actions[key] === "allow" && (key.startsWith("ox.computer.send:") && !isMail(key) || key === "ox.computer.terminal")).sort();
+  }
+  /** Takes one back; how many ended. */
+  async disallow(action: string) {
+    await this.current();
+    if (this.file.actions[action] !== "allow") return 0;
+    await this.set(action, undefined);
+    return 1;
+  }
+
   policy(action: string, fallback: Policy): Policy {
     return this.resolution(action, fallback).policy;
   }
@@ -823,8 +858,9 @@ export class Approvals {
         || /^web:[a-z0-9.-]+:search$/.test(action) || ["read", "background"].includes(options.browser?.capability ?? "")));
     const taskGrant = !once && !options.standing && snapshot.policy === "ask" && (snapshot.task?.grants.has(action) || researchRead || snapshot.implicitLookup);
     const scope = taskGrant ? "task" : snapshot.scope;
-    // Decision 0118: in a request the person made, the command's card also offers "Approve for this chat", and an approval given that way covers the commands in that shared folder (which the sandbox keeps to).
-    const chat = chatApprovalEnabled() && options.chat && !call.page && call.conversationId >= 0 && snapshot.task?.person === true ? options.chat : undefined;
+    // Decision 0118: in a request the person made, the command's card also offers "Approve for this chat", and an approval given that way covers the commands in that shared folder (which the sandbox keeps to). Not where a card has one answer
+    // that allows more (decision 0303).
+    const chat = chatApprovalEnabled() && !messageGrantsEnabled() && options.chat && !call.page && call.conversationId >= 0 && snapshot.task?.person === true ? options.chat : undefined;
     const record = (decision: ApprovalReceipt["decision"], selected = scope, label?: string) => recordApproval(call, action, decision, selected, options.sourceURL, snapshot.task?.audit, label);
     const check = () => this.serial.run(async () => {
       await this.verifyOwnerPolicy();
@@ -861,12 +897,12 @@ export class Approvals {
     }
     const detail = options.detail ?? (options.args === undefined ? undefined : JSON.stringify(options.args, null, 2).slice(0, 4000));
     const body = options.body ?? call.step.purpose ?? "";
-    const offered = chat ? ["Approve", "Approve for this task", chatApprovalAnswer, alwaysApproveAnswer, "Deny"] : ["Approve", "Approve for this task", alwaysApproveAnswer, "Deny"];
+    const offered = ["Approve", ...messageGrantsEnabled() ? [] : ["Approve for this task", ...chat ? [chatApprovalAnswer] : []], alwaysApproveAnswer, "Deny"];
     const accepted = once || options.standing ? ["Approve"] : offered.filter(option => option !== "Deny");
     const answer = await approvalAnswer(call, action, snapshot.scope,
       { kind: "approval", title: options.title ?? actionLabel(action) ?? action, body, ...(detail ? { detail } : {}), action,
         ...(options.browser?.site ? { persistentScope: "site" } : {}), ...(options.standing || options.grants ? { grants: true as const } : {}),
-        ...(once || options.standing ? { options: ["Approve", "Deny"] } : !call.page && snapshot.task ? { options: offered } : {}) }, options.sourceURL);
+        ...(once || options.standing ? { options: ["Approve", "Deny"] } : { ...!call.page && snapshot.task ? { options: offered } : {}, ...messageGrantsEnabled() ? { allows: options.browser?.site ?? actionLabel(action) ?? options.title ?? action } : {} }) }, options.sourceURL);
     try {
       await check();
       if (answer.kind !== "answer") { await record("cancelled"); throw fail("cancelled", "The permission request was cancelled."); }
@@ -886,7 +922,8 @@ export class Approvals {
         await this.verifyOwnerPolicy();
         if (snapshot.revision !== this.revision || call.signal.aborted || !this.validTask(call, snapshot.task)) throw permissionDenied();
         if (answer.text === alwaysApproveAnswer || options.standing) {
-          const next = clone(this.file); next.actions[action] = "allow"; await this.publish(next);
+          if (messageGrantsEnabled()) await this.fromCard(action);
+          else { const next = clone(this.file); next.actions[action] = "allow"; await this.publish(next); }
         } else if (answer.text === "Approve for this task") {
           if (!snapshot.task) throw permissionDenied();
           remember(snapshot.task.grants, action);
@@ -987,6 +1024,22 @@ export const approvalsModule: VMFactory = async context => {
     close: async () => { release?.(); release = undefined; },
     routes: {
       approvals: async (request, _url, parts) => {
+        // Decision 0303: what needs no card any more, and taking it back. Only a card's answer adds to it.
+        if (parts.length === 1 && parts[0] === "allowed" && messageGrantsEnabled()) {
+          if (request.method === "GET") {
+            const names = new Map((context.computer?.()?.recentApps() ?? []).map(app => [app.bundleID, app.name]));
+            return json({ allowed: await Promise.all((await approvals.allowed()).map(async action => {
+              const [, bundle = "", program] = /^ox\.computer\.send:([^#]+)(?:#(.+))?$/.exec(action) ?? [], name = bundle && (names.get(bundle) ?? await appName(bundle) ?? bundle);
+              return { action, ...!bundle ? {} : program ? { app: programName(program), place: name } : { app: name } };
+            })) });
+          }
+          if (request.method !== "DELETE") throw new HTTPError(405, "Allow it on a card.");
+          const { action, ...more } = Object.fromEntries(_url.searchParams);
+          if (Object.keys(more).length || !action || !/^ox\.computer\.(?:terminal$|send:)/.test(action)) throw new HTTPError(400, "Say which one to take back.");
+          const ended = await approvals.disallow(action);
+          if (ended) context.emit({ type: "approvalHistory" });
+          return json({ ended });
+        }
         if (parts.length === 1 && parts[0] === "history" && request.method === "GET") {
           if (!museParityEnabled()) return json({ available: false });
           const { all, ...query } = Object.fromEntries(_url.searchParams), store = context.profile().approvalHistory;

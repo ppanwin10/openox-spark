@@ -17,8 +17,8 @@ extension WorkspaceClient {
         let workspace: HostRecord.ChatScope
 
         var chatGrant: Bool {
-            conversationId != nil && scope == .task && action == "ox.code.run" &&
-                label == "Run a command in a shared folder · this chat" && (decision == .approved || decision == .allowedByPolicy)
+            conversationId != nil && scope == .task && (decision == .approved || decision == .allowedByPolicy) &&
+                (action == "ox.code.run" && label == "Run a command in a shared folder · this chat" || action == "ox.computer.act" && label.hasSuffix(" · this chat"))
         }
 
         func context(in index: Index, ui: WorkspaceStrings = .system) -> (label: String, chat: Int?) {

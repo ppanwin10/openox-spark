@@ -11,7 +11,7 @@ import { findLocalServers, normalAddress } from "./local-servers";
 import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, personalLearningEnabled, providerSignInEnabled, talkGuideEnabled, windowViewEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
 import { chatLinkReportPath, computerFieldReceiptsEnabled, desktopProgressEnabled, taskGrantsEnabled, implicitPlanningEnabled, watchPreflightRequested } from "./config";
-import { dataSettingsEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled } from "./config";
+import { dataSettingsEnabled, messageGrantsEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
@@ -416,7 +416,7 @@ export class Host {
       directSpaceList: !!chatLinkReportPath(), desktopProgress: desktopProgressEnabled(), watchPreflight: watchPreflightRequested(), taskGrants: taskGrantsEnabled(), ownSteps: implicitPlanningEnabled(),
       evidenceOnly: evidenceOnlyEnabled(), researchPages: researchPagesEnabled(), priceSummary: priceSummaryEnabled(), sourceLabels: sourceLabelsEnabled(), readableQuotes: readableQuotesEnabled(), onePassChecks: onePassChecksEnabled(), lightLongChats: lightLongChatsLimit(), fewerTurns: fewerTurnsEnabled(), clearTools: clearToolsEnabled(), evidenceGoalChecks: evidenceGoalChecksEnabled(), renderedReads: renderedReadsEnabled(),
       agentInterpretation: agentInterpretationEnabled(), continuation: continuationEnabled(), browserJobs: browserJobsEnabled(), assistantVoice: assistantVoiceEnabled(), richAnswers: richAnswersEnabled(), quickAnswers: quickAnswersEnabled(), checkedSpaces: checkedSpacesEnabled(),
-      phone: phoneHostEnabled(), ...(phoneHostEnabled() ? { away: () => host.away } : {}), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), terminalProgress: terminalProgressEnabled(), computerTrust: computerTrustEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
+      phone: phoneHostEnabled(), ...(phoneHostEnabled() ? { away: () => host.away } : {}), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), terminalProgress: terminalProgressEnabled(), computerTrust: computerTrustEnabled(), messageGrants: messageGrantsEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
       ...(learnedSkillsEnabled() ? { learnedSkills: true, renderPage: (url: string, code: string | undefined, signal: AbortSignal) => host.renderPage(url, code, signal) } : {}),
       ...(personalLearningEnabled() ? { onSkillsChange: () => host.emit({ type: "skills" }), personalLearning: (id: number, text: string) => Approvals.for(context.paths.state).personalRequest(id)
         && !host.relayChats.has(id) && !requestsChatOnly(text) && !/\b(?:keep (?:it|this) private|private (?:request|chat)|(?:do not|don['’]t|never) learn)\b|(?:不要|别)(?:学习|记下)|仅限本聊天/iu.test(text) } : {}),
@@ -1321,6 +1321,7 @@ export class Host {
   }
 
   attention(id: number, request: PromptRequest) {
+    if (request.kind === "page") Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).leavesCard(id);
     if (this.vm?.quietRun(id)) return;
     const text = request.kind === "approval" ? "approval" : request.kind === "page" && request.page !== "desktop" ? "login" : "input";
     void this.profile.summary(id).then(summary => this.notify({ tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "high",
@@ -1368,6 +1369,8 @@ export class Host {
   submitDirect(id: number, text: string, attachments: string[], timeZone: string | undefined, owner: string, windowReview = false) {
     return this.submitTask(true, id, text, attachments, undefined, undefined, undefined, undefined, timeZone, undefined, owner, windowReview);
   }
+  /** Decision 0303: what no longer asks since the person said so on a card; undefined without the gate. */
+  async noLongerAsks() { return messageGrantsEnabled() ? Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).allowed() : undefined; }
   /** Decision 0114: the approval to run commands "for this task" of the request whose review card was answered with Request changes goes to the follow-up (`into`, the request id it will be sent with), if the gate is on and it applies. */
   carryApprovals(chat: number, from: string, into: string) { return Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).carry(chat, from, into); }
   /** Decision 0076: the turns the person's answers to waiting cards start, in order, each once its chat is free (with the rules of the person's own turn). */
@@ -1470,7 +1473,7 @@ export class Host {
       }
       return result;
     }, lookup,
-      ordinary && !chatOnly || !!follow?.trusted, namedSources, foreground && !(origin && "continuation" in origin), discoveryActive);
+      ordinary && !chatOnly || !!follow?.trusted, namedSources, foreground && !(origin && "continuation" in origin), discoveryActive, !!origin && "handoff" in origin);
     // A start that is refused (a chat already working) never reaches `finished`, where the request goes from the set.
     void task.catch(() => this.personal.delete(requestID));
     if (follow) {

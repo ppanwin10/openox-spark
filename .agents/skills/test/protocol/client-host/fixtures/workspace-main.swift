@@ -91,8 +91,9 @@ struct MainWindowJourney {
                 localStorage.setItem('ox.onboarded', '1'); localStorage.setItem('ox.whatsNew', release);
                 localStorage.setItem('ox.fullCopy', 'no')
                 """, arguments: ["release": input.latestRelease], in: nil, contentWorld: .page)
-            web.load(URLRequest(url: link))
-            try await until { try await web.evaluateJavaScript("!!window.openoxReleaseWorkspace && !!document.querySelector('.message-part')") as? Bool == true }
+            // The welcome may stand on the page already, and then it rightly doesn't let go. Now that it has been seen, the page starts again.
+            _ = try? await web.evaluateJavaScript("window.before = true; location.hash = '#\(link.fragment ?? "")'; location.reload(); null")
+            try await until { (try? await web.evaluateJavaScript("!window.before && !!window.openoxReleaseWorkspace && !!document.querySelector('.message-part')")) as? Bool == true }
         }
         if input.round == "unpaired" {
             try await until { app.mainWorkspace?.expired == true }

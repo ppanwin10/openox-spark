@@ -1,7 +1,7 @@
 import type { TurnState } from "../../core/prompts";
 import type { FileBackend, FileMount } from "../../core/file-mounts";
 import type { FileOperation } from "../../core/filesystem";
-import type { Step } from "./transcript";
+import type { MessageTarget, Step } from "./transcript";
 import type { LinuxProfile } from "./profile";
 import type { SpaceScheduleBinding } from "./library-contracts";
 import type { GoalTaskBinding } from "./goal-contracts";
@@ -12,6 +12,8 @@ export type PromptRequest =
   | { kind: "approval"; title: string; body: string; detail?: string; persistentScope?: "site"; options?: readonly string[];
     /** Decision 0298: lines of the body in other languages, by the line, where the Host writes them for this one card, so no device can have them in its own words. */
     translated?: Record<string, Record<string, string>>;
+    /** Decision 0303: what the answer that allows more is about: whom the assistant may write to then, or commands in a terminal; and any other permission by its name, a site's by the site. */
+    covers?: MessageTarget; allows?: string;
     /** Decision 0105 (step 3, 3c): approving writes a permission (a standing goal follow-through's, a one-time run's consent), so the card is answered only at
      * the Host, never from a device without it. */
     grants?: true;

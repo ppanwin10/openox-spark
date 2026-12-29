@@ -17,7 +17,7 @@ import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, editSchedule, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, clearSignOutCheck, closeSettings, focusModelConnection, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
   pendingSettingsVerification, reflowSettings, settingsHeading, showConnector, workspaceAppearance, type SettingsHost, type SettingsTab, type Provider } from "./settings";
-import { answeredCard, answerNote, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
+import { answeredCard, answerNote, approvalCard, formCard, messageTo, pageHandoffCard, pageItem, refreshSignIns, takeBack, whatIsAllowed, type Covers, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
 import { openProductPanel } from "./product-panel";
@@ -120,6 +120,8 @@ type Block = { id: string; createdAt: number; kind: Kind };
 type Prompt = { id: string; prompt: string; options: string[]; handedOff?: true };
 type View = { summary: Summary; blocks: Block[]; busy: boolean; pendingPrompt?: Prompt; follow: { label: string; message: string }[]; error: string | null; messageActions?: MessageActionsView; proactive?: ProactiveConversation;
   /** Decision 0302: the language of the person's messages, if they tell. */ language?: "zh" | "en";
+  /** Decision 0303 (gate on): the permissions to write without a card, in this chat and in every one. */
+  allowed?: string[];
   modelIssue?: string; modelChanged?: boolean; queueTarget?: string;
   /** Decision 0098: what the person sent while the chat worked, oldest first; `held` after a stop. Decision 0120: `steer` is meant for the run. */ queued?: { id: string; text: string; files: string[]; at: number; held?: true; steer?: true; manual?: true }[];
   /** Decision 0120: the chat works on the person's own request, so a message can go to the run. */ steerable?: true;
@@ -928,6 +930,7 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-proactive", proactiveMode());
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
   document.documentElement.toggleAttribute("data-clear-status", clearStatus());
+  document.documentElement.toggleAttribute("data-plain-answers", state.settings?.features?.plainAnswers === true);
   document.documentElement.toggleAttribute("data-task-grants", state.settings?.features?.taskGrants === true);
   document.documentElement.toggleAttribute("data-ui-polish", uiPolish());
   document.documentElement.toggleAttribute("data-native-side-chats", state.settings.features?.nativeSideChats === true);
@@ -2729,7 +2732,7 @@ function connectEvents() {
   events.addEventListener("commands", event => {
     try { runCard?.changed((JSON.parse((event as MessageEvent).data) as { conversationId: number }).conversationId); } catch {}
   });
-  events.addEventListener("approvalHistory", () => { if (museMode()) refreshMuseAgent(); });
+  events.addEventListener("approvalHistory", () => { if (museMode()) refreshMuseAgent(); if (state.view?.allowed && state.route.name === "chat") scheduleView(); });
   events.addEventListener("computer", () => { macUnlock = undefined; if (document.querySelector('[data-testid="follow-tabs-allow"]')) unlockState(); if (museMode() && state.agent === "activity") refreshMuseAgent(); refreshComputerPage("agent"); readChatComputer(); });
   events.addEventListener("discovery", refreshDiscovery);
   events.addEventListener("notifications", refreshPersonal);
@@ -5923,6 +5926,7 @@ function renderConversation(initial = false) {
       + (kind.modelIssue ? `:${recovery}:${recovery === "current" ? JSON.stringify(view.summary.model) : ""}` : "")
       + (kind.type === "confirm" && (kind as PromptKind).promptId ? `:keeps:${cardsKeptIn(view.summary.id)}` : "")
       + (museMode() && !waitingCard ? `:actions:${view.messageActions?.revision ?? "unready"}:${view.busy}` : "")
+      + (kind.type === "allowed" ? JSON.stringify(view.allowed) : "")
       + (kind.type === "userText" ? `${editable}:${view.summary.id}` : "") + (kind.type === "thinking" ? `@${block.createdAt}` : "")
       // Decision 0058: a "locked" line shows the unlock choice only while it's open, so its block redraws when that changes.
       + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && unlockOffered(item.followThrough)) ? ":unlock" : "")
@@ -6778,6 +6782,7 @@ function blockElement(block: Block, resolve: Resolve, pending: boolean, liveTrac
     return bubble;
   }
   if (kind.type === "thinking") return activity(block, liveTrace);
+  if (kind.type === "allowed") return allowedLine(kind.covers as Covers, kind.newest === true);
   if (kind.type === "confirm") {
     const prompt = kind as PromptKind;
     if (prompt.promptKind === "approval") return approvalCard(prompt, promptContext(pending));
@@ -6818,7 +6823,11 @@ function arrange(view: View, every = false): Block[] {
       // Decision 0105 (step 3, 3c): a card answered on this device whose answer waits for the Host, or that says what became of that answer, stays a card.
       if (kind.type === "confirm" && !(kind as PromptKind).promptId && ["approval", "page", "form"].includes(String((kind as PromptKind).promptKind))
         && !(kind as PromptKind).answerWaits && !(kind as PromptKind).answerNote) {
-        entries.push({ kind: "card", card: block }); return;
+        entries.push({ kind: "card", card: block });
+        // Decision 0303: what the person allowed from now on stays where the card was, whether the steps are shown or not.
+        const { covers, answer } = kind as PromptKind;
+        if (covers && view.allowed && answer === "Always approve") body.push({ id: `allowed:${block.id}`, createdAt: block.createdAt, kind: { type: "allowed", covers } });
+        return;
       }
       if (kind.type === "agentContent" && !kind.failure) {
         const items = itemsOf(block), folded = items.filter(item => item.followThrough?.kind === "unlocked" && !item.followThrough.quiet && (working || index < done));
@@ -6841,6 +6850,9 @@ function arrange(view: View, every = false): Block[] {
     const said = body.findLastIndex(block => block.kind.type === "agentContent" && itemsOf(block).some(item => item.text !== undefined || item.progress !== undefined || item.skills));
     out.push(...body.slice(0, said + 1), ...cards, ...body.slice(said + 1));
   });
+  // Allowed again after it was taken back: only the newest line can be in force.
+  const later = new Set<string>();
+  for (const { kind } of out.toReversed()) if (kind.type === "allowed") { const { action } = kind.covers as Covers; kind.newest = !later.has(action); later.add(action); }
   return out;
 }
 
@@ -6853,6 +6865,15 @@ function thoughtFor(duration: number) {
   const seconds = Math.max(1, Math.round(duration));
   if (seconds < 60) return seconds === 1 ? t("thoughtForSecond") : t("thoughtForSeconds", { seconds });
   return t(seconds % 60 === 1 ? "thoughtForMinutesSecond" : "thoughtForMinutes", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 });
+}
+
+/** Decision 0303: what no longer asks since the person said so on a card, and taking it back. */
+function allowedLine(covers: Covers, newest: boolean) {
+  const { action } = covers, chat = shownId(), holds = newest && state.view?.allowed?.includes(action) === true, name = messageTo(covers);
+  const text = spacedLatin(action === "ox.computer.terminal" ? t(holds ? "allowedLineCommands" : "takenBackCommands") : t(holds ? "allowedLine" : "takenBackLine", { name }));
+  return h("p", { className: "allowed-line", "data-testid": "allowed-line", "data-holds": holds ? "" : null }, icon("shieldCheck", 14), h("span", {}, text), holds ? h("button", { type: "button", className: "allowed-back", "data-testid": "allowed-back", "aria-label": t("takeBackNamed", { what: whatIsAllowed(covers) }),
+    onclick: (event: Event) => { const button = event.currentTarget as HTMLButtonElement; button.disabled = true;
+      void takeBack(action).then(() => { if (shownId() === chat) void loadView(); }, error => { button.disabled = false; failed(error); }); } }, t("takeBack")) : null);
 }
 
 /** Decision 0302: a finished request's steps: what matters, a line each, in the language of the request. All details are one tap further. */

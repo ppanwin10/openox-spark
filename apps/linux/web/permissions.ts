@@ -3,6 +3,7 @@ import { api, APIError, ask, menu, toast } from "./client";
 import { h, icon, loader, type IconName } from "./dom";
 import { hostText, t, type StringKey } from "./i18n";
 import { keepFocus } from "./capabilities";
+import { plainAnswers } from "./prompts";
 import type { Settings } from "./settings";
 
 type Policy = "allow" | "ask" | "block";
@@ -262,9 +263,9 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
     if (!selected) { object = undefined; draw(); return; }
     const steps = selected.id === "@computer", name = steps ? stepsName : selected.name;
     bridge.heading(name, true);
-    frame(section("", ...selected.actions.map(action => steps ? policy(action) : policy(action, t(action.id.startsWith("ox.computer.send:") ? "ppComputerSendApp" : "ppComputerUseApp", { app: selected.name })))),
+    frame(section("", ...selected.actions.map(action => steps || action.id.includes("#") ? policy(action) : policy(action, t(action.id.startsWith("ox.computer.send:") ? "ppComputerSendApp" : "ppComputerUseApp", { app: selected.name })))),
       button(t("ppReset"), "permission-reset-object", () => void reset(`computer:${selected.id}`, name), "ghost danger"),
-      note(steps ? t("ppComputerBoundary", { agent: about.agent }) : t("ppComputerAppBoundary", { agent: about.agent, app: selected.name })));
+      note(steps ? t("ppComputerBoundary", { agent: about.agent, answer: t(plainAnswers() ? "answerKind" : "alwaysApprove") }) : t("ppComputerAppBoundary", { agent: about.agent, app: selected.name })));
   }
   /** Decision 0112: the two actions of the shared folders (run a command, start a project); a page of its own, one level, as Past chats has. Decision 0113: with the review card on, a third row says whether a finished request asks to be reviewed. */
   function drawCoding(rows: ObjectRow[], about: { agent: string }) {

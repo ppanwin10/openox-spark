@@ -5,7 +5,7 @@ import { hostText, locale, spacedLatin, t } from "./i18n";
 
 export type Field = { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean };
 export type PromptKind = { type: string; promptKind?: string; prompt: string; options: string[]; answer?: string; resolution?: string; promptId?: string; publicWebApproval?: boolean;
-  title?: string; detail?: string; translated?: Record<string, Record<string, string>>; persistentScope?: "site"; fields?: Field[]; page?: string; done?: string; submit?: string; login?: boolean; saveLogin?: boolean;
+  title?: string; detail?: string; translated?: Record<string, Record<string, string>>; covers?: Covers; allows?: string; persistentScope?: "site"; fields?: Field[]; page?: string; done?: string; submit?: string; login?: boolean; saveLogin?: boolean;
   /** Decision 0058: the answer is a secret (the Mac password) sent only from an HTTPS page or on the Host computer. */
   secure?: boolean;
   /** Decision 0105 (step 3, 3c): the Host lets a device answer this waiting card without it (the agent's own questions and listed approvals only; an
@@ -14,6 +14,15 @@ export type PromptKind = { type: string; promptKind?: string; prompt: string; op
   /** Decision 0105 (step 3, 3c): the cards the step asked (their ids); and on this device, an answer given here that waits for the Host (`answerWaits`, the
    * Host's kind of machine), or what the Host said of one it couldn't give (`answerNote`). */
   cards?: string[]; answerWaits?: "mac" | "computer"; answerNote?: { card: string; answer?: string } };
+/** Decision 0303: what the answer of a card that allows more is about, with the permission it gives: messages to an app, or to a program in one; or commands in a terminal. `allows` names any other. */
+export type Covers = { action: string; app: string; place?: string };
+export const messageTo = ({ app, place }: { app: string; place?: string }) => place ? t("messageToIn", { app, place }) : app;
+export const whatIsAllowed = (covers: Covers) => spacedLatin(covers.action === "ox.computer.terminal" ? t("allowedCommands") : t("allowedMessages", { name: messageTo(covers) }));
+/** Decision 0303: from now on it asks again, in every chat. */
+export const takeBack = (action: string) => api<{ ended: number }>(`/api/approvals/allowed?${new URLSearchParams({ action })}`, { method: "DELETE" });
+/** Decision 0303: a card has at most one answer that allows more than this once, and says all of them plainly. */
+export const plainAnswers = () => document.documentElement.hasAttribute("data-plain-answers");
+const ofMessages = (kind: PromptKind) => kind.covers?.action.startsWith("ox.computer.send:") === true;
 export type PageCard = { id: string; title: string; url: string };
 export interface Handoff { conversationId: number | null; promptId: string; title: string; body: string; done: string; respond?(): Promise<unknown> }
 export interface PromptContext { conversationId: number | null; pending: boolean; answered(): void; openPage(id: string, handoff?: Handoff): void; isOpen(id: string): boolean;
@@ -26,6 +35,8 @@ export interface PromptContext { conversationId: number | null; pending: boolean
 const approvalLabels: Record<string, () => string> = { Approve: () => t("approve"), "Always approve": () => t("alwaysApprove"), Deny: () => t("deny"),
   "Approve for this task": () => t("ppApproveTask"), "Approve for this chat": () => t("ppApproveChat"), "Approve once": () => t("approveOnce"), "I'll do it myself": () => t("doItMyself"),
   "Let OpenOx try": () => t("letOpenOxTry"), "I'll do it": () => t("illDoIt"), Cancel: () => t("cancel") };
+const plainLabels: Record<string, () => string> = { Approve: () => t("answerAllow"), "Approve once": () => t("answerOnce"), "Always approve": () => t("answerKind"), Deny: () => t("answerNo") };
+const plainResolved: Record<string, () => string> = { Approve: () => t("answeredAllow"), "Approve once": () => t("answeredAllow"), "Always approve": () => t("answeredKind"), Deny: () => t("answeredNo") };
 const resolvedLabels: Record<string, () => string> = { Approve: () => t("approved"), "Always approve": () => t("alwaysApproved"), Deny: () => t("denied"),
   "Approve for this task": () => t("ppApprovedTask"), "Approve for this chat": () => t("ppApprovedChat"), Submitted: () => t("submitted"), Cancelled: () => t("cancelled"), Closed: () => t("cancelled"), Done: () => t("done"),
   "Approve once": () => t("approved"), "I'll do it myself": () => t("tookOver"), "Hand back": () => t("handedBack"),
@@ -61,9 +72,9 @@ async function respond(context: PromptContext, card: HTMLElement, body: Record<s
 /** An answered card in a few words: its icon, title and answer (decision 0074 lists it among a request's steps). */
 export function answeredCard(kind: PromptKind) {
   const answer = kind.answer === undefined ? t(kind.resolution === "Not recorded" ? "decisionNotRecorded" : "notAnswered")
-    : kind.persistentScope === "site" && kind.answer === "Always approve" ? t("ppAllowedSite") : resolvedLabels[kind.answer]?.() ?? hostText(kind.answer);
+    : plainAnswers() && plainResolved[kind.answer] ? plainResolved[kind.answer]!() : kind.persistentScope === "site" && kind.answer === "Always approve" ? t("ppAllowedSite") : resolvedLabels[kind.answer]?.() ?? hostText(kind.answer);
   const symbol: IconName = kind.promptKind === "form" ? "key" : kind.page === unlockPage ? "lock" : kind.page === desktopPage ? "monitor" : kind.promptKind === "page" ? "globe" : "shield";
-  return { symbol, title: commandWords(kind)?.does ?? hostText(kind.title || kind.prompt), answer };
+  return { symbol, title: commandWords(kind)?.does ?? said(kind, kind.title || kind.prompt), answer };
 }
 
 function resolved(kind: PromptKind, testID: string) {
@@ -152,10 +163,12 @@ function publicationSummary(kind: PromptKind) {
       names.length > 2 ? h("div", { className: "request-summary-when" }, t("feedProposedMore", { count: names.length - 2 })) : null));
 }
 
+/** A line of the card's in this language: the Host's own words for this one card, where it gave them. */
+const said = (kind: PromptKind, line: string) => kind.translated?.[locale]?.[line] ?? hostText(line);
 /** Decision 0298: the Host's own words for one command: what it does, what follows from it, and what else the card says. */
 function commandWords(kind: PromptKind) {
   const own = kind.translated, lines = (kind.prompt ?? "").split("\n"), at = lines.findIndex(line => Object.hasOwn(own?.["zh-Hans"] ?? {}, line));
-  if (!own || !kind.detail || at < 0 || at + 1 >= lines.length) return undefined;
+  if (!own || !kind.detail || ofMessages(kind) || at < 0 || at + 1 >= lines.length) return undefined;
   const said = (line: string) => own[locale]?.[line] ?? hostText(line);
   return { before: lines.slice(0, at).map(said), does: said(lines[at]!), then: said(lines[at + 1]!), notes: lines.slice(at + 2).map(said) };
 }
@@ -168,6 +181,13 @@ function commandView(kind: PromptKind, { before, does, then, notes }: NonNullabl
 }
 
 const sourceLine = (title: string) => title.includes(" - ") ? title.replace(" - ", " · ") : `Ox · ${title}`;
+
+/** Decision 0303: a card for a message: what is sent, all of it one press away. */
+function messageView(kind: PromptKind) {
+  const id = kind.promptId!, lines = kind.prompt.split("\n"), fold: HTMLDetailsElement | null = kind.detail ? h("details", { className: "request-fold", "data-testid": "approval-message-fold", open: openCommands.has(id), ontoggle: () => { if (fold!.open) openCommands.add(id); else openCommands.delete(id); } },
+    h("summary", {}, t("wholeMessage"), icon("chevron", 12)), h("pre", { className: "request-detail" }, kind.detail)) : null;
+  return [...lines.map((line, index) => h("p", { className: `request-prompt${fold && !index ? " request-said" : ""}` }, said(kind, line))), fold];
+}
 
 const commandCards = new Set(["Run a command", "Use the internet for a command"]);
 const commandMore = /^… \+\d+ lines?$/;
@@ -190,7 +210,7 @@ function spaceRead(kind: PromptKind) {
 /** The Host writes a command into these cards' words as "$ first line", "> the next lines" and "… +N lines", and ends with one sentence of its own. Found there, counting
  * back from that last line (so that nothing before it, a purpose or a name, can pass for the command), it is drawn as code between the words around it; not found, the words stay as they are. */
 function promptView(kind: PromptKind) {
-  const words = (lines: string[]) => lines.length ? [h("p", { className: "request-prompt" }, hostText(lines.join("\n")))] : [];
+  const words = (lines: string[]) => lines.length ? [h("p", { className: "request-prompt" }, kind.translated ? lines.map(line => said(kind, line)).join("\n") : hostText(lines.join("\n")))] : [];
   // An end the Host gives in UTC is said on this device's clock.
   const lines = (kind.prompt ?? "").split("\n").flatMap((line, index, all) => all[index - 1] === "Ends (UTC):" ? []
     : line === "Ends (UTC):" && dateTime(all[index + 1]) ? [`${t("taskScopeUntil")}${locale === "zh-Hans" ? "：" : ": "}${dateTime(all[index + 1])}`] : [line]), sentence = lines.length - 1;
@@ -207,9 +227,17 @@ function promptView(kind: PromptKind) {
     ...words(lines.slice(sentence))];
 }
 
-export function approvalCard(kind: PromptKind, context: PromptContext) {
-  if (!kind.promptId || !context.pending) return resolved(kind, "resolved-approval");
-  const command = commandWords(kind), detail = command ? undefined : kind.detail, watch = watchApprovals.has(kind.title ?? ""), spaces = spaceRead(kind);
+/** Decision 0303: beside the answer that allows more: what it allows, and where to take it back. */
+const allowsMore = (kind: PromptKind) => kind.persistentScope === "site" ? t("allowsOnSite", { site: kind.allows ?? kind.title?.split(" - ").at(-1) ?? "" }) : t("allowsKind", { what: hostText(kind.allows ?? kind.title ?? "") });
+
+export function approvalCard(card: PromptKind, context: PromptContext) {
+  if (!card.promptId || !context.pending) return resolved(card, "resolved-approval");
+  // The Host's own words for that are the last two lines: the second says what goes on asking.
+  const plain = plainAnswers(), more = plain && card.options.includes("Always approve"), told = more && card.covers ? card.prompt.split("\n").slice(-2) : undefined;
+  return drawnApproval(told ? { ...card, prompt: card.prompt.split("\n").slice(0, -2).join("\n") } : card, context, plain, more ? told ? said(card, told[0]!) : allowsMore(card) : undefined, told && said(card, told[1]!));
+}
+function drawnApproval(kind: PromptKind, context: PromptContext, plain: boolean, more: string | undefined, still: string | undefined) {
+  const command = commandWords(kind), message = ofMessages(kind), detail = command || message ? undefined : kind.detail, watch = watchApprovals.has(kind.title ?? ""), spaces = spaceRead(kind);
   const inspect = t(spaces ? "spaceViewRequest" : "viewArguments");
   const info = detail ? h("button", { type: "button", className: "icon-button request-info", "aria-haspopup": "dialog", "aria-label": inspect, title: inspect,
     "data-testid": "approval-details", onclick: () => void formDialog({ title: t(spaces ? "spaceRequestDetails" : "arguments"),
@@ -224,15 +252,20 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
   const card = h("div", { className: `request-card${watch ? " watch-approval" : scopedRead ? " roomy scoped-read" : ""}${recurring ? " task-review" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null,
     "data-chat": kind.options.includes("Approve for this chat") ? "" : null },
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" },
-      sourceLine(hostText(kind.title) || t("approve")), spaces ? h("span", { className: "space-read-filter", "data-testid": "space-read-filter" },
+      sourceLine(said(kind, kind.title ?? "") || t("approve")), spaces ? h("span", { className: "space-read-filter", "data-testid": "space-read-filter" },
         t("spaceReadFilter"), ": ", h("bdi", {}, spaces.filter)) : null), info),
-    ...command ? commandView(kind, command) : recurring && kind.prompt.startsWith('"') ? [taskScope(kind.prompt)] : promptView(kind),
+    ...command ? commandView(kind, command) : message ? messageView(kind) : recurring && kind.prompt.startsWith('"') ? [taskScope(kind.prompt)] : promptView(kind),
     watch ? watchSummary(kind) : kind.title === "Publish Feed updates" || kind.title === "Save actionable Ideas" ? publicationSummary(kind) : scheduleSummary(kind));
-  card.append(h("div", { className: "request-options" }, ...kind.options.filter(option => option in approvalLabels).map(option => h("button", { type: "button",
+  const label = (option: string) => recurring && option === "Approve" ? t("taskGrantAllow")
+    : plain && plainLabels[option] ? option === "Approve" && (more || spaces || terminal) ? t("answerOnce") : plainLabels[option]!()
+    : kind.persistentScope === "site" && option === "Always approve" ? t("ppAllowSite") : spaces && option === "Always approve" ? t("spaceReadAlways") : (spaces || terminal) && option === "Approve" ? t("approveOnce") : approvalLabels[option]!();
+  const beside = `allows-${kind.promptId}`;
+  card.append(h("div", { className: `request-options${more ? " request-answers" : ""}` }, ...kind.options.filter(option => option in approvalLabels).map(option => h("button", { type: "button",
     className: `button ${option === "Approve" || option === "Approve once" || option === "Let OpenOx try" ? "primary" : "secondary"}`, "data-testid": `approval-${option.toLowerCase().replaceAll("'", "").replaceAll(" ", "-")}`,
-    "data-keeps": keeps(option) ? "" : null, onclick: () => void respond(context, card, { promptId: kind.promptId, answer: option }) },
-    recurring && option === "Approve" ? t("taskGrantAllow") : kind.persistentScope === "site" && option === "Always approve" ? t("ppAllowSite")
-      : spaces && option === "Always approve" ? t("spaceReadAlways") : (spaces || terminal) && option === "Approve" ? t("approveOnce") : approvalLabels[option]!()))));
+    "data-keeps": keeps(option) ? "" : null, onclick: () => void respond(context, card, { promptId: kind.promptId, answer: option }),
+    ...more && option === "Always approve" ? { "aria-label": label(option), "aria-describedby": beside } : {} },
+    ...more && option === "Always approve" ? [h("strong", {}, label(option)), h("small", { id: beside }, more)] : [label(option)]))));
+  if (still) card.append(h("p", { className: "request-note" }, still));
   return card;
 }
 

@@ -11,6 +11,7 @@ import { editMemory, readMemory } from "./review";
 import { memoryWaiting } from "./offline-edits";
 import { editIdentityDocument, originalLineEndings, originalMatches, showOriginal } from "./identity-document";
 import { hostText, locale, region, t, type StringKey } from "./i18n";
+import { plainAnswers, takeBack, whatIsAllowed } from "./prompts";
 import { loadNotices, loadTodoList, reminderAt } from "./personal-agent";
 import { noticeConversationID } from "../../../packages/agent/src/adapters/linux/notice-target";
 import { openMuseSearch as openSearch, type SearchHost } from "./search";
@@ -990,6 +991,8 @@ function openSoul(source: SoulSnapshot, host: MuseHost, guarded: boolean) {
 }
 const decisions: Record<ApprovalReceipt["decision"], StringKey> = { approved: "museDecisionApproved", alwaysApproved: "museDecisionAlways",
   allowedByPolicy: "museDecisionPolicy", denied: "museDecisionDenied", cancelled: "museDecisionCancelled", blockedByPolicy: "museDecisionBlocked" };
+/** As the card said it. */
+const decisionOf = (row: ApprovalReceipt) => t(plainAnswers() && row.decision === "alwaysApproved" ? "answeredKind" : decisions[row.decision]);
 const scopes: Record<ApprovalReceipt["scope"], StringKey> = { action: "museScopeAction", source: "museScopeSource", default: "museScopeDefault", fallback: "museScopeFallback",
   once: "museScopeOnce", task: "museScopeTask" };
 function validReceipt(row: ApprovalReceipt) {
@@ -1011,15 +1014,15 @@ function receiptContext(row: ApprovalReceipt, host: MuseHost) {
 function receiptDetail(row: ApprovalReceipt, host: MuseHost) {
   const view = sheet({ testID: "muse-history-detail", label: t("museHistoryDecision"), onClose: refreshMuseAgent });
   const field = (label: string, value: string, id: string) => [h("dt", {}, label), h("dd", { "data-testid": id }, value)];
-  const chatGrant = row.origin === "conversation" && row.scope === "task" && row.action === "ox.code.run"
-    && row.label === "Run a command in a shared folder · this chat" && (row.decision === "approved" || row.decision === "allowedByPolicy");
+  const chatGrant = row.origin === "conversation" && row.scope === "task" && (row.action === "ox.code.run" && row.label === "Run a command in a shared folder · this chat" || row.action === "ox.computer.act" && row.label.endsWith(" · this chat"))
+    && (row.decision === "approved" || row.decision === "allowedByPolicy");
   const link = row.origin === "conversation" && row.conversationId !== null && host.conversations().some(chat => chat.id === row.conversationId)
     ? h("button", { type: "button", className: "button secondary", "data-testid": "muse-receipt-chat", onclick: () => { view.close(); host.openChat(row.conversationId!); } },
       icon("chat", 16), t("museHistoryOpenChat")) : null;
   view.dialog.append(h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, t("museHistoryDecision")),
     h("button", { type: "button", className: "icon-button", "aria-label": t("close"), "data-testid": "muse-history-detail-close", onclick: view.close }, icon("close"))),
   h("div", { className: "sheet-body" }, h("h3", {}, hostText(row.label)), h("dl", { className: "muse-receipt-fields" },
-    ...field(t("museHistoryDecision"), t(decisions[row.decision]), "muse-receipt-decision"),
+    ...field(t("museHistoryDecision"), decisionOf(row), "muse-receipt-decision"),
     ...field(t("museHistoryTime"), when(row.recordedAt), "muse-receipt-time"),
     ...field(t("museHistoryAction"), row.action, "muse-receipt-action"),
     ...field(t("museHistorySource"), row.source ?? t("builtIntoOx"), "muse-receipt-source"),
@@ -1027,18 +1030,38 @@ function receiptDetail(row: ApprovalReceipt, host: MuseHost) {
     ...field(t("museHistoryContext"), receiptContext(row, host), "muse-receipt-context")),
     h("p", { className: "muted small", "data-testid": "muse-receipt-note" }, t("museHistoryDecisionNote")), link));
 }
+type Allowed = { action: string; app?: string; place?: string };
+/** Decision 0303: what no longer asks because the person said so on a card, with a way to take it back. */
+async function renderAllowed(section: HTMLElement, active: () => boolean) {
+  const { allowed } = await api<{ allowed: Allowed[] }>("/api/approvals/allowed").catch(error => { if (error instanceof APIError && error.status === 404) return { allowed: [] }; throw error; });
+  if (!active()) return;
+  if (!Array.isArray(allowed) || !allowed.length) { section.remove(); return; }
+  const focused = section.contains(document.activeElement);
+  section.hidden = false;
+  section.replaceChildren(h("h3", { className: "muse-section-heading muse-history-title" }, t("allowedTitle")), ...allowed.map(item => {
+    const what = whatIsAllowed({ action: item.action, app: item.app ?? item.action, ...item.place ? { place: item.place } : {} });
+    return h("div", { className: "muse-allowed-row", "data-testid": "muse-allowed-row" }, icon("shieldCheck", 18), h("strong", {}, what),
+      h("button", { type: "button", className: "button secondary small", "data-testid": "muse-allowed-back", "aria-label": t("takeBackNamed", { what }), onclick: (event: Event) => {
+        const button = event.currentTarget as HTMLButtonElement; button.disabled = true;
+        void takeBack(item.action).then(() => { if (active()) void renderAllowed(section, active).catch(failed); }, error => { button.disabled = false; failed(error); });
+      } }, t("takeBack")));
+  }), h("p", { className: "muse-panel-note" }, t("allowedStill")));
+  if (focused) section.querySelector<HTMLButtonElement>("button")?.focus();
+}
 async function renderHistory(body: HTMLElement, host: MuseHost, active: () => boolean) {
+  const standing = h("section", { className: "muse-allowed", "data-testid": "muse-allowed", hidden: true });
   const list = h("div", { className: "muse-history-list", "data-testid": "muse-history-list" });
   const status = h("div", { className: "muse-history-status", "aria-live": "polite" });
   const pageStatus = h("div", { className: "muse-history-status", "aria-live": "polite", "data-testid": "muse-history-page-status" });
   const continuation = h("div", { className: "muse-history-continuation" });
   let rows: ApprovalReceipt[] = [], cursor: string | null = null, total = 0, request = 0, loading = false;
-  body.replaceChildren(h("h3", { className: "muse-section-heading muse-history-title" }, t("museApprovalsHistory")), status, list, pageStatus, continuation,
+  void renderAllowed(standing, active).catch(() => standing.remove());
+  body.replaceChildren(standing, h("h3", { className: "muse-section-heading muse-history-title" }, t("museApprovalsHistory")), status, list, pageStatus, continuation,
     h("p", { className: "muse-panel-note muse-history-note" }, t("museHistoryDecisionNote")));
   const draw = () => {
     list.replaceChildren(...rows.map(row => h("button", { type: "button", className: `muse-history-row ${row.decision}`,
       "data-testid": `muse-receipt-${row.id}`, "data-decision": row.decision, onclick: () => receiptDetail(row, host) }, icon("shield", 18),
-      h("span", {}, h("strong", {}, hostText(row.label)), h("small", {}, t(decisions[row.decision]), " · ",
+      h("span", {}, h("strong", {}, hostText(row.label)), h("small", {}, decisionOf(row), " · ",
         h("time", { datetime: row.recordedAt, title: when(row.recordedAt) }, relativeTime(Date.parse(row.recordedAt)))),
       h("small", { className: "muse-history-context" }, [receiptContext(row, host), row.source].filter(Boolean).join(" · "))), icon("chevron", 14))));
     if (!rows.length && !loading) list.append(h("p", { className: "muse-panel-note", "data-testid": "muse-history-empty" }, t("museHistoryEmpty")));

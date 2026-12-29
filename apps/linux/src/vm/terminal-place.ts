@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { basename } from "node:path";
+import { programOf, type Program } from "./terminal-programs";
 import { folderShown } from "./terminal-screen";
 
 const said = async (...command: string[]) => {
@@ -19,6 +20,13 @@ export const shells = {
     if (!found.length) return [];
     const folders = new Map([...(await said("/usr/sbin/lsof", "-n", "-P", "-a", "-p", found.map(row => row.pid).join(","), "-d", "cwd", "-Fpn")).matchAll(/^p(\d+)\n(?:f.*\n)?n(\/.*)$/gm)].map(match => [match[1]!, match[2]!]));
     return found.flatMap(row => folders.has(row.pid) ? [{ tty: row.tty, folder: folders.get(row.pid)! }] : []);
+  },
+  /** Decision 0303: the agent programs that have the keyboard in a tab of this terminal. */
+  async programs(terminal: number): Promise<{ tty: string; program: Program }[]> {
+    const rows = (await said("/bin/ps", "-axo", "pid=,ppid=,stat=,tty=,args=")).split("\n").flatMap(line => { const [, pid, parent, state, tty, command] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line) ?? []; return pid ? [{ pid, parent: parent!, front: state!.includes("+"), tty: tty!, command: command! }] : []; });
+    const inside = new Set([String(terminal)]);
+    for (let before = 0; before !== inside.size;) { before = inside.size; for (const row of rows) if (inside.has(row.parent)) inside.add(row.pid); }
+    return rows.flatMap(row => { const program = inside.has(row.pid) && row.front ? programOf(row.command) : undefined; return program ? [{ tty: row.tty, program }] : []; });
   },
   /** Decision 0299: the programs in a terminal now, by their groups. */
   async groups(tty: string): Promise<ReadonlySet<number>> { return new Set((await rowsOf(tty)).map(row => row.group)); },

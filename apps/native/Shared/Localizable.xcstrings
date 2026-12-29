@@ -2047,6 +2047,31 @@
         }
       }
     },
+    "Allow once": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许这一次" } }
+      }
+    },
+    "Always allow this kind": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "以后这类都允许" } }
+      }
+    },
+    "Don’t allow": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "不允许" } }
+      }
+    },
+    "From now on, “%@” is allowed. To take it back, open Settings › Permissions.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "以后“%@”都允许。想收回，打开“设置 › 权限”。" } }
+      }
+    },
+    "From now on, this is allowed on %@. To take it back, open Settings › Permissions.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "以后在 %@ 上都允许。想收回，打开“设置 › 权限”。" } }
+      }
+    },
     "Allow camera access for OpenOx in Settings to scan the code.": {
       "localizations": {
         "zh-Hans": {
@@ -2152,7 +2177,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "始终批准"
+            "value": "以后都允许"
           }
         }
       }
@@ -2515,6 +2540,112 @@
             "value": "批准"
           }
         }
+      }
+    },
+    "Commands in a terminal": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在终端运行命令" } }
+      }
+    },
+    "Commands in a terminal no longer ask": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "以后在终端运行命令都允许" } }
+      }
+    },
+    "Created skill: %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "创建了 skill：%@" } }
+      }
+    },
+    "Created skills: %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "创建了 skill：%@" } }
+      }
+    },
+    "List the steps taken for each request in a chat. When this is off, a chat shows only the replies.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在对话里列出每次请求做了哪些步骤。关闭时只显示回复。" } }
+      }
+    },
+    "Messages to %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "给 %@ 发消息" } }
+      }
+    },
+    "Messages to %@ no longer ask": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "以后给 %@ 发消息都允许" } }
+      }
+    },
+    "No longer asks": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "不再询问" } }
+      }
+    },
+    "Paying, deleting, passwords and system settings ask every time.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "付款、删除、密码和系统设置每次都会问。" } }
+      }
+    },
+    "Send a message to %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "发消息给 %@" } }
+      }
+    },
+    "Show activity": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "显示处理过程" } }
+      }
+    },
+    "Show all of it": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看全文" } }
+      }
+    },
+    "Take back": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "收回" } }
+      }
+    },
+    "Take back: %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "收回：%@" } }
+      }
+    },
+    "Taken back. Commands in a terminal ask again": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已收回，在终端运行命令会再问你" } }
+      }
+    },
+    "Taken back. Messages to %@ ask again": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已收回，给 %@ 发消息会再问你" } }
+      }
+    },
+    "Updated skill: %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更新了 skill：%@" } }
+      }
+    },
+    "Updated skills: %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更新了 skill：%@" } }
+      }
+    },
+    "Used skill: %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用了 skill：%@" } }
+      }
+    },
+    "Used skills: %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用了 skill：%@" } }
+      }
+    },
+    "standing.place": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%1$@ in %2$@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%2$@ 里的 %1$@" } }
       }
     },
     "Approve for this chat": {
