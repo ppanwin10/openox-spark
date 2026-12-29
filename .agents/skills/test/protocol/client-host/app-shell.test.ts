@@ -1288,12 +1288,13 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
   await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
     const page = await open(375, { touch: true, language: "zh", hash: "#/settings/general" });
     const size = async (id: string) => {
-      const control = page.getByTestId(id);
-      await control.waitFor();
-      expect(await control.evaluate(node => {
+      const control = page.getByTestId(id), least = () => control.evaluate(node => {
         const { width, height } = node.getBoundingClientRect();
         return Math.round(Math.min(width, height));
-      })).toBeGreaterThanOrEqual(44);
+      });
+      await control.waitFor();
+      // The page is drawn again when its list arrives. A button measured just then has left and has no size: measure the one in its place.
+      expect(await least() || await least()).toBeGreaterThanOrEqual(44);
     };
     const palette = page.locator(".muse-accent-picker button");
     await palette.first().waitFor();
