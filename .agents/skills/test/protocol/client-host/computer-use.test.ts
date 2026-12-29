@@ -1158,6 +1158,25 @@ test("WVO-01/02 only an explicit approved direct look sends one transient window
   });
 }, 60_000);
 
+test("LK-14 (decision 0306) the card for one window is about the window as it is and goes by itself after a minute, so the Mac OpenOx unlocked isn't locked under it", async () => {
+  const before = process.env.OPENOX_LOCK_WAIT_MS;
+  process.env.OPENOX_LOCK_WAIT_MS = "300";
+  try {
+    await fixture({ ...windowGates, unlock: true }, async ({ host, api, bridge, chat }) => {
+      let mac!: Bridge;
+      const lock = lockScreen(() => mac, planBridge), desk = windowDesk();
+      mac = await bridge({ ...planBridge, locked: true }, command => lock.handle(command) ?? desk(command));
+      expect((await api("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
+      await until(() => host.computer!.desktop.unlockSaved === true, "the saved password reported");
+      const run = await chat([call("observe"), picture], { plain: true, answer: async () => { await Bun.sleep(1_500); expect(lock.locked).toBe(false); return "Approve once"; } });
+      expect(run.prompts).toHaveLength(1);
+      expect(parsed(run.results[1]!).screenshot).toContain("attached");
+      await until(() => lock.locked, "locked again after the work");
+      expect(unlockOps(mac)).toEqual(["unlock_save", "unlock", "lock"]);
+    });
+  } finally { if (before === undefined) delete process.env.OPENOX_LOCK_WAIT_MS; else process.env.OPENOX_LOCK_WAIT_MS = before; }
+}, 60_000);
+
 test("WVO-03 a picture requires its own current author, not a policy, a peer, a replay or an earlier yes", async () => {
   await fixture(windowGates, async ({ host, api, local, bridge, chat, requests }) => {
     const mac = await bridge(planBridge, windowDesk());
@@ -2934,9 +2953,9 @@ test("Follow-through UI FU-09 (decision 0073) the card names the step that won't
 // Decision 0058, unlocking the Host Mac (MU-01–MU-08): the first time it's locked the user chooses a saved password or unlocking it themselves.
 const macPassword = "correct horse battery staple";
 /** The Mac app's lock screen and Keychain: it keeps a password only if it's the account's; unlock types it and reports unlocked, lock reports locked. */
-function lockScreen(mac: () => Bridge) {
+function lockScreen(mac: () => Bridge, hello: Record<string, unknown> = ready) {
   let saved = false, locked = true;
-  const status = () => mac().send({ ...ready, type: "status", locked, unlockSaved: saved });
+  const status = () => mac().send({ ...hello, type: "status", locked, unlockSaved: saved });
   const later = () => { setTimeout(status, 10); };
   const screen = {
     /** How unlocking goes: someone unlocks it themselves while the Mac app types, it misses this time, or the account's password changed since it was saved. */
@@ -4481,14 +4500,13 @@ test("Mac unlock MU-11/12/13/18 the Mac is the person's if they unlock it themse
     await look();
     await Bun.sleep(2_500);
     expect(unlockOps(mac).slice(from)).toEqual(["unlock", "lock"]);
-    // The Mac didn't lock: still OpenOx's to lock, so the end of the next task tries again.
+    // The Mac didn't lock: still OpenOx's to lock, so it is tried again soon (decision 0306).
     from = await relocked();
     screen.locks = "not_locked";
     await look();
     await until(() => unlockOps(mac).length === from + 2, "the lock tried");
     expect(screen.locked).toBe(false);
     screen.locks = "ok";
-    await look();
     await until(() => screen.locked, "locked at last");
     expect(unlockOps(mac).slice(from)).toEqual(["unlock", "lock", "lock"]);
   });

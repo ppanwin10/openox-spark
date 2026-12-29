@@ -51,6 +51,8 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         for url in urls { AppModel.shared.handleIncoming(url) }
     }
 
+    func applicationWillTerminate(_ notification: Notification) { ComputerBridge.shared.lockBeforeQuitting() }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 

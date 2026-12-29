@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { awayMs, nativeAppsEnabled, nativeWatchGuideEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled, webWatchTalkEnabled } from "./config";
+import { awayMs, lockRetryMs, lockUnusedMs, lockWaitMs, nativeAppsEnabled, nativeWatchGuideEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled, webWatchTalkEnabled } from "./config";
 import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
@@ -74,10 +74,12 @@ type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since
   /** Decision 0092: the Host ended this device's control (handed back): until it asks for control again, input still on its way takes nothing. */
   handedBack?: boolean;
   frame(frame: Frame): void; notice(event: string, data: unknown): void; end(reason: EndReason): void };
-/** `device` (decision 0092): the device that took control, still named once it has let go. */
-type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control"; device?: string } | { kind: "stopped"; by: "mac" | "off" | "person" };
+/** `device` (decision 0092): the device that took control, still named once it has let go. `locked` (decision 0306): OpenOx had it unlocked, and has locked it for whoever touched it. */
+type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control"; device?: string; locked?: true } | { kind: "stopped"; by: "mac" | "off" | "person" };
 export type ChatLabel = { chat: string; mainChat: boolean };
 export interface AgentTask extends ChatLabel { readonly conversation: number; readonly stopped: AbortSignal; state: AgentState; asking: number; quietUntil: number;
+  /** Decision 0306: when the agent last began or went on with a step here, since when the person has been asked something, and whether that card goes by itself in a minute and needs the screen as it is. */ usedAt: number; askedAt?: number; brief?: boolean;
+  /** Decision 0306: the person has had the card about the Mac that was locked under the agent's hands. */ told?: boolean;
   /** Decision 0092: the card the agent waits on while the person has the computer, and the answer that hands it back. */ waitingCard?: { id: string; answer: string };
   /** Decision 0092: handed back before its card came: its next step says paused, so it looks again first. */ handedBack?: boolean;
   /** Decision 0092: when its card, left waiting on its own (0076), was answered: the turn the answer starts goes on with this task. */ resuming?: number }
@@ -88,7 +90,7 @@ const labelOf = (task: ChatLabel) => ({ chat: task.chat, ...task.mainChat ? { ma
 const releaseOnly = (body: Record<string, unknown>) => body.type === "mouse" ? body.kind === "up" || body.kind === "cancel"
   : body.type === "touch" && Array.isArray(body.events) && body.events.every(event => isObject(event) && (event.kind === "end" || event.kind === "cancel"));
 /** Decision 0092: what the agent waits for while paused: a device in control, or someone at the Host computer itself. */
-const waitingOf = (task: AgentTask) => computerTakeOverEnabled() && task.state.kind === "paused" ? { by: task.state.by } : {};
+const waitingOf = (task: AgentTask) => computerTakeOverEnabled() && task.state.kind === "paused" ? { by: task.state.by, ...task.state.locked ? { touched: true as const } : {} } : {};
 
 const encoder = new TextEncoder();
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -197,6 +199,15 @@ export class Computer {
   private unlockedByOx = false;
   private relockTimer?: ReturnType<typeof setTimeout>;
   private relockTries = 0;
+  /** Decision 0306: the Mac app locks the Mac by itself for whoever touches it while OpenOx has it open. */
+  private guards = false;
+  /** Decision 0306: the chat it was last unlocked for or used by, for what the person has to hear about it. */
+  private openedFor?: number;
+  /** Decision 0306: it has to be locked whatever the agent is doing there: someone touched it, or a device took control. */
+  private mustLock = false;
+  /** Decision 0306: after a lock that failed: when it is tried again, and whether the person has heard of it. */
+  private relockAt = 0;
+  private saidOpen = false;
   /** Steps deciding whether to unlock and about to start their task: no relock meanwhile. */
   private claims = 0;
   /** A lock sent to the Mac app and not yet confirmed. */
@@ -248,8 +259,8 @@ export class Computer {
   private unlocking?: Promise<UnlockOutcome>;
   private phoneUnlocking = false;
   private confirmedUnlocked = false;
-  unlock() {
-    this.unlocking ??= this.atLockScreen(() => this.unlockOnce("agent")).finally(() => { this.unlocking = undefined; });
+  unlock(chat?: number, asked = false) {
+    this.unlocking ??= this.atLockScreen(() => this.unlockOnce("agent", chat, asked)).finally(() => { this.unlocking = undefined; });
     return this.unlocking;
   }
   /** Decision 0059: the saved password and a device's are typed at the lock screen one at a time, so their keys never mix. */
@@ -259,10 +270,11 @@ export class Computer {
     this.typing = next.catch(() => {});
     return next;
   }
-  private async unlockOnce(owner: "agent" | "person"): Promise<UnlockOutcome> {
+  private async unlockOnce(owner: "agent" | "person", chat?: number, asked = false): Promise<UnlockOutcome> {
     if (!this.state.locked) return "already";
     // Decision 0070: with the app shell, the Mac app waits for the lock screen, clears its field and tries twice, which can take longer.
-    const result = await this.command("unlock", appShellEnabled() ? { careful: true } : {}, appShellEnabled() ? 30_000 : 20_000);
+    // Decision 0306: `guarded`: the Mac app locks it for whoever touches it. One the person asked for is theirs.
+    const result = await this.command("unlock", { ...appShellEnabled() ? { careful: true } : {}, ...this.guards && owner === "agent" && !asked ? { guarded: true } : {} }, appShellEnabled() ? 30_000 : 20_000);
     // Someone unlocked it (Touch ID, a Watch or the password) before or while the Mac app typed, and it stopped typing at once: theirs, not OpenOx's.
     const theirs = !result.ok && result.error === "already_unlocked";
     if (!result.ok && !theirs) {
@@ -275,15 +287,20 @@ export class Computer {
     if (this.state.locked) { this.host.logs.info("computer", "unlock error=still_locked"); return "failed"; }
     if (owner === "person") return this.bridge && this.confirmedUnlocked ? "unlocked" : "unavailable";
     if (theirs) { this.host.logs.info("computer", "unlocked by the person"); return "already"; }
+    this.leaveLock();
     this.unlockedByOx = true;
-    this.relockTries = 0;
+    this.openedFor = chat;
+    if (this.task) this.task.usedAt = Date.now();
     this.host.logs.info("computer", "unlocked by OpenOx");
     // A device took control while the Mac app typed: it may not know the password, so the Mac locks again at once, as when control is taken later.
     if ([...this.viewers.values()].some(viewer => viewer.control && viewer.device.id !== localDeviceID)) {
       this.host.logs.info("computer", "locking: a device took control while OpenOx unlocked the Mac");
+      this.mustLock = true;
       void this.lockNow(true);
       return "controlled";
     }
+    // Decision 0306: whatever becomes of the step that wanted it, it doesn't stay open.
+    this.relock(lockWaitMs());
     return "unlocked";
   }
 
@@ -337,8 +354,9 @@ export class Computer {
   /** Decision 0059: the person asked for the Mac unlocked, so it's theirs: OpenOx doesn't lock it again, nor when they take control from a device. */
   keepUnlocked() {
     if (!this.unlockedByOx) return;
-    this.unlockedByOx = false;
-    clearTimeout(this.relockTimer);
+    this.leaveLock();
+    // Nor does the Mac app when they touch it (decision 0306).
+    if (this.guards) void this.command("unlock_keep", {}, 5_000);
     this.host.logs.info("computer", "unlocked for the person: no relock");
   }
 
@@ -367,11 +385,27 @@ export class Computer {
    * A short grace lets the next step of the same work start without a lock in between. The Mac app confirms the lock, and refuses if someone used the Mac since. */
   private relock(delay = relockGrace) {
     clearTimeout(this.relockTimer);
-    if (!this.unlockedByOx || this.task || this.claims || this.state.locked) return;
-    this.relockTimer = setTimeout(() => void this.lockNow(), delay);
+    if (!this.unlockedByOx || this.state.locked || !this.mustLock && (this.task || this.claims)) return;
+    this.relockTimer = setTimeout(() => void this.lockNow(this.mustLock), delay);
     this.relockTimer.unref?.();
   }
-  /** `now`: a device took control, so it locks even while a task is running. */
+  /** Nothing of OpenOx's is left to lock: it is locked, or someone else's now. */
+  private leaveLock() {
+    clearTimeout(this.relockTimer);
+    this.unlockedByOx = this.mustLock = this.saidOpen = false;
+    this.relockTries = this.relockAt = 0;
+  }
+  /** Decision 0306: while a task goes on, what OpenOx unlocked isn't left open for nothing: a card may wait for hours, and the agent may be busy elsewhere. The next step there unlocks it again.
+   * A device that watches the screen may be there because of the card, so then it stays open as long as for an agent that does nothing there. */
+  private lockUnused(task: AgentTask) {
+    if (!this.unlockedByOx || this.state.locked || this.locking || this.pending.size || Date.now() < this.relockAt) return;
+    task.askedAt = this.host.profile.pendingPrompt(task.conversation) ? task.askedAt ?? Date.now() : undefined;
+    const soon = task.askedAt !== undefined && !task.brief && ![...this.viewers.values()].some(viewer => !viewer.preview);
+    if (Date.now() < (soon ? Math.max(task.askedAt!, task.usedAt) + lockWaitMs() : task.usedAt + lockUnusedMs())) return;
+    this.host.logs.info("computer", `locking: ${soon ? "the person is being asked" : "nothing is done there"} conversation=${task.conversation}`);
+    void this.lockNow(true);
+  }
+  /** `now`: even while a task is running: a device took control, someone touched the Mac, or nothing is done there (decision 0306). */
   private lockNow(now = false) {
     if (!this.locking && this.unlockedByOx && !this.state.locked && (now || !this.task && !this.claims))
       this.locking = this.lockOnce().finally(() => { this.locking = undefined; });
@@ -383,11 +417,17 @@ export class Computer {
     // The Mac app's status follows its reply.
     if (result.ok) for (let tries = 0; tries < 50 && !this.state.locked; tries++) await Bun.sleep(100);
     if (!this.unlockedByOx) return;
-    if (result.ok || this.state.locked) { this.unlockedByOx = false; return; }
-    if (result.error === "in_use") { this.unlockedByOx = false; this.host.logs.info("computer", "no relock: someone is using the Mac"); return; }
+    if (result.ok || this.state.locked) return this.leaveLock();
+    if (result.error === "in_use") { this.leaveLock(); this.host.logs.info("computer", "no relock: someone is using the Mac"); return; }
     this.host.logs.warning("computer", `relock error=${result.error}`);
-    if (++this.relockTries < 3) this.relock(30_000);
+    // Decision 0306: once more after a second, after ten, and then every minute until it is locked. Failed for the third time, the person hears of it; a Mac app that is gone may only be starting again, so it gets that minute.
+    const wait = ([1, 10][this.relockTries++] ?? 60) * lockRetryMs();
+    if (!this.saidOpen && this.relockTries >= (result.error === "bridge" ? 4 : 3) && this.openedFor !== undefined) { this.saidOpen = true; this.warn?.(this.openedFor, "stillOpen"); }
+    this.relockAt = Date.now() + wait;
+    this.relock(wait);
   }
+  /** Decision 0306: what the person hears in that chat: someone touched the Mac while OpenOx had it open, or it doesn't lock. The computer-use module says it. */
+  warn?: (chat: number, what: "touched" | "stillOpen") => void;
 
   private desktopChanged() {
     for (const listener of this.desktopListeners) {
@@ -485,10 +525,19 @@ export class Computer {
 
   stoppedTask(conversation: number): AgentTask | null { return this.stoppedChats.get(conversation) ?? null; }
 
-  beginAgent(conversation: number, label: ChatLabel): AgentTask | null {
+  /** Another chat whose work has the computer; work that is over lets go of it first. */
+  heldFrom(conversation: number): number | undefined {
     if (this.task && this.task.conversation !== conversation && !this.running(this.task.conversation)) this.endAgent();
+    return this.task && this.task.conversation !== conversation ? this.task.conversation : undefined;
+  }
+
+  /** `chat`: where the person sees what it does; a quiet look has a conversation of its own. */
+  beginAgent(conversation: number, label: ChatLabel, chat = conversation): AgentTask | null {
+    const elsewhere = this.heldFrom(conversation) !== undefined;
+    if (elsewhere) return null;
+    if (this.unlockedByOx) this.openedFor = chat;
     if (this.task) {
-      if (this.task.conversation !== conversation) return null;
+      this.task.usedAt = Date.now();
       if (this.task.chat !== label.chat || this.task.mainChat !== label.mainChat) {
         Object.assign(this.task, label);
         this.sync();
@@ -498,8 +547,8 @@ export class Computer {
     }
     const stop = new AbortController();
     clearTimeout(this.relockTimer);
-    this.task = { conversation, ...label, stopped: stop.signal, stop, state: { kind: "working" }, asking: 0, quietUntil: 0 };
-    this.watching = setInterval(() => { if (this.task && !this.running(this.task.conversation)) this.endAgent(); }, 500);
+    this.task = { conversation, ...label, stopped: stop.signal, stop, state: { kind: "working" }, asking: 0, quietUntil: 0, usedAt: Date.now() };
+    this.watching = setInterval(() => { if (!this.task) return; if (this.running(this.task.conversation)) this.lockUnused(this.task); else this.endAgent(); }, 500);
     this.watching.unref?.();
     this.host.logs.info("computer", `agent started conversation=${conversation}`);
     this.sync();
@@ -605,6 +654,8 @@ export class Computer {
     this.task = null;
     this.clearGuide();
     if (task) this.host.logs.info("computer", `agent ended conversation=${task.conversation}`);
+    // Decision 0306: it did nothing more there, so no card has said that someone touched the Mac.
+    if (task?.state.kind === "paused" && task.state.locked && !task.told && this.openedFor !== undefined) this.warn?.(this.openedFor, "touched");
     this.sync();
     this.agentChanged();
     this.relock();
@@ -617,13 +668,22 @@ export class Computer {
   private interrupt(by: "local" | "control", device?: string) {
     this.personEpoch++;
     this.clearGuide();
-    // Someone at the Mac itself is using it, so it's theirs now: OpenOx won't lock it again. A device taking control doesn't count: it may not know the password.
-    if (by === "local" && this.unlockedByOx) { this.unlockedByOx = false; clearTimeout(this.relockTimer); this.host.logs.info("computer", "no relock: someone is using the Mac"); }
-    const task = this.task;
+    // Decision 0306: OpenOx can't tell who touched the Mac it unlocked, so they get the lock screen, at once: the Mac app has begun to lock it. One from before can't, and leaves it to them. A device that takes control has it locked as well: it may not know the password.
+    const locks = by === "local" && this.unlockedByOx && this.guards, first = locks && !this.mustLock, task = this.task;
+    if (locks) {
+      this.host.logs.info("computer", "locking: someone touched a Mac OpenOx unlocked");
+      this.mustLock = true;
+      void this.lockNow(true);
+    } else if (by === "local" && this.unlockedByOx) { this.leaveLock(); this.host.logs.info("computer", "no relock: someone is using the Mac"); }
     // While its card waits nothing is done at the computer, and the card is for them to answer.
-    if (task && !task.asking && this.background?.(task.conversation)) return this.giveBack(task);
-    if (!task || task.state.kind !== "working" || task.asking > 0 || Date.now() < task.quietUntil) return;
-    task.state = { kind: "paused", by, ...device ? { device } : {} };
+    const gives = !!task && !task.asking && this.background?.(task.conversation) === true;
+    const pauses = !!task && !gives && task.state.kind === "working" && !task.asking && (locks || Date.now() >= task.quietUntil);
+    // The card with which it pauses says so; otherwise the chat does, once, however long someone moves the mouse.
+    if (first && !pauses && this.openedFor !== undefined) this.warn?.(this.openedFor, "touched");
+    if (gives) return this.giveBack(task);
+    if (!pauses) return;
+    if (locks) task.told = false;
+    task.state = { kind: "paused", by, ...device ? { device } : {}, ...locks ? { locked: true as const } : {} };
     this.host.logs.info("computer", `agent paused conversation=${task.conversation} by=${by}`);
     this.agentChanged();
   }
@@ -688,6 +748,7 @@ export class Computer {
     this.checkedEvents = false;
     this.readsInBackground = false;
     this.checksDrafts = false;
+    this.guards = false;
     this.readsPlaces = false;
     this.terminalTabs = "closed";
     this.checkedEpoch++;
@@ -728,6 +789,7 @@ export class Computer {
       this.checkedEvents = value.checkedEvents === true;
       this.readsInBackground = value.background === 1;
       this.checksDrafts = value.drafts === 1;
+      this.guards = value.guards === 1;
       const tabs = this.terminalTabs;
       this.readsPlaces = value.places === 1;
       this.terminalTabs = this.readsPlaces ? (["allowed", "ask", "denied"] as const).find(state => state === value.terminalTabs) ?? "closed" : "closed";
@@ -745,7 +807,12 @@ export class Computer {
         }
       }
       // Locked again, by the person or by OpenOx: nothing of OpenOx's is left to lock.
-      if (this.state.locked) { this.unlockedByOx = false; clearTimeout(this.relockTimer); }
+      if (this.state.locked) this.leaveLock();
+      // Decision 0306: the Mac app is back and finds it open. Only the app knows by whom: it, or this Host, may have ended in between. OpenOx's is locked now, unless the agent is using it.
+      else if (value.type === "hello" && (this.unlockedByOx || value.opened === true)) {
+        if (value.opened === false) this.leaveLock();
+        else { this.unlockedByOx = true; this.relockAt = 0; this.relock(0); }
+      }
       // Decision 0059: a locked Mac takes no input from devices but releases, so it lets go of the keys devices held; nothing stays held once it's unlocked.
       if (this.state.locked && !before.locked && macUnlockEnabled() && [...this.viewers.values()].some(viewer => viewer.held.length)) {
         for (const viewer of this.viewers.values()) viewer.held = [];
@@ -1234,6 +1301,7 @@ export class Computer {
     // Decision 0058: the device may not know the Mac's password, so a Mac OpenOx unlocked is locked at once; the agent unlocks it again to go on, once control ends.
     if (on && viewer.device.id !== localDeviceID && this.unlockedByOx) {
       this.host.logs.info("computer", "locking: a device took control of a Mac OpenOx unlocked");
+      this.mustLock = true;
       void this.lockNow(true);
     }
     this.agentChanged();

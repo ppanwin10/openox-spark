@@ -532,6 +532,8 @@ export const computerUseModule: VMFactory = context => {
   /** `handBack` (decision 0092): the answer that gives the computer back; the Host gives it for the person who hands back elsewhere. */
   const ask = async (call: FunctionCall, task: AgentTask, request: PromptRequest, action?: string, handBack?: string) => {
     task.asking++;
+    // Decision 0306: it is about the window as it is now, and goes by itself after a minute.
+    task.brief = action === windowImageAction;
     const before = call.profile.pendingPrompt(call.conversationId)?.id;
     const reply = action ? approvalAnswer(call, action, "once", request) : call.untimed(() => call.ask(request));
     const prompt = call.profile.pendingPrompt(call.conversationId)?.id;
@@ -549,6 +551,8 @@ export const computerUseModule: VMFactory = context => {
       clearTimeout(deadline);
       if (handBack) task.waitingCard = undefined;
       task.asking--;
+      task.brief = false;
+      task.usedAt = Date.now();
       task.quietUntil = Date.now() + quiet;
       task.stopped.removeEventListener("abort", withdraw);
       cardAnswered = true;
@@ -574,15 +578,19 @@ export const computerUseModule: VMFactory = context => {
       // Decision 0092: who paused it is kept (the device that took control, after it has let go), so the card says what happened.
       const before = computerTakeOverEnabled() && task.state.kind === "paused" ? task.state : undefined;
       const by = controllers.length ? "control" : before?.by ?? "local", device = controllers[0] ?? (by === "control" ? before?.device : undefined);
-      task.state = { kind: "paused", by, ...device ? { device } : {} };
+      const shut = by === "local" && task.state.kind === "paused" && task.state.locked === true;
+      if (shut) task.told = true;
+      task.state = { kind: "paused", by, ...device ? { device } : {}, ...shut ? { locked: true as const } : {} };
       // Decision 0092: the card names the agent and hands back; answered anywhere (the card, full-screen control, the Computer page), the agent goes on.
       const agent = computerTakeOverEnabled() ? await context.profile().identity.get().then(identity => identity.name || "OpenOx", () => "OpenOx") : "";
       const handBack = `Hand back to ${agent}`;
-      const answer = await ask(call, task, agent ? { kind: "page", title: "You're using the computer", page: "desktop", done: handBack,
+      const answer = await ask(call, task, agent ? { kind: "page", title: shut ? "OpenOx locked the computer" : "You're using the computer", page: "desktop", done: handBack,
         body: by === "control" && device ? `${agent} paused while you control ${host} from ${device}. Hand it back when you're done; it looks at the screen again first.`
+          : shut ? `Someone touched the mouse or keyboard of ${host}. ${agent} is waiting; hand it back when you're done.`
           : `Someone is using the mouse or keyboard on ${host}. ${agent} is waiting; hand it back when you're done.` }
-        : { kind: "page", title: "Paused while you use the Mac", page: "desktop", done: "Continue",
+        : { kind: "page", title: shut ? "OpenOx locked the computer" : "Paused while you use the Mac", page: "desktop", done: "Continue",
           body: controllers.length ? `${controllers[0]} is in control of ${host}. End control on ${screenPage()}, then choose Continue.`
+            : shut ? `Someone touched the mouse or keyboard of ${host}. When you're done, choose Continue and OpenOx looks at the screen again before its next step.`
             : `Someone is using the mouse or keyboard on ${host}. When you're done, choose Continue and OpenOx looks at the screen again before its next step.` }, undefined, agent ? handBack : undefined);
       log(call, "paused", app, ` by=${by} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
       if (task.stopped.aborted) return halted(call, task);
@@ -604,14 +612,18 @@ export const computerUseModule: VMFactory = context => {
     context.notify({ tag: `conversation-${chat}`, url: `/#/c/${chat}`, urgency: "normal", title: () => summary?.mainChat ? "Main chat" : summary?.title ?? host,
       body: language => noticeBody(notice, host, language) });
   };
-  /** A follow-through's chat hears "Unlocked" once, though each of its checks unlocks the Mac and it locks again in between. */
+  /** Decision 0306: said in the chat, with a notification, when someone touched the Mac while OpenOx had it unlocked and no card says so, or when it doesn't lock. */
+  const warn = (chat: number, what: "touched" | "stillOpen") => void tell(chat, what === "touched"
+    ? { kind: what, summary: `Someone touched the mouse or keyboard of ${host} while OpenOx had it unlocked. OpenOx locked it at once.`, summaryZh: `OpenOx 解锁 ${host} 期间有人碰了鼠标或键盘，已经马上锁上。` }
+    : { kind: what, summary: `OpenOx couldn’t lock ${host} after using it. Please check on it.`, summaryZh: `OpenOx 用完 ${host} 后没能锁上，请去看一下。` });
+  /** A chat hears "Unlocked" once for a follow-through, though each of its checks unlocks the Mac and it locks again in between, and once for a request (decision 0306). */
   const toldUnlocked = new Set<string>();
   const unlocked = async (call: FunctionCall, chat: number) => {
-    const schedule = follows.get(call.conversationId)?.schedule;
+    const about = follows.get(call.conversationId)?.schedule ?? approvals.requestOf(call);
     if (follows.get(call.conversationId)?.own) return;
-    if (schedule) {
-      if (toldUnlocked.has(schedule)) return;
-      toldUnlocked.add(schedule);
+    if (about) {
+      if (toldUnlocked.has(about)) return;
+      toldUnlocked.add(about);
       if (toldUnlocked.size > 200) toldUnlocked.delete(toldUnlocked.values().next().value!);
     }
     await tell(chat, { kind: "unlocked", ...follows.check(call.conversationId) && clearStatusEnabled() ? { quiet: 1 as const } : {} });
@@ -622,8 +634,9 @@ export const computerUseModule: VMFactory = context => {
     const follow = follows.get(call.conversationId), chat = follow?.chat ?? call.conversationId, quiet = follow?.phase === "check" || !!follow?.terminal?.scope;
     let note = "", missed = false;
     if (follow?.task || follow?.terminal?.scope?.unlock === false) return;
+    computer.warn ??= warn;
     if (computer.desktop.unlockSaved) {
-      const outcome = await computer.unlock();
+      const outcome = await computer.unlock(chat, asked);
       log(call, "unlock", null, ` result=${outcome}`);
       if (outcome === "unlocked") {
         if (follow?.terminal) follow.terminal.unlockedByHost = true;
@@ -671,7 +684,7 @@ export const computerUseModule: VMFactory = context => {
         if (next !== "changed") { answer = next; break; }
         if (computer.desktop.bridge && computer.desktop.locked && computer.desktop.unlockSaved && !triedSaved) {
           triedSaved = true;
-          const outcome = await computer.unlock();
+          const outcome = await computer.unlock(chat, asked);
           log(call, "unlock", null, ` result=${outcome}`);
           if (outcome === "unlocked" && !asked) await unlocked(call, chat);
         }
@@ -697,6 +710,15 @@ export const computerUseModule: VMFactory = context => {
       // "Unlocked" from a client while the Mac is still locked: the card asks again.
     }
   };
+  /** Decision 0306: the Mac was locked while the person was asked. For what they let go on it is unlocked again; the caller then compares what is there with what they were asked about. */
+  const reopen = async (call: FunctionCall, computer: Computer) => {
+    await computer.settled();
+    const state = computer.desktop;
+    if (!macUnlockEnabled() || !state.bridge || !state.locked || !state.accessibility || !state.unlockSaved || computer.controllers.length || approvals.liveSpeech(call)) return false;
+    await unlockFor(call, computer);
+    await computer.settled();
+    return !computer.desktop.locked;
+  };
   const begin = async (call: FunctionCall, need: "screen" | "accessibility", op: "observe" | "open_app" | "act"): Promise<{ computer: Computer; task: AgentTask; result?: undefined } | { result: Interrupted }> => {
     await allowed(call, op);
     const computer = context.computer?.(), stopped = computer?.stoppedTask(call.conversationId);
@@ -715,6 +737,20 @@ export const computerUseModule: VMFactory = context => {
       return macUnlockEnabled() && state.bridge && state.locked && (need === "screen" ? state.screen : state.accessibility);
     };
     await computer.settled();
+    // Decision 0306: whoever touched it got the lock screen, so it stays locked until it is handed back.
+    const held = computer.agentTask;
+    if (held?.conversation === call.conversationId && held.state.kind === "paused" && held.state.locked) {
+      session(held);
+      const result = await pause(call, computer, held);
+      if (result) return { result };
+    }
+    const occupied = () => {
+      follows.retry(call.conversationId);
+      return new OxError("unavailable", `OpenOx is using ${host} in another chat right now. Nothing was done.`, "Tell the user to try again when that chat is done.");
+    };
+    // Decision 0306: that chat's card may wait for long, with the Mac locked meanwhile. It isn't unlocked for a step that can't use it.
+    const taken = lockOnly() ? computer.heldFrom(call.conversationId) : undefined;
+    if (taken !== undefined && (follows.check(call.conversationId) || !follows.check(taken))) throw occupied();
     if (lockOnly() && !computer.controllers.length && call.name !== "ox.computer.fill" && !approvals.liveSpeech(call)) {
       await unlockFor(call, computer);
       // Whoever unlocked it may be there to use it.
@@ -731,7 +767,7 @@ export const computerUseModule: VMFactory = context => {
       const follow = follows.get(call.conversationId);
       const summary = await call.profile.summary(follow?.phase === "check" ? follow.chat : call.conversationId);
       const label = summary.mainChat ? { chat: "Main chat", mainChat: true } : { chat: summary.title, mainChat: false };
-      task = computer.beginAgent(call.conversationId, label);
+      task = computer.beginAgent(call.conversationId, label, follow?.chat);
       // A quiet follow-through check has the Mac (one resumed as the password was saved, say): it's short and nobody sees it, so a step the user
       // can see waits for it, up to 30 seconds, instead of failing. The same check, by its conversation: it stops being a check before its chat is removed.
       const holder = computer.agentConversation;
@@ -739,15 +775,12 @@ export const computerUseModule: VMFactory = context => {
         let next: AgentTask | null = null;
         for (let waited = 0; !next && waited < 30_000 && computer.agentConversation === holder && !call.signal.aborted; waited += 250) {
           await Bun.sleep(250);
-          next = computer.beginAgent(call.conversationId, label);
+          next = computer.beginAgent(call.conversationId, label, follow?.chat);
         }
         return next;
       });
     } finally { release(); }
-    if (!task) {
-      follows.retry(call.conversationId);
-      throw new OxError("unavailable", `OpenOx is using ${host} in another chat right now. Nothing was done.`, "Tell the user to try again when that chat is done.");
-    }
+    if (!task) throw occupied();
     session(task);
     if (!controlled) follows.available(call.conversationId, need);
     const result = await pause(call, computer, task);
@@ -758,6 +791,8 @@ export const computerUseModule: VMFactory = context => {
   };
   const send = (call: FunctionCall, computer: Computer, task: AgentTask, op: string, args: Record<string, unknown>) =>
     call.untimed(() => new Promise<CommandResult | "stopped">((resolve, reject) => {
+      // Decision 0306: someone has touched the Mac, and it is being locked, which takes a moment. Nothing more goes there; the step waits for them.
+      if (task.state.kind === "paused" && task.state.locked) return reject(new OxError("invalid_state", `Someone touched ${host}, so OpenOx locked it. Nothing was sent.`, "Observe the screen before doing anything else."));
       const cancel = new AbortController();
       const job = follows.get(call.conversationId)?.task;
       job?.check();
@@ -1176,18 +1211,18 @@ export const computerUseModule: VMFactory = context => {
   const asksAgain = new WeakMap<AgentTask, string>();
   /** What an approval is about: what is typed in the front window of an app and which window that is, in a terminal the line or the question there; and with `all`, for a step
    * that does more than send those words, everything else the window shows. A terminal's other text changes by itself. Undefined where this Mac can't say. `answer`: it may answer a question the Host can't read. */
-  const typedIn = async (call: FunctionCall, computer: Computer, app: App, all: boolean, answer: boolean) => {
+  const typedIn = async (call: FunctionCall, computer: Computer, app: App, all: boolean, answer: boolean): Promise<{ title?: string; typed: string; shown: string; unread?: true } | undefined> => {
     if (!computer.readsInBackground) return undefined;
     const result = await call.untimed(() => computer.command("look", { app: app.bundleID, maxElements: 500, ...visibleTerminalEnabled() ? { visibleTerminal: true } : {} }, undefined, call.signal));
     if (!result.ok || !isObject(result.data) || !Array.isArray(result.data.elements)) return undefined;
     const items = result.data.elements.flatMap(raw => { const item = elementOf(raw, app); return item && !secret(item) ? [item] : []; });
     if (isTerminal(app)) {
       const held = items.flatMap(item => { const rows = item.terminalText && item.value ? item.value.trimEnd().split("\n").slice(-14) : []; return !rows.length ? [] : [asksHere(rows) ? questionOf(rows) : heldLine(item.value!)]; });
-      // Nothing to compare, so an answer is asked for once more after someone was there.
-      return { typed: JSON.stringify(held), shown: answer && !held.length ? crypto.randomUUID() : "" };
+      // Nothing to compare, so an answer is asked for once more after someone was there, or the Mac was locked meanwhile.
+      return { title: "", typed: JSON.stringify(held), shown: "", ...answer && !held.length ? { unread: true as const } : {} };
     }
     const fields = items.filter(item => textFields.has(item.role)), rest = items.filter(item => !textFields.has(item.role));
-    return { typed: JSON.stringify([windowOf(result.data.window)?.title.replace(/^\(\d+\)\s*/, ""), ...fields.map(item => item.value ?? "")]), shown: all ? rest.map(item => `${item.role} ${item.label} ${item.value ?? ""}`).join("\n") : "" };
+    return { title: windowOf(result.data.window)?.title.replace(/^\(\d+\)\s*/, ""), typed: JSON.stringify(fields.map(item => item.value ?? "")), shown: all ? rest.map(item => `${item.role} ${item.label} ${item.value ?? ""}`).join("\n") : "" };
   };
   /** What Terminal's front window shows at this moment, for the Host's own checks before Return; undefined where this Mac can't say. */
   const shownNow = async (call: FunctionCall, computer: Computer, app: App) => (await frontTerminal(call, computer, app))?.text;
@@ -1507,6 +1542,7 @@ export const computerUseModule: VMFactory = context => {
         const lines = [...install ? [reasons.install] : [], ...asking ? ["This app asks before each step"] : [], `Open "${name}"`];
         const decision = await confirm(call, task, target, lines, install ? "ox.computer.install" : "ox.computer.app", install ? "install" : "app", false);
         if (typeof decision === "object") return decision;
+        await reopen(call, computer);
         ready(computer, "accessibility", call);
       }
       const result = await send(call, computer, task, "open_app", { app: name });
@@ -1700,6 +1736,7 @@ export const computerUseModule: VMFactory = context => {
         finally { if (decision !== "approved") letGo({ pid: checked.pid }); }
         if (decision === "handover") return handOver(call, computer, task, where, "commit", commits || step);
         if (decision !== "approved") return decision;
+        const reopened = await reopen(call, computer);
         ready(computer, "accessibility", call);
         // Whoever answers at the Mac itself has used it as well, so that alone doesn't count here.
         const still = box && await asItWas(call, computer, checked, box);
@@ -1708,12 +1745,14 @@ export const computerUseModule: VMFactory = context => {
           forget(call.conversationId);
           throw new OxError("conflict", `What stands in the box of ${programName(box.program)} changed while the card waited. Nothing was sent.`, "Look at it again. If the words are still right, clear the box, type them again and send them; it asks once more. Otherwise say what is left.");
         }
-        const now = before && computer.personEpoch !== person ? await read() : before, asked = lines.join("\n");
-        // Asked a second time, what else the window shows may go on changing by itself.
-        if (before && (now?.typed !== before.typed || now.shown !== before.shown && asksAgain.get(task) !== asked)) {
+        const used = computer.personEpoch !== person, now = before && (used || reopened) ? await read() : before, asked = lines.join("\n");
+        // Where nobody was there since, the title and what else the window shows have changed by themselves (decision 0306); the latter may go on so when it is asked a second time.
+        const again = asksAgain.get(task) === asked, other = before && (now?.typed !== before.typed || used && (now.title !== before.title || now.shown !== before.shown && !again));
+        const unread = !box && !trash && !stops && !again && (before ? before.unread && (used || reopened) : reopened);
+        if (other || unread) {
           asksAgain.set(task, asked);
           forget(call.conversationId);
-          throw new OxError("conflict", `Someone used ${checked.name} while the card waited, and what it shows has changed. Nothing was sent.`, "Look at it again. If it is still right, do the step again; it asks once more. Otherwise say what is left.");
+          throw new OxError("conflict", `${used ? `Someone used ${checked.name} while the card waited, and what it shows has changed` : `What is typed in ${checked.name} ${unread ? "can't be read, so nobody can say whether it is as it was" : "isn't what it was when the card was shown"}`}. Nothing was sent.`, "Look at it again. If it is still right, do the step again; it asks once more. Otherwise say what is left.");
         }
         return undefined;
       };
@@ -2078,8 +2117,20 @@ export const computerUseModule: VMFactory = context => {
     return { unlocked: true };
   };
 
+  /** Decision 0306: someone touched the Mac in the middle of a step, and it was locked under the agent's hands. That isn't a failure: the step waits for them, as the next one would. */
+  const handsOff = (handler: (call: FunctionCall) => Promise<unknown>) => async (call: FunctionCall) => {
+    try { return await handler(call); } catch (error) {
+      const computer = context.computer?.(), task = computer?.agentTask;
+      // Closing that card is an answer, too.
+      if (error instanceof OxError && error.code === "cancelled" || !computer || task?.conversation !== call.conversationId || task.state.kind !== "paused" || !task.state.locked || task.stopped.aborted || call.signal.aborted) throw error;
+      const result = await pause(call, computer, task);
+      if (!result) throw error;
+      return result;
+    }
+  };
+
   return {
-    handlers: Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [name, oneAtATime(handler)])),
+    handlers: Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [name, oneAtATime(handsOff(handler))])),
     hiddenFunctions: id => {
       if (!context.computer?.()?.agentEnabled) return Object.keys(handlers);
       if (!handlers["ox.computer.plan"]) return [];

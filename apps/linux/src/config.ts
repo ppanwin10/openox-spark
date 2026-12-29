@@ -246,6 +246,10 @@ export const routineRetryMs = () => milliseconds("OPENOX_ROUTINE_RETRY_MS", 5 * 
 export const awayMs = () => milliseconds("OPENOX_AWAY_MS", 3 * 60_000);
 export const awayRetryMs = () => milliseconds("OPENOX_AWAY_RETRY_MS", 60_000);
 export const awayTellMs = () => milliseconds("OPENOX_AWAY_TELL_MS", 2 * 60_000);
+/** Decision 0306: how long a computer that OpenOx unlocked stays open while the person is asked something, and while the agent does nothing there; and the second of the waits before a lock that failed is tried again. */
+export const lockWaitMs = () => milliseconds("OPENOX_LOCK_WAIT_MS", 10_000);
+export const lockUnusedMs = () => milliseconds("OPENOX_LOCK_UNUSED_MS", 2 * 60_000);
+export const lockRetryMs = () => milliseconds("OPENOX_LOCK_RETRY_MS", 1_000);
 /** Decision 0300: how long nobody has seen what is followed before the chat hears so, and how long until it may hear so again. */
 export const unseenTellMs = () => milliseconds("OPENOX_UNSEEN_TELL_MS", 5 * 60_000);
 export const unseenAgainMs = () => milliseconds("OPENOX_UNSEEN_AGAIN_MS", 6 * 60 * 60_000);

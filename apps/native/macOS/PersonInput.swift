@@ -24,6 +24,34 @@ nonisolated struct InputClock {
     }
 }
 
+/// Decision 0306: a Mac that OpenOx unlocked: since when it is open, whether it is locked for whoever touches it (`guarded`, which the Host asks for), and whether someone has.
+nonisolated struct OpenMac {
+    private(set) var openedAt: Date?
+    private(set) var guarded = false
+    private(set) var touched = false
+
+    mutating func opened(_ now: Date, guarded: Bool) {
+        openedAt = now
+        self.guarded = guarded
+        touched = false
+    }
+
+    /// It is locked again, or the person's: nothing of OpenOx's is left to lock.
+    mutating func closed() { self = OpenMac() }
+
+    /// Someone's own mouse or keys, never OpenOx's; the first half second after unlocking doesn't count. Whether it has to be locked for that.
+    mutating func saw(_ now: Date) -> Bool {
+        guard let openedAt, now.timeIntervalSince(openedAt) > 0.5 else { return false }
+        touched = true
+        return guarded
+    }
+
+    /// After the first touch it is locked or theirs.
+    var watches: Bool { openedAt != nil && !touched }
+    /// A Host from before leaves it to whoever touched it (decision 0058).
+    var mayLock: Bool { guarded || !touched }
+}
+
 /// Decision 0296: whether anyone is using this Mac, so that work nobody asked for just then never takes it from them.
 nonisolated enum PersonInput {
     private static let lock = NSLock()

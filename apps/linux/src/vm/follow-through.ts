@@ -18,7 +18,9 @@ export type FollowNotice = { kind: "blocked"; reason: Blocker | "inUse" } | { ki
   | { kind: "terminal"; reason: "decision" | "uncertain" | "unchanged" | "changed" }
   | { kind: "desktop"; reason: "decision" | "uncertain" | "missed" | "changed" }
   /** Decision 0058: OpenOx unlocked the Mac with the saved password, or the saved password didn't work and was forgotten. */
-  | { kind: "unlocked"; quiet?: 1 } | { kind: "unlockFailed" };
+  | { kind: "unlocked"; quiet?: 1 } | { kind: "unlockFailed" }
+  /** Decision 0306: someone touched the Mac while OpenOx had it unlocked, or it didn't lock again. */
+  | { kind: "touched" | "stillOpen" } & Worded;
 /** Decision 0073: the final step the person's own message asked for. It runs without the "Run a command" card: in this app, right after exactly this
  * text, this key once. */
 export type AskedStep = { app: string; text: string; key: string };

@@ -19,7 +19,7 @@ export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; s
   watchTalk?: { chat: number; task: string; viewer?: string };
   display: { width: number; height: number } | null; displays?: DesktopDisplay[]; local: boolean; sessions: { device: string; since: string; you: boolean }[];
   /** `by` (decision 0092): what a paused agent waits for: a device in control, or someone at the computer itself. */
-  agent?: { chat: string; mainChat?: true; state: "working" | "paused" | "stopped"; by?: "control" | "local" } | null;
+  agent?: { chat: string; mainChat?: true; state: "working" | "paused" | "stopped"; by?: "control" | "local"; touched?: true } | null;
   /** Decision 0059: a locked Mac can be unlocked from the screen's lock panel. */
   unlock?: boolean; quickUnlock?: string | null };
 export type DesktopFrame = { data: string; width: number; height: number; display?: number; stamp?: string };
@@ -1062,7 +1062,7 @@ class DesktopView {
     const handBack = { action: spacedLatin(t("takeOverHandBackTo", { agent: name })), run: () => void this.handBack() };
     const line: AgentLine = this.control ? { state: "yours", text: spacedLatin(t("takeOverYours", { agent: name })), ...handBack }
       : agent.state === "working" ? { state: "working", text: spacedLatin(t("takeOverWorking", { agent: name, chat })), action: t("takeOverTake"), run: () => this.setControl(true, false) }
-      : agent.by === "local" ? { state: "local", text: spacedLatin(t(takeOver.mac ? "takeOverSomeoneMac" : "takeOverSomeoneComputer", { agent: name })), ...handBack }
+      : agent.by === "local" ? { state: "local", text: spacedLatin(t(!takeOver.mac ? "takeOverSomeoneComputer" : agent.touched ? "takeOverTouchedMac" : "takeOverSomeoneMac", { agent: name })), ...handBack }
       : { state: "waiting", text: spacedLatin(t("computerAgentWaiting", { agent: name })), ...handBack };
     this.watchAction = !this.control && line.state === "working" ? line.action : undefined;
     const watching = this.watchingAgent && line.state === "working" && !!this.current?.bridge && !this.current.locked && this.current.screen;

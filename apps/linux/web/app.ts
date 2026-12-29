@@ -6575,7 +6575,7 @@ function followNote(note: FollowNote) {
   const text = followNoteText(note);
   // Decisions 0296 and 0300: waiting for a free computer or chat is nothing for the person to put right.
   const waits = note.kind === "blocked" && (note.reason === "inUse" || note.reason === "busy");
-  const symbol = note.kind === "finished" ? "check" : waits || note.kind === "expired" || note.kind === "limit" ? "clock" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "awake" ? "monitor" : note.kind === "unseen" ? "eyeOff" : note.kind === "stopped" ? "stop" : "warning";
+  const symbol = note.kind === "finished" ? "check" : waits || note.kind === "expired" || note.kind === "limit" ? "clock" : ["blocked", "unlocked", "unlockFailed", "touched"].includes(note.kind) ? "lock" : note.kind === "awake" ? "monitor" : note.kind === "unseen" ? "eyeOff" : note.kind === "stopped" ? "stop" : "warning";
   const named = note.kind === "limit" ? t("followPausedName") : note.kind === "cutShort" ? t("followCutShortName") : note.kind === "awake" ? t("awakeLine") : note.name ?? "";
   const settle = (next: NonNullable<ComputerUseStatus["unlock"]>) => (done: boolean) => { if (done) { macUnlock = next; scheduleView(0); } };
   return h("div", { className: `follow-note ${waits ? "waits" : note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },

@@ -687,20 +687,44 @@ enum MacUnlock {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: NSUserName()]
     }
 
-    static var saved: Bool { SecItemCopyMatching(item as CFDictionary, nil) == errSecSuccess }
+    static var saved: Bool { rehearsing || SecItemCopyMatching(item as CFDictionary, nil) == errSecSuccess }
 
-    /// When OpenOx last unlocked the Mac, and whether someone used its own mouse or keys since: then it's theirs, and OpenOx doesn't lock it.
-    private(set) static var openedAt: Date?
-    private(set) static var touched = false
+    /// What OpenOx has unlocked, and whether someone used the Mac's own mouse or keys since.
+    private(set) static var open = OpenMac()
+    /// Decision 0306: whether what stands open was opened by OpenOx; nil where nothing was kept yet. This app may end before it has locked it, so it is kept, with the
+    /// run of macOS it holds for: whoever is at the desktop after a restart has logged in themselves.
+    static var leftOpen: Bool? { leftIn.map { $0 == boot } }
+    private static var leftIn: String? {
+        get {
+            #if DEBUG
+            if let rehearsal { return rehearsal.leftIn }
+            #endif
+            return UserDefaults.standard.string(forKey: "macLeftOpen")
+        }
+        set {
+            #if DEBUG
+            if let rehearsal { rehearsal.leftIn = newValue; return }
+            #endif
+            if newValue != leftIn { UserDefaults.standard.set(newValue, forKey: "macLeftOpen") }
+        }
+    }
+    static let boot: String = {
+        var size = 0
+        sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0)
+        var text = [CChar](repeating: 0, count: max(size, 1))
+        sysctlbyname("kern.bootsessionuuid", &text, &size, nil, 0)
+        return String(cString: text)
+    }()
+    /// This app has started again and finds the Mac as it had left it.
+    static func foundOpen() { open.opened(Date(), guarded: true) }
     /// Typing the password at the lock screen: remote control's input is ignored meanwhile, so it never mixes with it.
     private(set) static var typing = false
-    /// The bridge's listen-only tap saw real input (never OpenOx's own events); the first half second after unlocking doesn't count.
-    static func sawLocalInput() {
-        if let openedAt, Date().timeIntervalSince(openedAt) > 0.5 { touched = true }
-    }
-    static func lockedAgain() {
-        openedAt = nil
-        touched = false
+    /// The bridge's listen-only tap saw real input (never OpenOx's own events). True: the Mac has to be locked for it (decision 0306).
+    static func sawLocalInput() -> Bool { open.saw(Date()) }
+    /// It is locked again, or the person's.
+    static func leave() {
+        open.closed()
+        leftIn = ""
     }
 
     /// Checks the password against this Mac's own account (Open Directory, nothing signs in), then keeps it; a wrong one is never kept.
@@ -744,31 +768,29 @@ enum MacUnlock {
 
     #if DEBUG
     /// Automation (LS-08): a pretend lock screen that opens after Return has been pressed `opensAfter` times, with the password taken as right;
-    /// every step is recorded instead of acting on the Mac.
-    final class Rehearsal {
+    /// every step is recorded instead of acting on the Mac. It closes again when the Mac is to be locked (LK-21).
+    nonisolated final class Rehearsal: @unchecked Sendable {
         let opensAfter: Int
         /// Instead, it opens at this step's nth time (a slow unlock: the first Return's, during the second try), whatever the Returns.
         let opensAt: (step: String, count: Int)?
         var returns = 0
         var opened = false
+        var closed = false
+        /// It doesn't lock when it is told to.
+        var stuck = false
+        var leftIn: String?
         var steps: [String] = []
         init(opensAfter: Int, opensAt: (step: String, count: Int)? = nil) { self.opensAfter = opensAfter; self.opensAt = opensAt }
-        var locked: Bool { opensAt == nil ? returns < opensAfter : !opened }
+        var locked: Bool { closed || (opensAt == nil ? returns < opensAfter : !opened) }
     }
     nonisolated(unsafe) static var rehearsal: Rehearsal?
     #endif
-    private static var rehearsing: Bool {
+    static var rehearsing: Bool {
         #if DEBUG
         return rehearsal != nil
         #else
         return false
         #endif
-    }
-    private static func isLocked() -> Bool {
-        #if DEBUG
-        if let rehearsal { return rehearsal.locked }
-        #endif
-        return ComputerBridge.screenLocked()
     }
     private static func displayAsleep() -> Bool { !rehearsing && CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
     private static func checks(_ password: String) -> Bool { rehearsing || verify(password) }
@@ -792,16 +814,17 @@ enum MacUnlock {
     /// Decision 0070, `careful` (the Host's app shell): it waits until the display is awake, clears the password field first, and if the Mac is still locked
     /// 4 s after Return it types once more (the password was checked, so only lost keys can cause that). An unlock seen before the second Return is the
     /// first try's, slow.
-    static func unlock(with given: String? = nil, careful: Bool = false) async -> [String: Any] {
+    /// Decision 0306, `guarded`: from then on it is locked for whoever touches it.
+    static func unlock(with given: String? = nil, careful: Bool = false, guarded: Bool = false) async -> [String: Any] {
         let already: [String: Any] = ["ok": false, "error": "already_unlocked"]
-        guard isLocked() else { return already }
+        guard ComputerBridge.screenLocked() else { return already }
         guard rehearsing || AXIsProcessTrusted() else { return ["ok": false, "error": "no_accessibility"] }
         let password: String
         if let given {
             guard !given.isEmpty, checks(given) else { return ["ok": false, "error": "wrong_password"] }
             password = given
         } else {
-            guard let saved = Self.password() else { return ["ok": false, "error": "no_password"] }
+            guard let saved = rehearsing ? "pw" : Self.password() else { return ["ok": false, "error": "no_password"] }
             password = saved
         }
         let asleep = displayAsleep()
@@ -821,13 +844,13 @@ enum MacUnlock {
         } else {
             try? await Task.sleep(for: .milliseconds(1_200))
         }
-        guard isLocked() else { return already }
+        guard ComputerBridge.screenLocked() else { return already }
         let keys = layoutKeys()
         let tries = careful ? 2 : 1
         defer { typing = false }
         for attempt in 1...tries {
-            let opened = { attempt == 1 ? already : unlocked(given, tries: attempt - 1, careful: careful) }
-            guard isLocked() else { return opened() }
+            let opened = { attempt == 1 ? already : unlocked(given, tries: attempt - 1, careful: careful, guarded: guarded) }
+            guard ComputerBridge.screenLocked() else { return opened() }
             typing = true
             // A Shift tap brings up the password field without typing anything into it.
             tap(CGKeyCode(kVK_Shift), step: "shift")
@@ -835,23 +858,23 @@ enum MacUnlock {
             // Text typed at the lock screen before (from a device, or a try cut short) would join the password: the field is cleared first.
             if careful {
                 for _ in 0..<(password.count + 8) {
-                    guard isLocked() else { return opened() }
+                    guard ComputerBridge.screenLocked() else { return opened() }
                     tap(CGKeyCode(kVK_Delete), step: "delete")
                     try? await Task.sleep(for: .milliseconds(6))
                 }
             }
             for character in password {
-                guard isLocked() else { return opened() }
+                guard ComputerBridge.screenLocked() else { return opened() }
                 if let (code, shift) = keys[character] { tap(code, flags: shift ? .maskShift : [], step: "key") }
                 else if rehearsing { tap(0, step: "key") } else { typeUnicode(String(character)) }
                 try? await Task.sleep(for: .milliseconds(25))
             }
-            guard isLocked() else { return opened() }
+            guard ComputerBridge.screenLocked() else { return opened() }
             tap(CGKeyCode(kVK_Return), step: "return")
             typing = false
             for _ in 0..<(attempt < tries ? 20 : 40) {
                 try? await Task.sleep(for: .milliseconds(200))
-                if !isLocked() { return unlocked(given, tries: attempt, careful: careful) }
+                if !ComputerBridge.screenLocked() { return unlocked(given, tries: attempt, careful: careful, guarded: guarded) }
             }
             // Still locked: a password that's no longer the account's is told apart from a miss this time (the lock screen was slow, say), which keeps it.
             guard checks(password) else { return ["ok": false, "error": "wrong_password"] }
@@ -860,26 +883,59 @@ enum MacUnlock {
     }
 
     /// OpenOx's own unlock (the saved password) is marked, so it locks the Mac again once nothing needs it (0058); a device's is the person's.
-    private static func unlocked(_ given: String?, tries: Int, careful: Bool) -> [String: Any] {
+    private static func unlocked(_ given: String?, tries: Int, careful: Bool, guarded: Bool) -> [String: Any] {
         if given == nil {
-            openedAt = Date()
-            touched = false
+            open.opened(Date(), guarded: guarded)
+            leftIn = guarded ? boot : ""
         }
         return careful ? ["ok": true, "tries": tries] : ["ok": true]
     }
 
     /// ⌃⌘Q, the system's Lock Screen shortcut, on the key that types Q with ⌘ held in the current layout (shortcuts use the layout's ⌘ table,
-    /// which differs on "Dvorak – QWERTY ⌘"); done once the Mac reports it's locked. Refused if someone used the Mac's own mouse or keys since OpenOx unlocked it.
+    /// which differs on "Dvorak – QWERTY ⌘"); done once the Mac reports it's locked. Refused if someone used the Mac's own mouse or keys since OpenOx unlocked it, where the Host leaves it to them.
+    /// Someone's touch and the Host may ask for it at once: that is one attempt.
     static func lock() async -> [String: Any] {
-        if ComputerBridge.screenLocked() { lockedAgain(); return ["ok": true] }
-        if touched { return ["ok": false, "error": "in_use"] }
-        guard AXIsProcessTrusted() else { return ["ok": false, "error": "no_accessibility"] }
-        press(layoutKeys(command: true)["q"]?.0 ?? CGKeyCode(kVK_ANSI_Q), flags: [.maskCommand, .maskControl])
+        let work = locking ?? Task {
+            defer { locking = nil }
+            return await lockOnce()
+        }
+        locking = work
+        return await work.value.map { ["ok": false, "error": $0] } ?? ["ok": true]
+    }
+
+    private static var locking: Task<String?, Never>?
+    private static func lockOnce() async -> String? {
+        if ComputerBridge.screenLocked() { leave(); return nil }
+        guard open.mayLock else { return "in_use" }
+        guard rehearsing || AXIsProcessTrusted() else { return "no_accessibility" }
+        pressLock()
         for _ in 0..<15 {
             try? await Task.sleep(for: .milliseconds(200))
-            if ComputerBridge.screenLocked() { lockedAgain(); return ["ok": true] }
+            if ComputerBridge.screenLocked() { leave(); return nil }
         }
-        return ["ok": false, "error": "not_locked"]
+        return "not_locked"
+    }
+
+    private static func pressLock() {
+        #if DEBUG
+        if let rehearsal {
+            rehearsal.steps.append("lock")
+            // As on a Mac, that takes a moment.
+            if !rehearsal.stuck { DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { rehearsal.closed = true } }
+            return
+        }
+        #endif
+        press(layoutKeys(command: true)["q"]?.0 ?? CGKeyCode(kVK_ANSI_Q), flags: [.maskCommand, .maskControl])
+    }
+
+    /// Decision 0306: OpenOx quits while it has the Mac open, and nothing else would lock it. Whether it has.
+    static func lockBeforeQuitting() -> Bool {
+        guard open.guarded, !ComputerBridge.screenLocked(), rehearsing || AXIsProcessTrusted() else { return false }
+        pressLock()
+        for _ in 0..<30 where !ComputerBridge.screenLocked() { usleep(100_000) }
+        guard ComputerBridge.screenLocked() else { return false }
+        leave()
+        return true
     }
 
     /// Marked like the agent's own input, so the bridge's watch for the person's input ignores these keys.

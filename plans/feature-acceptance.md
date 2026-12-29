@@ -4319,6 +4319,38 @@ What floats at the top moves nothing, one label says how the connection is, and 
 | FH-18 | The app's own views at two widths | The list of messages begins at the top of the window, and its first message clear of the header |
 | FH-19 | On an iPhone, a tap beside the clock with a sheet open, with a question over the sheet, and with nothing open | iOS gives the page no such tap, so the app says that there was one. The one on top closes, as by a tap outside; nothing else is touched |
 
+## The Mac that OpenOx unlocked packet LK (decision 0306; gate `OPENOX_MAC_UNLOCK`)
+
+What OpenOx unlocked never stands open. The lock screen and the Mac app are scripted (`fixtures/agent-turns.ts`, `guards`), and the waits are shortened: 10 seconds while the person is asked, 2 minutes while nothing is done there. LK-12 and LK-21 run the Mac app's own code against made-up times and a pretend lock screen. A Mac app from before doesn't say `guards`: then a touch is as in MU-04. Not run: the owner's real lock screen.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| LK-01 | A message's card waits; a yes, a yes at once, a no | Locked after the wait and not before. The yes opens it again and the message goes once; at once, it costs no unlocking. After the no it stays locked |
+| LK-02 | While it is locked, what is typed there changes, in an app and in Terminal; only a clock in the window and its title do | Nothing is sent, and the agent hears why. What changes by itself is no reason |
+| LK-03 | Another tool's card; one for something the person does themselves; a device watches the screen meanwhile | Locked as well. For the device it stays open longer, but not for good |
+| LK-04 | The agent is busy elsewhere for long; a step there that takes long | Locked, and unlocked for its next step; never in the middle of one. The chat says once for the request that it was unlocked |
+| LK-05 | Someone touches the Mac while the agent types there; the person then opens it with Touch ID | Locked at once. The step waits with a card that says so, and nothing is unlocked before it is handed back. Opened by the person, it is theirs: no lock after |
+| LK-06 | Someone touches it while a card waits, and goes on moving the mouse | Locked at once, one line in the chat and one notification. The answer still counts, once the title and all that the window shows have been compared |
+| LK-07 | Someone touches it during a look nobody asked for just then | The same line and notification. The look is tried again later |
+| LK-08 | It doesn't lock | Tried again after 1 second and 10, then every minute until it is locked. The person hears it once, after the third time |
+| LK-09, LK-16 | The Mac app is away: back with the Mac open; back with it locked | Locked at once. Nothing is done or said |
+| LK-10 | The person asks to have it unlocked, before and after OpenOx opened it for a step | It is theirs, for the Host and for the Mac app |
+| LK-11 | A Mac app from before | Locked while a card waits; left to whoever touches it |
+| LK-12 | The Mac app's rule, on made-up times | The first half second doesn't count; only what was opened on that condition is locked; all is forgotten afterwards |
+| LK-13, LK-15 | The card, the line, the setting and the line over the Mac's screen; phone in Chinese and dark, desktop in English | As worded in the decision |
+| LK-14 | The card for one window (`computer-use.test.ts`) | Not locked under it: it goes by itself after a minute |
+| LK-17 | A touch right after the yes, as the message was about to go | Nothing goes. The agent waits, and the message is asked for again |
+| LK-18 | Unlocked for a look that then doesn't begin | Locked by itself |
+| LK-19 | An app that asks before each step is opened after the wait | Unlocked, then opened |
+| LK-20 | It doesn't lock while a card waits, or after a touch while the agent is busy | Tried no more often than in LK-08; after a touch without waiting for the agent |
+| LK-21 | The Mac app with a pretend lock screen: a touch, with and without a word from the Host, and in the first half second; the Host goes, also while the password is typed; the app quits | It locks by itself, once, tries again by itself, and does nothing more there in between. It says by whom the Mac was opened, and as it quits that it is locked. What is the person's, or was opened for a Host from before, is left alone |
+| LK-22 | While a card of one chat waits, another chat and a quiet look want the Mac | It isn't unlocked for them: they couldn't use it anyway |
+| LK-23 | Someone touches it while the window is compared after a late yes; the lock screen takes a moment | The key isn't sent. The agent waits, then asks for the message again |
+| LK-24 | The card about the locked Mac is cancelled | It is gone. The step ends, and nothing more is said |
+| LK-25 | Someone touches it after the agent's last step there | No card comes, so the chat says it when the request ends |
+| LK-26 | The app is back with a Mac the person has opened; an app whose window can't be read | It is left to them. Asked again if someone was there, sent if nobody was |
+| LK-27 | The Host starts while the Mac stands open | Locked if it was OpenOx that had opened it, otherwise left alone |
+
 ## Reply and steps packets QS and QR (decision 0302; gate `OPENOX_CLEAR_STATUS`)
 
 What the chat shows of a request, and what a reply answers. The model is scripted (`fixtures/telling.ts`): it can write, reason, call and wait in any order, and hand over words as reasoning the way some providers do. QS-04, QS-10–14, QS-29 and part of QS-28 use records built by hand, some of them shaped like real requests from before this decision. "Phone" is 390 wide, "desktop" 1280. QR belongs to the message actions.
@@ -6585,7 +6617,7 @@ Built 2026-12-10 on branch `computer-permissions` from `c64cb1b2`, then rebased 
 - **Review round (2026-12-04, MU-11–MU-15):** a code review found six issues; each fix has a case that fails without it (8 mutations, all caught).
   - **MU-11:** Touch ID unlocks as the Mac app types: no "Unlocked" line, no lock after.
   - **MU-12:** a paired device takes control while the agent works; the Mac still locks once the work is done. (Second round: it locks at once on takeover, see below.)
-  - **MU-13:** a lock refused because someone used the Mac is left alone; one that didn't lock is tried again at the next task's end.
+  - **MU-13:** a lock refused because someone used the Mac is left alone; one that didn't lock is tried again at the next task's end. (Decision 0306: soon, by itself; a Mac app from now on isn't refused, see LK.)
   - **MU-14:** after five wrong passwords (four in Settings, one in the chat's form) the next is refused unchecked with "Try again in 1 min.", and the chat says why.
   - **MU-15** (Chromium, a plain-HTTP page at another address, 390): the chat's password form has no field or Save, says how to answer, and Cancel works; Settings' Save password explains instead of asking.
 - **Second review round (MU-12 revised, MU-16, MU-17):** five more issues, each fixed with a case that fails without it (5 mutations, all caught).
