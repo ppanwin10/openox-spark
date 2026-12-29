@@ -61,6 +61,14 @@ type Said = { content: Message["content"] };
 const callsOf = (message: Said) => typeof message.content === "string" ? [] : message.content.flatMap(part => part.type === "toolCall" ? [part] : []);
 /** Whether the agent took a step in the same breath, so that short words with it are a remark. */
 export const stepsBeside = (message: Said, stepsAt: (call: string) => readonly Step[] | undefined) => callsOf(message).some(call => !onlyKeeps(call, stepsAt(call.id)));
+/** Words in the other of Chinese and English than the person's. Neither can be told of every text, and of other languages nobody can. */
+export function inAnotherLanguage(text: string, language: Words | undefined) {
+  const words = languageOf(text);
+  return (language === "zh" || language === "en") && (words === "zh" || words === "en") && words !== language;
+}
+/** Whether words of the agent's are a remark: short and plain, with a step beside them. Beside nothing but its bookkeeping they may be the reply, but only in the person's language (decision 0304). */
+export const saysToItself = (text: string, message: Said, stepsAt: (call: string) => readonly Step[] | undefined, language?: Words) =>
+  callsOf(message).length > 0 && isRemark(text) && (stepsBeside(message, stepsAt) || inAnotherLanguage(text, language));
 
 /** The messages since the person last wrote: their request, or what they added to it while the agent worked. */
 export function sinceTheirWords(messages: readonly Message[]) {
@@ -69,17 +77,17 @@ export function sinceTheirWords(messages: readonly Message[]) {
   return messages.slice(Math.max(0, start));
 }
 /** The last the agent had told them before they added to the request it was working on. */
-export function hadBefore(messages: readonly Message[]) {
+export function hadBefore(messages: readonly Message[], language?: Words) {
   const at = messages.length - sinceTheirWords(messages).length;
   if (!at || !isSteerMessage(messages[at]!)) return "";
   let start = at - 1;
   while (start > 0 && (messages[start]!.role !== "user" || joinsRequest(messages[start]!))) start--;
-  return arrived(messages.slice(start, at)).words.at(-1) ?? "";
+  return arrived(messages.slice(start, at), language).words.at(-1) ?? "";
 }
 type Ended = readonly (readonly [string, readonly Step[]])[];
 const stepsIn = (messages: readonly Message[], ending: Ended = []) => new Map([...ending, ...messages.flatMap(message => message.role === "toolResult" ? [[message.toolCallId, stepsOf(message.details)] as const] : [])]);
 /** What has reached the person of the agent's words, without its remarks to itself. `fresh`: what it said after its last step; without any, they may not know what came of that step. A message sent along the way has reached them and is no reply. */
-export function arrived(messages: readonly Message[], ending?: Ended) {
+export function arrived(messages: readonly Message[], language?: Words, ending?: Ended) {
   const steps = stepsIn(messages, ending), words: string[] = [];
   let fresh: string[] = [];
   const say = (...said: string[]) => { words.push(...said); fresh.push(...said); };
@@ -88,16 +96,15 @@ export function arrived(messages: readonly Message[], ending?: Ended) {
     if (reply) say(reply.text);
     if (message.role === "toolResult") words.push(...(steps.get(message.toolCallId) ?? []).flatMap(step => step.name === "ox.user.progress" && step.message ? [step.message] : []));
     if (message.role !== "assistant" || isEvidenceModelMessage(message)) continue;
-    const beside = stepsBeside(message, call => steps.get(call));
-    say(...message.content.flatMap(part => part.type === "text" && part.text.trim() && !(beside && isRemark(part.text)) ? [part.text] : []));
-    if (beside) fresh = [];
+    say(...message.content.flatMap(part => part.type === "text" && part.text.trim() && !saysToItself(part.text, message, call => steps.get(call), language) ? [part.text] : []));
+    if (stepsBeside(message, call => steps.get(call))) fresh = [];
   }
   return { words, fresh };
 }
 const minds = (call: ToolCall, steps: ReadonlyMap<string, readonly Step[]>) => onlyMinds({ name: call.name, args: call.arguments, steps: steps.get(call.id) ?? [] });
 /** What the person has heard if a request of theirs is ending without the word they wait for; undefined if it isn't, or if the agent has been asked for it. A thumbs-up is an answer if nothing else was done, and a card says what it says. */
-export function unanswered(messages: readonly Message[]) {
-  const { words, fresh } = arrived(messages), steps = stepsIn(messages), calls = messages.flatMap(message => message.role === "assistant" ? callsOf(message) : []);
+export function unanswered(messages: readonly Message[], language?: Words) {
+  const { words, fresh } = arrived(messages, language), steps = stepsIn(messages), calls = messages.flatMap(message => message.role === "assistant" ? callsOf(message) : []);
   if (fresh.length || messages.some(isReplyNote) || [...steps.values()].flat().some(step => step.handoff !== undefined)) return undefined;
   return calls.some(call => call.name === "ox_react") && calls.every(call => minds(call, steps)) ? undefined : { has: words };
 }

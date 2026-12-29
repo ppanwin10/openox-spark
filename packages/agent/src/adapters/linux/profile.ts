@@ -36,7 +36,7 @@ import { documentText } from "./documents";
 import { followUpFunctions } from "./follow-up-contracts";
 import { stepLabel, browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, learningDirectFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, splitUserInput, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type OpenNotice, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillChange, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, languageIn, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, splitUserInput, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type OpenNotice, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillChange, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, historyLimits, HistorySkills, learningReceipts, metaOf, type AttachedSkill, type LearningReceipt } from "./history-skills";
 import { approvalOptions, windowImageAction, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { folderRequestAction } from "./settings-contracts";
@@ -1460,19 +1460,19 @@ export class LinuxProfile {
       const { evidenceMode: mode, guard } = this.live(id);
       if (!this.sending.has(id) || !personal(this.origins.get(id)) || mode === "public" || mode === "routing" || guard?.stopped || guard?.pausing || this.options.functions?.goalTask?.(id)) return undefined;
       // A summary the Host wrote meanwhile isn't the person's message.
-      const messages = (await this.entries(this.reference(id), 200)).filter(displayed).flatMap(entry => entry.model!.filter(message => message.role !== "system"));
-      return { since: sinceTheirWords(messages), before: hadBefore(messages) };
+      const entries = await this.entries(this.reference(id), 200), messages = entries.filter(displayed).flatMap(entry => entry.model!.filter(message => message.role !== "system")), language = languageIn(entries, await this.messageMarks(id));
+      return { since: sinceTheirWords(messages), before: hadBefore(messages, language), language };
     };
     return [hook(GenerationTask, { onYield: async (answer, api) => {
       if (answer.content.some(part => part.type === "text" && part.text.trim())) return;
-      const request = await mine(api.conversationId), missing = request && unanswered(request.since);
+      const request = await mine(api.conversationId), missing = request && unanswered(request.since, request.language);
       return missing ? { continue: replyNoteContent(missing.has, request.before) } : undefined;
     } }), hook(ToolTask, { afterTool: async (call, result, api) => {
       const steps = stepsOf(result.details);
       if (call.parent || !onlyKeeps(call, steps)) return;
       const request = await mine(api.conversationId);
       if (!request) return;
-      const { words, fresh } = arrived(request.since, [[call.id, steps]]);
+      const { words, fresh } = arrived(request.since, request.language, [[call.id, steps]]);
       return { ...result, output: [...result.output ?? [], deliveryNote(words, !fresh.length, request.before)] };
     } })];
   }
@@ -3439,7 +3439,7 @@ export class LinuxProfile {
         return { outcome: "failed", error };
       }
       // Decision 0302: the person's own request comes to all they can read of it, not to an epilogue.
-      const read = this.options.clearStatus === true && personal(origin) ? arrived(sinceTheirWords(result.messages)) : undefined;
+      const read = this.options.clearStatus === true && personal(origin) ? arrived(sinceTheirWords(result.messages), languageIn(await this.entries(this.reference(id), 200), await this.messageMarks(id))) : undefined;
       const reply = read?.words.join("\n\n")
         || last.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
       const error = assistantError(last);

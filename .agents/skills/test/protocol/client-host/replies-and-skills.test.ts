@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { fixture, shots, type Fixture, type OpenOptions } from "./fixtures/model-browser";
 import { newChat, view } from "./fixtures/held-model";
-import { ask, call, said, script, useTeller, type Piece, type Teller } from "./fixtures/telling";
+import { ask, call, lastResult, remarks, said, script, useTeller, type Piece, type Teller } from "./fixtures/telling";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
-// Decision 0304: the chat shows replies, its steps only on request, and a skill in one small line (SV-01–SV-12).
+// Decision 0304: the chat shows replies, its steps only on request, and a skill in one small line (SV-01–SV-13).
 const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_IMPLICIT_PLANNING: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_UI_POLISH: "1", OPENOX_NATIVE_APPS: "1", OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_CHAT_SETTINGS: "1" };
 const withModel = (work: (f: Fixture, teller: Teller) => Promise<void>, extra: Record<string, string> = {}) => fixture(async f => work(f, await useTeller(f)), { ...on, ...extra }, { name: "replies-and-skills" });
 const list = (purpose: string) => script(purpose, `return await ox.fs.list({ purpose: ${JSON.stringify(purpose)}, path: "/" });`);
@@ -284,3 +284,38 @@ test("SV-10 without the gate a skill has its card, the steps their row, and ther
     expect(await page.getByTestId("show-activity-switch").count()).toBe(0);
   }, { OPENOX_CLEAR_STATUS: "0" });
 }, 60_000);
+
+test("SV-13 words to itself beside the agent's own notes are no message if they aren't in the person's language: the agent hears that nothing has arrived, and the reply after them is all there is; short words in the person's language stay, and so do words nothing came after", async () => {
+  await withModel(async (f, teller) => {
+    const told: string[] = [], host = f.host as unknown as { notify(note: { body(language: string): string }): unknown }, notify = host.notify.bind(f.host);
+    host.notify = note => { told.push(note.body("zh-Hans")); return notify(note); };
+    // As it came on December 28.
+    const aside = "Now start the follow-up for the list and update the goal.", { id, shown } = await ask(f, teller, "把文件整理成一份清单，做好告诉我", [[aside, goal("清单")], [reply]]);
+    expect([said(shown), remarks(shown)]).toEqual([[reply], [aside]]);
+    expect(lastResult(teller.requests.at(-1)!)).toMatch(/whatever you wrote with this call hasn't reached the person\. When all steps are done, write your complete reply as your last message/);
+    expect((await f.until(async () => told, value => value.length > 0))[0]).toStartWith("清单写好了");
+    const page = await opened(f, id);
+    expect([await messages(page).count(), (await page.locator(".chat-stage").innerText()).includes("follow-up")]).toEqual([1, false]);
+    // In the person's language it may be the reply, and the agent hears that they have it.
+    const short = "好，清单这就开始做，做好告诉你。", own = await ask(f, teller, "再整理一份", [[short, goal("第二份")], ["都整理好了。"]], id);
+    expect(said(own.shown)).toEqual([reply, short, "都整理好了。"]);
+    expect(lastResult(teller.requests.at(-1)!)).toMatch(/the person has “好，清单这就开始做/);
+    // Asked for again and still nothing else: then it is what there is to read.
+    const only = await ask(f, teller, "第三份呢", [[aside, goal("第三份")], [goal("第三份的后续")], [{ think: "I said it." }], [{ think: "I said it." }]], id);
+    expect([said(only.shown).at(-1), remarks(only.shown)]).toEqual([aside, [aside]]);
+    expect(JSON.stringify(teller.requests.at(-1)!.messages.at(-1))).toContain("They haven't received a reply");
+    // Unless it went on working after them: then they are no last words, and the chat says that no reply came. In the person's language they still are.
+    const silent = [[list("接着看")], [{ think: "I said it." }], [{ think: "I said it." }]] as Piece[][], none = "这次没有收到回复。可以再问一句。";
+    const lost = await ask(f, teller, "第四份呢", [["Settings is still open; closing it.", list("看看第四份")], ...silent], id);
+    expect([said(lost.shown).at(-1), remarks(lost.shown).at(-1)]).toEqual([none, "Settings is still open; closing it."]);
+    const mine = await ask(f, teller, "第五份呢", [["第五份我先看一下。", list("看看第五份")], ...silent], id);
+    expect(said(mine.shown).at(-1)).toBe("第五份我先看一下。");
+    const wish = await ask(f, teller, "写一句英文的生日祝福，存成文件", [["Happy birthday, and may the year be good to you!", script("存成文件", `return await ox.fs.write({ purpose: "存成文件", path: "/wish.txt", text: "Happy birthday" });`)], [{ think: "I said it." }], [{ think: "I said it." }]], id);
+    expect(said(wish.shown).at(-1)).toBe("Happy birthday, and may the year be good to you!");
+    // The other way round, and a chat whose language nobody can tell.
+    const english = await ask(f, teller, "Please put the files into a list for me", [["现在开始跟进清单，再更新目标。", goal("List")], ["Here is your list: three files."]]);
+    expect([said(english.shown), remarks(english.shown)]).toEqual([["Here is your list: three files."], ["现在开始跟进清单，再更新目标。"]]);
+    const open = await ask(f, teller, "ok", [[aside, goal("List")], ["Done."]]);
+    expect(said(open.shown)).toEqual([aside, "Done."]);
+  });
+}, 120_000);

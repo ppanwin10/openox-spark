@@ -5,7 +5,7 @@ import { bundledSkills } from "../../core/bundled-skills";
 import { plainReply } from "../../core/plain-text";
 import { evidenceReply, evidenceRoute, isEvidenceModelMessage } from "./evidence";
 import { isReplyNote, isSteerMessage, joinsRequest, ownResult } from "./steer";
-import { isRemark, languageOf, listedCalls, onlyMinds, stepsBeside, type StepUse, type Words } from "./shown";
+import { inAnotherLanguage, isRemark, languageOf, listedCalls, onlyMinds, saysToItself, stepsBeside, type StepUse, type Words } from "./shown";
 import { localLookupAnswer } from "./public-lookup";
 
 export type StepStatus = "running" | "ok" | "error";
@@ -272,8 +272,8 @@ export function visibleMessageParts(entry: EntryRecord, note?: { schedule?: stri
 type Invocation = { id: string; name: string; purpose: string; args: JsonValue; outcome: JsonValue; preview?: JsonValue; quiet?: true; label?: string };
 type Call = { id: string; name: string; purpose: string; args: Record<string, unknown>; invocation: Invocation };
 /** Decision 0302, of one request: its calls, the remarks kept with its steps, whether the person can read anything of the agent's, whether it was stopped or failed, and whether it has to be answered;
- * a thumbs-up and a card handed over to the person may be the answer. `since`: the calls before what the person last wrote; `tried`: the agent has begun with it; `end`, `at`: where and when its own blocks ended, once the Host noted something down after them. */
-const newRequest = () => ({ calls: [] as Call[], remarks: [] as { entry: JsonValue; trace: Trace; seed: string; item: JsonValue }[], spoken: false, broken: false, asked: false, liked: false, handed: undefined as "waits" | "answered" | undefined, since: 0, tried: false, end: undefined as number | undefined, at: 0,
+ * a thumbs-up and a card handed over to the person may be the answer. A remark's `until`: the calls by the end of its message. `since`: the calls before what the person last wrote; `tried`: the agent has begun with it; `end`, `at`: where and when its own blocks ended, once the Host noted something down after them. */
+const newRequest = () => ({ calls: [] as Call[], remarks: [] as { entry: JsonValue; trace: Trace; seed: string; item: JsonValue; text: string; until: number }[], spoken: false, broken: false, asked: false, liked: false, handed: undefined as "waits" | "answered" | undefined, since: 0, tried: false, end: undefined as number | undefined, at: 0,
   /** Decision 0304: the steps before a card the person has answered since: the skills in them are told under the reply. */ before: [] as Step[] });
 const noReply = { zh: "这次没有收到回复。可以再问一句。", en: "No reply came this time. You can ask again." };
 /** `shown`: the trace as written into its block, once closed. */
@@ -322,7 +322,8 @@ class Blocks {
     });
     if (over && !spoken && !broken) {
       // A page or a file it handed over is an answer; what the Host noted down in between isn't.
-      const last = remarks.at(-1), shows = (block: JsonValue) => (block as { kind: { items?: object[] } }).kind.items?.some(item => "page" in item || "downloadedText" in item || "combineCard" in item) === true;
+      // Words in another language than the person's, after which the agent went on working, are no last words either (decision 0304).
+      const newest = remarks.at(-1), last = newest && inAnotherLanguage(newest.text, language) && calls.slice(newest.until).some(call => !onlyMinds(call)) ? undefined : newest, shows = (block: JsonValue) => (block as { kind: { items?: object[] } }).kind.items?.some(item => "page" in item || "downloadedText" in item || "combineCard" in item) === true;
       const empty = asked && tried && !handed && !(liked && calls.slice(since).every(onlyMinds)) && !this.blocks.slice(this.requestStart).some(shows), time = this.time, from = this.blocks.length;
       this.time = at || time;
       if (last) { last.trace.entries.splice(last.trace.entries.indexOf(last.entry), 1); this.item(last.seed, last.item); }
@@ -450,10 +451,7 @@ class Blocks {
         this.closeTrace(); this.closeContent(); this.endRequest(true, goesOn);
         this.request.asked = goesOn;
       }
-      // What a task, a skill or the Host wrote doesn't tell the person's language. A task's words are used only if there is nothing else to go by.
-      const words = userInput(message, record).text;
-      this.language = languageOf(note?.continuation || note?.schedule !== undefined || this.live.generationRequests?.has(record.id) ? "" : note?.skill ? note.skill.argument : words)
-        ?? this.language ?? (note?.schedule !== undefined ? languageOf(words) : undefined);
+      this.language = languageAfter(this.language, message, record, note, this.live.generationRequests?.has(record.id));
     }
     this.showWaiting();
     this.closeTrace(); this.closeContent();
@@ -487,8 +485,9 @@ class Blocks {
     const start = message.timestamp || this.time;
     const sealedAt = message.durationMs !== undefined ? start + message.durationMs : live ? undefined : start;
     // Decision 0302: short words with a step beside them are a remark. While they are written, nobody knows yet whether a step follows, and nothing that was shown is taken back.
-    const beside = !!this.live.quiet && stepsBeside(message, call => this.steps.get(call)), held = !!this.live.quiet && live;
+    const quiet = !!this.live.quiet, held = quiet && live;
     Object.assign(this.request, { tried: true, at: start, end: undefined });
+    const earlier = this.request.remarks.length;
     message.content.forEach((part, index) => {
       if (part.type === "thinking" && part.thinking.trim()) {
         const trace = this.openTrace(seed, start);
@@ -496,11 +495,12 @@ class Blocks {
         trace.sealedAt = sealedAt;
       } else if (part.type === "text" && part.text && !hideText && !isEvidenceModelMessage(message)) {
         const item = { text: part.text, ref: `${seed}:${index}`, ...(source ? { source: `${source}:${index}` } : {}) };
-        if ((beside || held) && isRemark(part.text)) {
-          if (!beside || !part.text.trim()) return;
+        const aside = quiet && saysToItself(part.text, message, call => this.steps.get(call), this.language);
+        if (aside || held && isRemark(part.text)) {
+          if (!aside || !part.text.trim()) return;
           const trace = this.openTrace(seed, start), entry = { kind: "said", said: { id: stableID(`${seed}:s${index}`), text: part.text, ...(source ? { source: `${source}:${index}` } : {}) } };
           trace.entries.push(entry);
-          this.request.remarks.push({ entry, trace, seed: `${seed}:t${index}`, item });
+          this.request.remarks.push({ entry, trace, seed: `${seed}:t${index}`, item, text: part.text, until: 0 });
           return;
         }
         if (part.text.trim()) this.request.spoken = true;
@@ -523,6 +523,7 @@ class Blocks {
         if (steps) { this.nested(part.id, steps, trace); }
       }
     });
+    for (const said of this.request.remarks.slice(earlier)) said.until = this.request.calls.length;
     if (message.stopReason === "error" || message.stopReason === "aborted") this.request.broken = true;
     if (message.stopReason === "error") this.item(`${seed}:error`, { text: message.errorMessage || "The model request failed." }, true);
     if (message.stopReason === "aborted") this.item(`${seed}:aborted`, { text: "Stopped." }, true);
@@ -657,6 +658,16 @@ class Blocks {
     return this.blocks;
   }
 }
+
+type Note = Parameters<typeof visibleMessageParts>[1];
+/** The person's language after one more message. What a task, a skill or the Host wrote doesn't tell it; a task's words do only if there is nothing else to go by. */
+function languageAfter(before: Words | undefined, message: UserMessage, entry: EntryRecord, note: Note, generated = false) {
+  const words = userInput(message, entry).text;
+  return languageOf(note?.continuation || note?.schedule !== undefined || generated ? "" : note?.skill ? note.skill.argument : words) ?? before ?? (note?.schedule !== undefined ? languageOf(words) : undefined);
+}
+/** The language the person writes in: that of their latest message that has one. */
+export const languageIn = (entries: readonly EntryRecord[], marks: ReadonlyMap<number, NonNullable<Note>>) => entries.filter(displayed).reduce<Words | undefined>((before, entry) =>
+  entry.model!.reduce((language, message) => message.role === "user" && !isReplyNote(message) ? languageAfter(language, message, entry, marks.get(entry.id as number)) : language, before), undefined);
 
 export const assistantSeed = (message: AssistantMessage) => `a:${message.timestamp}`;
 const stopMarkTime = (entry: EntryRecord) => {

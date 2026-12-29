@@ -4292,6 +4292,7 @@ A chat shows what was said; its steps only if the person wants them; a skill in 
 | SV-09 | What the agent learned by itself | The same words, with Undo |
 | SV-10 | Without the gate | The card and the row as before, no such setting |
 | SV-12 | The app's own views on a real Host | The reply without its steps, the lines, the setting |
+| SV-13 | Short words beside the agent's own bookkeeping, in the person's language and in another; with and without a reply after them; words after which it went on working and no reply came; a chat whose language nobody can tell | In another language they are kept with the steps, and the agent hears that nothing has arrived. In the person's they stay a message. If nothing comes after them they are shown, unless it went on working after words in another language: then the chat says that no reply came |
 
 ## Header, label and closing packet FH (decision 0305; gate `OPENOX_SAFE_SPACE`; FH-01–04 without one)
 
