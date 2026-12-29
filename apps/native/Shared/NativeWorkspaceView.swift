@@ -77,6 +77,8 @@ private struct WorkspaceScreen: View {
     @State private var drawerOpen = false
     @State private var panel = false
     @State private var hideList = false
+    /// As high as the header has been: a status that comes and goes under the name moves no message.
+    @State private var headerRoom: CGFloat = 92
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -128,22 +130,12 @@ private struct WorkspaceScreen: View {
                             Divider()
                         }
                         #endif
+                        // Decision 0305: over a chat the header floats, and takes nothing from the messages.
+                        let floats = session.page == nil && index.richPages
                         VStack(spacing: 0) {
-                            if session.page == nil && index.richPages || library != nil {
-                                WorkspaceChatHeader(session: session, index: index, width: geometry.size.width,
-                                                    listVisible: showList, panelVisible: showPanel,
-                                                    chats: { openChats(width: geometry.size.width) },
-                                                    agent: {
-                                                        if library != nil { session.select(.main) }
-                                                        openAgent(width: geometry.size.width)
-                                                    }, talk: { sheet = .talk }) {
-                                    #if os(iOS)
-                                    WorkspaceAction(title: ui("Done"), icon: "xmark", id: "done", size: 44) { dismiss() }
-                                    #else
-                                    menu(index)
-                                    #endif
-                                }
-                            } else {
+                            if !floats && library != nil {
+                                chatHeader(index, width: geometry.size.width, list: showList, panel: showPanel, library: true)
+                            } else if !floats {
                                 header(index, width: geometry.size.width)
                             }
                             if let page = session.page {
@@ -151,10 +143,10 @@ private struct WorkspaceScreen: View {
                                     .id(page)
                             } else {
                                 #if os(iOS)
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: searching || session.settingsPresented || sheet != nil || selecting != nil || drawerOpen,
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, top: floats ? headerRoom : 0, covered: searching || session.settingsPresented || sheet != nil || selecting != nil || drawerOpen,
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting, plus: $plus)
                                 #else
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, desktop: desktop,
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, top: floats ? headerRoom : 0, desktop: desktop,
                                               covered: commandsCovered || overlaid,
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting)
                                 #endif
@@ -166,6 +158,20 @@ private struct WorkspaceScreen: View {
                             }
                             #endif
                         }
+                        .overlay(alignment: .top) {
+                            if floats {
+                                chatHeader(index, width: geometry.size.width, list: showList, panel: showPanel)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerRoom = max(headerRoom, $0) }
+                                    #if os(iOS)
+                                    .background(alignment: .top) {
+                                        LinearGradient(stops: [.init(color: .workspaceBackground, location: 0), .init(color: .workspaceBackground.opacity(0.85), location: 0.75),
+                                                               .init(color: .workspaceBackground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom)
+                                            .frame(height: 10).ignoresSafeArea(edges: .top).allowsHitTesting(false)
+                                    }
+                                    #endif
+                            }
+                        }
+                        .onChange(of: textSize) { _, _ in headerRoom = 92 }
                         #if os(macOS)
                         if showPanel && session.page == nil {
                             if !desktop { Divider() }
@@ -507,6 +513,21 @@ private struct WorkspaceScreen: View {
         #endif
         .fixedSize()
         .accessibilityLabel(ui("More")).accessibilityIdentifier("workspace.menu")
+    }
+
+    private func chatHeader(_ index: WorkspaceClient.Index, width: CGFloat, list: Bool, panel: Bool, library: Bool = false) -> some View {
+        WorkspaceChatHeader(session: session, index: index, width: width, listVisible: list, panelVisible: panel, floats: !library,
+                            chats: { openChats(width: width) },
+                            agent: {
+                                if library { session.select(.main) }
+                                openAgent(width: width)
+                            }, talk: { sheet = .talk }) {
+            #if os(iOS)
+            WorkspaceAction(title: ui("Done"), icon: "xmark", id: "done", size: 44) { dismiss() }
+            #else
+            menu(index).background(library ? .clear : Theme.surface, in: Circle())
+            #endif
+        }
     }
 
     @ViewBuilder private func header(_ index: WorkspaceClient.Index, width: CGFloat) -> some View {
@@ -861,6 +882,8 @@ private struct WorkspaceChat: View {
     @Environment(\.workspaceStrings) private var ui
     @Bindable var session: WorkspaceSession
     let narrow: Bool
+    /// How much of the top a header floats over: the messages run behind it, and begin clear of it.
+    let top: CGFloat
     #if os(macOS)
     let desktop: Bool
     @ScaledMetric(relativeTo: .body) private var messageSize: CGFloat = 15
@@ -954,13 +977,13 @@ private struct WorkspaceChat: View {
                 }
             } else if let chat = session.chat {
                 if let source = session.sourceWindow {
-                    WorkspaceSourceBar(reply: source.isReply, latest: leaveSource)
+                    WorkspaceSourceBar(reply: source.isReply, latest: leaveSource).padding(.top, top)
                 }
                 GeometryReader { viewport in
                     if let match = session.sourceWindow, session.sourceTranscript == nil {
                         WorkspaceSourceHistory(original: match)
                     } else {
-                        transcript(chat, height: viewport.size.height)
+                        transcript(chat, height: viewport.size.height, top: session.sourceWindow == nil ? top : 0)
                     }
                 }
                 .id(chat.summary.id)
@@ -1122,7 +1145,7 @@ private struct WorkspaceChat: View {
         else { LazyVStack(spacing: 16, content: rows) }
     }
 
-    private func transcript(_ chat: WorkspaceClient.Chat, height: CGFloat) -> some View {
+    private func transcript(_ chat: WorkspaceClient.Chat, height: CGFloat, top: CGFloat) -> some View {
         ScrollViewReader { reader in
             #if os(iOS)
             let measured = shortTranscript.flatMap { $0.chat == chat.summary.id ? $0.height : nil }
@@ -1166,15 +1189,16 @@ private struct WorkspaceChat: View {
                 .padding(.bottom, 12)
                 #else
                 .onGeometryChange(for: CGFloat?.self) { proxy in
-                    let content = proxy.size.height.rounded(.up)
+                    let content = proxy.size.height.rounded(.up) + top
                     return content < height ? content : nil
                 } action: { size in
                     guard session.chatID == chat.summary.id else { return }
                     shortTranscript = size.map { (chat.summary.id, $0) }
                 }
                 #endif
-                .frame(maxWidth: .infinity, minHeight: viewport, alignment: .bottom)
+                .frame(maxWidth: .infinity, minHeight: max(0, viewport - top), alignment: .bottom)
             }
+            .contentMargins(.top, top, for: .scrollContent)
             .defaultScrollAnchor(readPrompt == nil ? .bottom : .top)
             #if os(iOS)
             .frame(height: viewport)

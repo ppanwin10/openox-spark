@@ -58,8 +58,6 @@ function mountChatRunCard(id: number, header: HTMLElement) {
   runCard?.dispose();
   // Decision 0113: a review card's Ran line opens the commands only while they are its request's own; when that changes the line is drawn again in place (not the card: the person may be writing in it).
   runCard = mountRunCard(main!, header, id, { stop: () => void stop(), changes: runChangesOn(), held: () => { if (reviewCardOn()) refreshReviewCards(document); }, review: reviewCardOn });
-  const bar = main?.querySelector(":scope > .run-card");
-  if (safeSpace() && bar) chatLayout?.observe(bar, { box: "border-box" });
 }
 const richPill = () => museMode() && presenceMode() && !!state.settings?.features?.richPages && state.settings.features.browserJobs === true;
 let livePageCheck = false, busyChecked: number | null = null;
@@ -939,7 +937,7 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-phone", state.settings?.features?.phone === true);
   // Decision 0085: the away chat's own page is one chat, with its line under the header.
   document.documentElement.toggleAttribute("data-away-space", !!awaySpace());
-  drawAwayLine(awaySpace());
+  drawAwayLine(awaySpace(), safeSpace() ? connectionLabel()?.place : undefined);
   void loadReadiness();
   document.documentElement.toggleAttribute("data-native-app", museMode() && state.settings?.features?.nativeApps === true && !!nativeShell());
   if (document.documentElement.hasAttribute("data-app-shell") !== appShell()) {
@@ -1575,9 +1573,22 @@ function connectionEnv(): ConnectionEnv {
     ...editsWaiting() ? { waiting: editsWaiting() } : {},
     ...editsAsking() ? { asking: editsAsking() } : {},
     ...native?.showHosts ? { switchHost: () => native.showHosts() } : {},
-    ...awayAvailable() && !awaySpace() && !continuity() ? { away: () => awayCardBlock() } : {},
+    ...awayAvailable() && !awaySpace() && !continuity() ? { away: () => awayCardBlock() } : safeSpace() && awayState()?.chat && !awaySpace() ? { away: separateChat } : {},
+    ...safeSpace() ? { label: connectionLabel() } : {},
     open: openConnection };
 }
+/** Decision 0305: where the connection's label stands: under the agent's name, in the header or in its panel beside the chat; where only its picture shows, under that in the Mac's side rail. */
+function connectionLabel(): ConnectionEnv["label"] {
+  const name = shellHeader?.element.querySelector<HTMLElement>(".app-name-pill");
+  if (!name) return undefined;
+  const shows = (node: Element | null | undefined) => !!node?.getClientRects().length;
+  if (shows(shellHeader!.element.querySelector(".app-avatar"))) return { place: name, short: false };
+  const hero = app.querySelector<HTMLElement>(".muse-agent-hero"), rail = app.querySelector<HTMLElement>(".desktop-rail");
+  return shows(hero) ? { place: hero!, short: false } : shows(rail) ? { place: rail!, short: true } : { place: name, short: false };
+}
+/** Decision 0305: the separate chat on this iPhone, which the bar above the message box offered. */
+const separateChat = () => h("div", { className: "connection-actions" },
+  h("button", { type: "button", className: "button secondary small", "data-testid": "device-separate-chat", onclick: () => void awayOpen() }, t("deviceSeparateChat")));
 /** C3: the pill opens the Computer tab, whose first card is the Connection card; without a Computer tab, a sheet with the same card. */
 function openConnection() {
   haptic("selection");
@@ -1643,10 +1654,24 @@ function quietConnectionError(error: unknown, unverified?: string) {
 }
 function cantNow(key: "connCantNow" | "connAnswerLater" | "connNewChatLater" = "connCantNow") {
   // Decision 0105: the page is still opening from this device's copy; the Host's answer is a moment away.
-  if (updatingNow()) { toast(t("fastOpenWait"), "info", undefined, { linger: 3_000, icon: "reload" }); return; }
+  if (updatingNow()) { if (safeSpace() && connectionPill) labelAnswers(t("fastOpenWait")); else toast(t("fastOpenWait"), "info", undefined, { linger: 3_000, icon: "reload" }); return; }
   const env = connectionEnv(), asleep = monitor.snapshot().cause === "asleep";
+  if (safeSpace()) { labelAnswers(say(key === "connCantNow" && asleep ? "connCantNowAsleep" : key, env)); return; }
   toast(say(key === "connCantNow" && asleep ? "connCantNowAsleep" : key, env), "info", undefined,
     { action: { label: say("connDetails", env), run: () => env.open() }, linger: 4_000, icon: "warning" });
+}
+let answering: ReturnType<typeof setTimeout> | undefined;
+/** Decision 0305: what needs the Host was tapped while it's away: the label, which says why, moves for a moment, and a screen reader hears it. */
+function labelAnswers(why: string) {
+  const label = connectionPill?.parentElement?.closest<HTMLElement>(".app-name-pill") ?? connectionPill;
+  haptic("light");
+  let heard = document.querySelector<HTMLElement>('[data-testid="connection-heard"]');
+  if (!heard) document.body.append(heard = h("div", { className: "visually-hidden", role: "status", "aria-live": "assertive", "data-testid": "connection-heard" }));
+  heard.textContent = why;
+  document.querySelector("[data-asked]")?.removeAttribute("data-asked");
+  clearTimeout(answering);
+  if (label) { void label.offsetWidth; label.setAttribute("data-asked", ""); }
+  answering = setTimeout(() => { label?.removeAttribute("data-asked"); heard.textContent = ""; }, 1_200);
 }
 /** C8, C9: while the Host is away, what needs it is greyed and says why when tapped, instead of failing: a card's buttons, voice, reactions, Reply, Try again.
  * Decision 0105 (step 3, 3c): a card's answer that waits on this device (`data-keeps`) is given here instead. */
@@ -1696,6 +1721,9 @@ function drawReadOnly(value: ReadOnly | null) {
     readOnlyPill.dataset.text = text;
     readOnlyPill.replaceChildren(icon("lock", 15), h("span", {}, text), icon("chevron", 13));
   }
+  const label = safeSpace() ? connectionLabel() : undefined;
+  readOnlyPill.classList.toggle("in-label", !!label);
+  if (label) { if (readOnlyPill.parentElement !== label.place) label.place.append(readOnlyPill); root.removeAttribute("data-conn-pill"); return; }
   if (!readOnlyPill.isConnected) document.body.append(readOnlyPill);
   root.setAttribute("data-conn-pill", "1");
 }
@@ -1723,7 +1751,8 @@ function drawAwaySlot() {
   if (key === awaySlotKey && awaySlot.isConnected) return;
   awaySlotKey = key;
   const banner = space ? awaySpaceBanner(space) : !continuity() ? awayBanner(connectionEnv().machine)
-    : snapshot.phase === "unreachable" ? h("div", { className: "away-banner", role: "status", "data-testid": "device-wait-banner" },
+    // Decision 0305: the message box says that a message waits, and the details have the separate chat.
+    : safeSpace() ? null : snapshot.phase === "unreachable" ? h("div", { className: "away-banner", role: "status", "data-testid": "device-wait-banner" },
       h("p", { className: "away-banner-text" }, icon("clock", 16), h("span", {}, t("deviceRouteWait"))),
       awayState()?.chat ? h("button", { type: "button", className: "button secondary", "data-testid": "device-separate-chat",
         onclick: () => void awayOpen() }, t("deviceSeparateChat")) : null) : null;
@@ -1742,10 +1771,11 @@ function drawConnection(snapshot = monitor.snapshot()) {
   // Decision 0105: while the page shows this device's copy, what needs the Host waits, and the pill says "Updating…" after half a second.
   const updating = updatingNow(), env = connectionEnv(), away = waitingForHost || snapshot.phase === "reconnecting" || snapshot.phase === "unreachable",
     was = root.hasAttribute("data-host-away");
-  connectionPill = renderPill(connectionPill, snapshot, { ...env, updating: updating && previewSaid });
+  drawPill(snapshot, env);
   // Pages make room for the pill under the header, so it covers none of their titles (the chat's list scrolls under it, as under the header).
   // Decision 0081: "2" when it has a second line (the copy's time, or decision 0105 (3a)'s count of the changes waiting), which needs more room.
-  if (connectionPill) root.setAttribute("data-conn-pill", connectionPill.querySelector(".connection-pill-lines") ? "2" : "1"); else root.removeAttribute("data-conn-pill");
+  // Decision 0305: the label floats with the header and needs none.
+  if (connectionPill && !env.label) root.setAttribute("data-conn-pill", connectionPill.querySelector(".connection-pill-lines") ? "2" : "1"); else root.removeAttribute("data-conn-pill");
   if (away) { root.dataset.hostAway = env.machine; interruptTalk(); stopVoicePreview(); } else delete root.dataset.hostAway;
   root.style.setProperty("--conn-answer-later", JSON.stringify(updating ? t("fastOpenWait") : say("connAnswerLater", env)));
   root.style.setProperty("--conn-answer-kept", JSON.stringify(updating ? t("fastOpenWait") : say("editCardWaits", env)));
@@ -1755,6 +1785,19 @@ function drawConnection(snapshot = monitor.snapshot()) {
   else if (away && !updating) desktopAway(screenNote());
   refreshComputerPage("connection");
   if (alwaysOn() || was !== away && keptPagesOffered()) refreshAppShell();
+}
+function drawPill(snapshot = monitor.snapshot(), env = connectionEnv()) {
+  const there = !!connectionPill;
+  connectionPill = renderPill(connectionPill, snapshot, { ...env, updating: updatingNow() && previewSaid });
+  // It takes the place of what the agent is doing.
+  if (env.label && there !== !!connectionPill) updatePresence(state.view);
+}
+/** Decision 0305: the header, the side rail or the agent's panel was drawn again, or another of them shows now. */
+function placeLabel() {
+  if (!safeSpace()) return;
+  if (readOnlyPill) drawReadOnly(readOnly());
+  else if (connectionPill) drawPill();
+  if (awaySpace()) drawAwayLine(awaySpace(), connectionLabel()?.place);
 }
 watchConnection(hostAway, quietConnectionError);
 // Decision 0080: the line under the agent's name, the Computer tab's card and scheduled work follow the Host's readiness.
@@ -3279,7 +3322,8 @@ function drawPresence(view: View | null, offline: string) {
   // Decision 0064 (C6): while the Host is away the header says so, never "Thinking".
   const away = hostUnreachable();
   stageStatus.toggleAttribute("data-away", away);
-  if (away) label = offline;
+  if (safeSpace() && connectionPill) label = "";
+  else if (away) label = offline;
   else if (view?.busy) {
     const running = view.blocks.flatMap(block => block.kind.type === "thinking" ? (block.kind.trace as Trace).entries.flatMap(entry => entry.invocation && "running" in entry.invocation.outcome ? [entry.invocation] : []) : []).at(-1);
     label = running ? (richPagesOn() ? shortStatus(running) : running.purpose || running.name) : t(richPagesOn() ? "statusThinking" : "museAgentWorking");
@@ -3571,8 +3615,10 @@ function showAgentPanel(tab: AgentTab | null, moveFocus: boolean) {
   else previous?.remove();
   shell?.setAttribute("data-agent", tab ? "open" : "closed");
   if (tab) shell?.setAttribute("data-agent-tab", tab); else shell?.removeAttribute("data-agent-tab");
+  if (!tab) placeLabel();
   if (tab) {
     shell?.append(museAgent(museHost, tab));
+    placeLabel();
     if (moveFocus) {
       const focusTab = wasOpen || uiPolish() && matchMedia("(max-width: 599px)").matches;
       shell?.querySelector<HTMLButtonElement>(focusTab ? `[data-testid="muse-agent-${tab}"]` : '[data-testid="muse-agent-close"]')?.focus();
@@ -3749,13 +3795,13 @@ function refreshAppShell(force = false) {
   shellHeader?.update();
   drawChatComputer();
   if (state.route.name !== "chat") updatePresence(null);
-  if (!sidebar) return;
+  if (!sidebar) { placeLabel(); return; }
   const ready = alwaysOn() ? readiness() : null, connection = monitor.snapshot();
   const library = desktop && listWidth.matches && state.route.name === "library" ? state.route.section : null;
   const spaceSignature = (space: Space) => [space.id, space.name, space.revision, space.iconRevision];
   const signature = JSON.stringify([where, desktop, library, useKeptArtwork(), desktop && state.route.name, museAgentName(museHost), ready && [ready.computer, ready.label, whereState(ready, connection)],
     state.pinnedSpaces.map(spaceSignature), state.mainSpaceTabs.map(spaceSignature), connectorsPageAvailable(), state.settings?.appNavigation ?? null, localPlacement(), locale]);
-  if (!force && signature === shellSignature && sidebar.querySelector(".app-sidebar-scroll, .library-categories")) return;
+  if (!force && signature === shellSignature && sidebar.querySelector(".app-sidebar-scroll, .library-categories")) { placeLabel(); return; }
   // As the rail did on each page, re-read the agent's name and avatar.
   if (force) initMuseNav(museHost);
   shellSignature = signature;
@@ -3776,6 +3822,7 @@ function refreshAppShell(force = false) {
     renderSidebarList();
   }
   if (desktop || wasDesktop) syncDrawer();
+  placeLabel();
   if (focused) shell.querySelector<HTMLElement>(`[data-testid="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 const shellHost: ShellHost = {
@@ -3948,7 +3995,7 @@ function renderChat(parked?: HTMLTextAreaElement) {
     : h("div", { className: "working", "data-testid": "working", role: "status" }, loader(16), h("span", { className: "shimmer" }, t("working")));
   const scroller = h("div", { className: "scroller" }, transcriptRoot);
   const guardMaskedHeader = (event: MouseEvent) => {
-    if (!desktopShell() || !shellHeader || event.button !== 0 || event.type === "click" && event.detail === 0) return;
+    if (safeSpace() || !desktopShell() || !shellHeader || event.button !== 0 || event.type === "click" && event.detail === 0) return;
     if (event instanceof PointerEvent && event.pointerType !== "mouse") return;
     const header = shellHeader.element.getBoundingClientRect();
     const fadeStart = header.bottom - 20;
@@ -4257,13 +4304,21 @@ function composerField(key: string) {
   return textarea;
 }
 
+/** Decision 0305: while the computer is away the message box says itself what becomes of a message; a new chat can't be begun meanwhile. */
+function hintAt(field: HTMLTextAreaElement) {
+  // While it listens, the box says that.
+  if (field.closest(".listening")) return;
+  const later = safeSpace() && !readOnly() && hostAway() && !updatingNow(), hint = t(readOnly() ? "readOnlyComposer" : "messagePlaceholder");
+  field.placeholder = later ? say(shownId() === null ? "connNewChatLater" : "messageLater", connectionEnv()) : hint;
+  if (later) field.setAttribute("aria-description", field.placeholder); else field.removeAttribute("aria-description");
+}
 function renderComposer(id: number | null, parked?: HTMLTextAreaElement) {
   const key = draftKey();
   takeCarriedFiles(key);
   if (key === "space-new" && nativeSpaceHandoff() && !state.attachments.length && !state.replyDrafts.has(key)) prepareSpaceDraft();
   const textarea = parked ?? composerField(key);
-  textarea.placeholder = t(readOnly() ? "readOnlyComposer" : "messagePlaceholder");
-  textarea.setAttribute("aria-label", textarea.placeholder);
+  textarea.setAttribute("aria-label", t(readOnly() ? "readOnlyComposer" : "messagePlaceholder"));
+  hintAt(textarea);
   // Round 5: after a choice in the "+" sheet, the message box gets its focus back once the picker is done, if it had it.
   let refocus = false;
   const afterPick = () => { if (refocus) { refocus = false; textarea.focus({ preventScroll: true }); } };
@@ -4534,6 +4589,7 @@ function updateComposer() {
   if (!composerRefs) return;
   // Decision 0081: the apps may open the live workspace on their own check, so in an offline start what's being written is kept for it as it changes.
   if (offlineStart()) carryOver(true); else keepDrafts();
+  hintAt(composerRefs.textarea);
   // C7: Stop needs the Host; while it's away the button is Send, and a message waits to be sent.
   const busy = isBusy() && !hostAway();
   // Decision 0098: while the chat works, words or files in the box can wait in line: the button is Send, and an empty box still shows Stop.
@@ -5383,13 +5439,11 @@ function watchChatLayout(element: HTMLElement) {
     if (element.style.getPropertyValue("--app-cover-bottom") !== cover) element.style.setProperty("--app-cover-bottom", cover);
     positionFeedback();
     if (safeSpace()) {
-      const pill = document.querySelector<HTMLElement>(".connection-pill");
-      element.style.setProperty("--app-status-height", `${pill ? pill.offsetHeight + 8 : 0}px`);
-      const stage = scroller.parentElement!.getBoundingClientRect();
-      const covered = pill && pill.getBoundingClientRect().bottom > stage.top;
-      element.toggleAttribute("data-status-inset", !!covered);
-      if (covered) element.style.setProperty("--app-status-inset", `${Math.ceil(pill.offsetTop + pill.offsetHeight - stage.top + 8)}px`);
+      // Decision 0305: what floats at the top covers the messages and moves none of them. The room above the first message grows with it, so that it can be scrolled clear.
+      const room = () => parseFloat(getComputedStyle(transcript).paddingTop) || 0, before = room(), top = scroller.scrollTop;
       element.style.setProperty("--app-visible-top", `${Math.ceil(presenceCover(scroller))}px`);
+      const more = room() - before;
+      if (more && !atEnd && !openingCard) place(scroller, Math.max(0, top + more));
     }
     layoutSpacer();
     if (width !== scroller.clientWidth) {
@@ -5407,10 +5461,13 @@ function watchChatLayout(element: HTMLElement) {
   };
   chatLayout = new ResizeObserver(measure);
   if (safeSpace()) {
-    chatChrome = new MutationObserver(measure);
-    chatChrome.observe(document.documentElement, { attributes: true, attributeFilter: ["data-conn-pill"] });
     const presence = shellHeader?.element.querySelector(".app-presence");
     if (presence) chatLayout.observe(presence);
+    // The strips come and go beside the messages; one that's hidden has no size.
+    const strips = () => { for (const strip of element.querySelectorAll(":scope > .run-card, :scope > .browser-panel")) chatLayout?.observe(strip, { box: "border-box" }); };
+    chatChrome = new MutationObserver(strips);
+    chatChrome.observe(element, { childList: true });
+    strips();
   }
   // Decision 0061: the box's border box, so a change of its padding (the safe area, the keyboard) moves the newest message too.
   chatLayout.observe(wrap, { box: "border-box" }); chatLayout.observe(scroller);
@@ -5556,7 +5613,7 @@ function presenceCover(scroller: HTMLElement) {
     const shown = shellHeader?.element.querySelector<HTMLElement>(".app-presence")?.getBoundingClientRect(), area = scroller.getBoundingClientRect();
     let bottom = shown && shown.height && shown.right > area.left && shown.left < area.right ? Math.max(0, shown.bottom + 8 - area.top) : 0;
     if (safeSpace()) {
-      for (const overlay of document.querySelectorAll(".connection-pill, .run-card:not([hidden]), .browser-panel[data-pill]:not([hidden])")) {
+      for (const overlay of document.querySelectorAll(".run-card:not([hidden]), .browser-panel[data-pill]:not([hidden])")) {
         const box = overlay.getBoundingClientRect();
         if (box.height && box.right > area.left && box.left < area.right) bottom = Math.max(bottom, box.bottom + 8 - area.top);
       }
@@ -7028,15 +7085,31 @@ async function upload(parent: string, files: File[]) {
 
 let settingsReplace = false;
 
+/** Decision 0305: Settings closes where it is. WebKit keeps no history for a page an app puts in from its copy, and going back does nothing there. */
+function closeSettingsHere() {
+  history.replaceState(null, "", hashFor(state.route));
+  closeSettings();
+  syncAutomaticAgentPanel();
+  updateComposer();
+}
+/** One step back, which closes Settings; should nothing come of it, `otherwise` does. */
+function stepBack(otherwise: () => void) {
+  const shown = document.querySelector<HTMLDialogElement>("dialog.settings-dialog[open]");
+  history.back();
+  setTimeout(() => { if (shown?.open) otherwise(); }, 400);
+}
+
 function leaveSettings(then: () => void) {
   if (!settingsOpen()) { then(); return; }
-  if (settingsReplace) { settingsHost.close(); then(); return; }
-  window.addEventListener("popstate", () => {
+  if (settingsReplace || offlineShell()) { closeSettingsHere(); then(); return; }
+  const leave = () => {
+    window.removeEventListener("popstate", leave);
     if (settingsLocation()) history.replaceState(null, "", hashFor(state.route));
     closeSettings();
     then();
-  }, { once: true });
-  history.back();
+  };
+  window.addEventListener("popstate", leave);
+  stepBack(leave);
 }
 
 function hashFor(route: Route) {
@@ -7170,12 +7243,7 @@ const settingsHost: SettingsHost = {
   },
   modelSelect: (current, onchange, testID) => modelSelect(current, false, onchange, testID),
   show: tab => { history.replaceState(null, "", tab ? `#/settings/${tab}` : "#/settings"); openSettings(settingsHost, tab); },
-  close: () => {
-    if (!settingsReplace) { history.back(); return; }
-    history.replaceState(null, "", hashFor(state.route));
-    closeSettings();
-    syncAutomaticAgentPanel();
-  },
+  close: () => { if (settingsReplace || offlineShell()) closeSettingsHere(); else stepBack(closeSettingsHere); },
   openHost: async (address, live = () => true) => {
     const pending = () => transferring() || changingModels.size > 0 || pendingFeedGeneration();
     if (!live()) return;

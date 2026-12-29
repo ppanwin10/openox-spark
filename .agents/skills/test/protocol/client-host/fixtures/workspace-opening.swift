@@ -145,6 +145,19 @@ struct OpeningJourney {
         results["cold"] = try await wait(12) { visible }
         try await rest(3)
 
+        // FH-02: WebKit keeps no history for a page the app puts in from this device. What opens over it closes all the same.
+        try check(await script("!!document.querySelector('meta[name=openox-offline]')") as? Bool == true)
+        let sheet = "document.querySelector('dialog.settings-dialog[open]')"
+        for (way, press) in [("button", "\(sheet).querySelector('[data-testid=settings-close]').click()"), ("key", "\(sheet).dispatchEvent(new Event('cancel', { cancelable: true }))"),
+                             ("outside", "for (const type of ['pointerdown', 'click']) \(sheet).dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: 3, clientY: 3 }))")] {
+            _ = await script("location.hash = '#/settings/general'")
+            try check(await wait(8) { await script("!!\(sheet)") as? Bool == true } >= 0)
+            try await rest(0.4)
+            _ = await script(press)
+            results["closes-\(way)"] = try await wait(3) { await script("!\(sheet)") as? Bool == true }
+            if results["closes-\(way)"]! < 0 { _ = await script("location.hash = '#/main'"); try await rest(0.5) }
+        }
+
         // OWP-02: the Host was updated. Once the page is there, how long does it go away for?
         let old = OfflineShell.saved(for: host.id)?.build
         try await close()

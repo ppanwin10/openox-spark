@@ -803,9 +803,37 @@ private final class PageFrame: UIView {
     }
 }
 
+/// Decision 0305: iOS keeps a tap beside the clock from every page and lets only a scroll view hear of it, as "scroll to top". This one stands behind the page, a point
+/// from its top, and tells the page, so that a tap above a sheet closes it there too.
+private final class ClockTap: UIScrollView, UIScrollViewDelegate {
+    private weak var page: WKWebView?
+
+    init(behind page: WKWebView) {
+        super.init(frame: CGRect(x: 0, y: 0, width: page.bounds.width, height: 1))
+        self.page = page
+        autoresizingMask = .flexibleWidth
+        contentInsetAdjustmentBehavior = .never
+        contentSize = CGSize(width: 1, height: 3)
+        contentOffset.y = 1
+        accessibilityElementsHidden = true
+        delegate = self
+        // With two of them iOS tells neither. The workspace itself never scrolls as a whole.
+        page.scrollView.scrollsToTop = false
+        page.insertSubview(self, at: 0)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) isn't used") }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        page?.evaluateJavaScript("window.dispatchEvent(new Event('openox-clock'))") { _, _ in }
+        return false
+    }
+}
+
 extension WorkspaceWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let page = context.coordinator.makeWebView()
+        _ = ClockTap(behind: page)
         return WorkspacePaint.enabled ? PageFrame(page) : page
     }
 

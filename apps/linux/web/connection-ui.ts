@@ -26,6 +26,8 @@ export type ConnectionEnv = {
   waiting?: number;
   /** Decision 0105 (step 3, 3e): how many deletes the Host asked about wait for the person's answer. */
   asking?: number;
+  /** Decision 0305: the label's place under the agent's name, or `short` under its picture in the Mac's side rail. Without it the pill stands under the header. */
+  label?: { place: HTMLElement; short: boolean };
 };
 
 const words = (env: ConnectionEnv) => ({ machine: t(env.machine === "mac" ? "connMachineMac" : "connMachineComputer"),
@@ -34,6 +36,7 @@ export const say = (key: StringKey, env: ConnectionEnv, values: Record<string, s
 
 const pillKeys: Record<Cause, StringKey> = { offline: "connPillOffline", tailnet: "connPillTailnet", asleep: "connPillAsleep", closed: "connPillClosed",
   refused: "connPillClosed", unknown: "connPillUnknown" };
+const shortKeys: Record<Cause, StringKey> = { offline: "connPresenceOffline", tailnet: "connShortTailnet", asleep: "connShortAsleep", closed: "connShortClosed", refused: "connShortClosed", unknown: "connShortUnknown" };
 const glyphs: Record<Cause, IconName> = { offline: "globe", tailnet: "shield", asleep: "moon", closed: "laptop", refused: "laptop", unknown: "warning" };
 const reasonKeys: Record<SleepReason, StringKey> = { lid: "connSleepLid", idle: "connSleepIdle", user: "connSleepUser", battery: "connSleepBattery" };
 const probeKeys: Record<Exclude<ProbeKind, "ok">, StringKey> = { offline: "connProbeOffline", tailnet: "connProbeTailnet", refused: "connProbeRefused",
@@ -56,22 +59,29 @@ export function pillText(snapshot: Snapshot, env: ConnectionEnv) {
   return null;
 }
 
+/** Decision 0305: the same in the two or three words that fit into the side rail. */
+function shortText(snapshot: Snapshot, env: ConnectionEnv) {
+  if (env.updating && (snapshot.phase === "connected" || snapshot.phase === "waiting")) return say("connShortUpdating", env);
+  if (snapshot.phase === "reconnecting") return say("connShortReconnecting", env);
+  return snapshot.phase === "back" ? say("connBack", env) : say(shortKeys[snapshot.cause ?? "unknown"], env);
+}
+
 /** C1, C2: one pill. It's a button: the fix is a tap away (C3). */
 export function renderPill(current: HTMLButtonElement | null, snapshot: Snapshot, env: ConnectionEnv) {
-  const text = pillText(snapshot, env);
+  const text = pillText(snapshot, env), label = env.label;
   if (!text) { current?.remove(); return null; }
   const pill = current ?? h("button", { type: "button", className: "connection-pill", "data-testid": "connection-pill", onclick: () => { if (pill.dataset.phase !== "back" && pill.dataset.phase !== "updating") env.open(); } });
   const tone = snapshot.phase === "unreachable" ? "away" : snapshot.phase === "back" ? "back" : "reconnecting";
   // Decision 0105: "Updating…" is grey, like reconnecting, and leads nowhere.
   const phase = env.updating && (snapshot.phase === "connected" || snapshot.phase === "waiting") ? "updating" : snapshot.phase;
   // The same words stay the same nodes, so a tap that has begun on the pill isn't lost to a redraw.
-  const copy = env.copyAt !== undefined && snapshot.phase === "unreachable" ? say("connCopyFrom", env, { time: clock(env.copyAt) }) : null;
+  const copy = !label && env.copyAt !== undefined && snapshot.phase === "unreachable" ? say("connCopyFrom", env, { time: clock(env.copyAt) }) : null;
   // Decision 0105 (step 3, 3a): the changes waiting for the Host, counted on the second line (in place of the copy's time) until it's back; 3e: those that wait
   // for the person's answer, apart.
-  const waiting = (env.waiting || env.asking) && snapshot.phase !== "back" ? [env.waiting ? say(env.waiting === 1 ? "editsWaitOne" : "editsWaitMany", env, { count: String(env.waiting) }) : "",
-    env.asking ? say(env.asking === 1 ? "editsAskOne" : "editsAskMany", env, { count: String(env.asking) }) : ""].filter(Boolean).join(" · ") : null;
-  const key = `${phase}:${snapshot.cause ?? ""}:${text}:${waiting ?? copy ?? ""}`;
-  if (pill.dataset.key === key && pill.isConnected) return pill;
+  // Decision 0305: the label's second line is only for what the person has to answer; the rest of it stands in the details.
+  const waiting = (!label && env.waiting || !label?.short && env.asking) && snapshot.phase !== "back" ? [!label && env.waiting ? waitingEdits(env) : "", env.asking ? askingEdits(env) : ""].filter(Boolean).join(" · ") : null;
+  const key = `${phase}:${snapshot.cause ?? ""}:${text}:${waiting ?? copy ?? ""}:${label ? label.short ? "short" : "label" : ""}`;
+  if (pill.dataset.key === key && pill.isConnected && (!label || pill.parentElement === label.place)) return pill;
   pill.dataset.key = key;
   pill.dataset.phase = phase;
   pill.dataset.tone = tone;
@@ -80,13 +90,18 @@ export function renderPill(current: HTMLButtonElement | null, snapshot: Snapshot
   pill.setAttribute("aria-live", "polite");
   const glyph: IconName = snapshot.phase === "back" ? "check" : snapshot.phase === "reconnecting" || phase === "updating" ? "reload" : glyphs[snapshot.cause ?? "unknown"];
   // Decision 0081: an offline start says, on a second line, that what's shown is this device's copy.
-  pill.replaceChildren(icon(glyph, 15), waiting || copy ? h("span", { className: "connection-pill-lines" }, h("span", {}, text),
+  pill.classList.toggle("in-label", !!label);
+  if (label?.short) { pill.setAttribute("aria-label", text); pill.title = text; } else { pill.removeAttribute("aria-label"); pill.removeAttribute("title"); }
+  const shown = label?.short ? shortText(snapshot, env) : text;
+  pill.replaceChildren(icon(glyph, label ? 12 : 15), waiting || copy ? h("span", { className: "connection-pill-lines" }, h("span", {}, shown),
     waiting ? h("span", { className: "connection-pill-waiting", "data-testid": "connection-pill-waiting" }, waiting)
-      : h("span", { className: "connection-pill-copy", "data-testid": "connection-pill-copy" }, copy)) : h("span", {}, text),
-    ...snapshot.phase === "unreachable" ? [icon("chevron", 13)] : []);
-  if (!pill.isConnected) document.body.append(pill);
+      : h("span", { className: "connection-pill-copy", "data-testid": "connection-pill-copy" }, copy)) : h("span", {}, shown),
+    ...snapshot.phase === "unreachable" && !label?.short ? [icon("chevron", label ? 11 : 13)] : []);
+  if (label) { if (pill.parentElement !== label.place) label.place.append(pill); } else if (!pill.isConnected || pill.parentElement !== document.body) document.body.append(pill);
   return pill;
 }
+const waitingEdits = (env: ConnectionEnv) => say(env.waiting === 1 ? "editsWaitOne" : "editsWaitMany", env, { count: String(env.waiting) });
+const askingEdits = (env: ConnectionEnv) => say(env.asking === 1 ? "editsAskOne" : "editsAskMany", env, { count: String(env.asking) });
 
 /** When it started: the Mac's own time for a sleep, otherwise when this device lost it. */
 function started(snapshot: Snapshot) {
@@ -126,6 +141,7 @@ export function connectionCard(snapshot: Snapshot, env: ConnectionEnv, open = { 
     lead ? h("p", { className: "computer-card-lead", "data-testid": "connection-since" }, lead) : null,
     h("p", { className: "computer-card-detail", "data-testid": "connection-still-works" },
       env.copyAt !== undefined ? say("connReadingCopy", env, { time: clock(env.copyAt) }) : say("connStillWorks", env)),
+    env.label && (env.waiting || env.asking) ? h("p", { className: "computer-card-detail", "data-testid": "connection-edits" }, [env.waiting ? waitingEdits(env) : "", env.asking ? askingEdits(env) : ""].filter(Boolean).join(" · ")) : null,
     reconnecting ? null : h("div", { className: "connection-steps" }, h("h3", {}, say("connStepsTitle", env)),
       h("ol", { "data-testid": "connection-steps" }, ...steps(snapshot, env).map(key => h("li", {}, say(key, env))))),
     cause === "asleep" && !reconnecting ? h("p", { className: "connection-next", "data-testid": "connection-next-time" }, say("connNextTime", env)) : null,

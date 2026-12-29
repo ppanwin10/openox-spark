@@ -296,9 +296,31 @@ function dismissToast(element: HTMLElement) {
   setTimeout(() => element.remove(), 300);
 }
 
-let feedbackRegion: HTMLElement | undefined;
+let feedbackRegion: HTMLElement | undefined, errorRegion: HTMLElement | undefined;
+/** Decision 0305: on a page of the app shell, what failed is said under the agent's avatar and leaves by itself; the bottom of the screen has only short confirmations. */
+const errorsAbove = () => document.documentElement.hasAttribute("data-app-shell") && document.documentElement.hasAttribute("data-safe-space");
+/** Where a failure is said: in the open dialog, or above the page. What was said already moves along. */
+function placeErrors(region: HTMLElement) {
+  if (!errorsAbove() || region.parentElement !== document.body) {
+    if (errorRegion?.childElementCount) region.append(...errorRegion.children);
+    errorRegion?.remove();
+    return region;
+  }
+  const above = errorRegion ??= h("div", { className: "toasts notes-above", role: "status", "aria-live": "polite" });
+  const said = region.querySelectorAll(":scope > .toast.error");
+  if (said.length) above.append(...said);
+  if (!above.isConnected) document.body.append(above);
+  const lowest = Math.max(0, ...[...document.querySelectorAll<HTMLElement>(".app-header .app-avatar, .app-header .app-name-pill, .shell.app-shell > .main > .workspace-header:not(.conversation-header), .proactive-alerts:not(:empty)")]
+    .map(node => node.getBoundingClientRect()).filter(box => box.height > 0 && box.top < innerHeight / 3).map(box => box.bottom));
+  if (lowest) above.style.setProperty("--notes-top", `${Math.round(lowest) + 8}px`); else above.style.removeProperty("--notes-top");
+  // Beside a side rail, a list of chats or the agent's panel, it stands in the middle of the page's own column.
+  const column = document.querySelector(".app-header")?.getBoundingClientRect(), wide = !!column?.width && column.left >= 0 && column.right <= innerWidth;
+  above.style.setProperty("--notes-left", `${wide ? Math.round(column.left) : 0}px`);
+  above.style.setProperty("--notes-right", `${wide ? Math.round(innerWidth - column.right) : 0}px`);
+  return above;
+}
 const feedbackObserver = new MutationObserver(() => {
-  if (feedbackRegion?.childElementCount && document.documentElement.hasAttribute("data-muse")) placeToasts();
+  if ((feedbackRegion?.childElementCount || errorRegion?.childElementCount) && document.documentElement.hasAttribute("data-muse")) placeToasts();
 });
 
 export function placeToasts() {
@@ -336,6 +358,7 @@ export function placeToasts() {
     feedbackObserver.observe(document.body, { childList: true });
     for (const dialog of document.querySelectorAll("dialog")) feedbackObserver.observe(dialog, { childList: true, attributes: true, attributeFilter: ["open"] });
   }
+  if (muse) placeErrors(region);
   return region;
 }
 
@@ -345,13 +368,14 @@ export function toast(message: string, kind: "info" | "error" = "info", detail?:
   /** Decision 0083 (part 2b): an info toast that isn't a success (a lock for a read-only copy). Decision 0064 (C8, C9): one saying what waits for the Host has
    * the connection pill's sign (its warning while the Host is away, its Updating sign while the page updates). */
   icon?: "lock" | "warning" | "reload" }) {
-  const region = extra?.region ?? placeToasts();
-  const muse = document.documentElement.hasAttribute("data-muse");
+  const muse = document.documentElement.hasAttribute("data-muse"), shared = extra?.region ? undefined : placeToasts();
+  const region = extra?.region ?? (muse && kind === "error" ? placeErrors(shared!) : shared!);
   if (!muse && !region.matches(":popover-open")) region.showPopover();
   const visible = [...region.querySelectorAll<HTMLElement>(`.toast.${kind}:not(.leaving)`)];
   const identity = detail ? `${message}\n${detail}` : message;
   const repeated = visible.find(element => element.dataset.message === identity);
-  if (repeated) { if (kind === "error") region.append(repeated); else linger(repeated, extra?.linger); return; }
+  const leaves = kind === "error" && !extra?.region && errorsAbove(), reading = extra?.action ? 12_000 : 8_000;
+  if (repeated) { if (kind === "error") { region.append(repeated); if (leaves) leaveUnread(repeated, reading); } else linger(repeated, extra?.linger); return; }
   if (muse && kind === "error") closeOpenMenu();
   if (kind === "error") visible.slice(0, Math.max(0, visible.length - 2)).forEach(dismissToast);
   const content = detail || extra?.body || extra?.action ? h("div", { className: "toast-copy" }, h(extra?.body ? "strong" : "span", {}, message),
@@ -365,7 +389,7 @@ export function toast(message: string, kind: "info" | "error" = "info", detail?:
   if (kind === "error") element.append(h("button", { type: "button", className: "toast-close", "aria-label": t("dismiss"), title: t("dismiss"), "data-testid": "toast-dismiss",
     onclick: () => dismissToast(element) }, icon("close", 14)));
   region.append(element);
-  if (kind === "info") linger(element, extra?.linger);
+  if (kind === "info") linger(element, extra?.linger); else if (leaves) leaveUnread(element, reading);
 }
 
 const lingering = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
@@ -378,6 +402,13 @@ export function clearInfoToasts(message?: string) {
 function linger(element: HTMLElement, ms = 1_800) {
   clearTimeout(lingering.get(element));
   lingering.set(element, setTimeout(() => dismissToast(element), ms));
+}
+/** Decision 0305: it leaves by itself, but not while it's being read. */
+function leaveUnread(element: HTMLElement, ms: number) {
+  clearTimeout(lingering.get(element));
+  lingering.set(element, setTimeout(() => {
+    if (document.hidden || element.matches(":hover, :focus-within") || element.querySelector("details[open]")) leaveUnread(element, 2_000); else dismissToast(element);
+  }, ms));
 }
 type ScopedReload = { region: HTMLElement; run(): void };
 export const failed = (error: unknown, unverified?: string, reload?: ScopedReload) => {
@@ -494,6 +525,12 @@ export function closeOnBackdrop(dialog: HTMLDialogElement, close: () => void) {
   dialog.addEventListener("pointerdown", event => { armed = outside(event); });
   dialog.addEventListener("click", event => { if (armed && outside(event)) close(); armed = false; });
 }
+
+/** Decision 0305: the iPhone app says that someone tapped beside the clock, which the page isn't told. The sheet on top takes it as a tap outside; with none open nothing is touched. */
+addEventListener("openox-clock", () => {
+  const at = { bubbles: true, clientX: innerWidth / 2, clientY: 1 }, top = document.elementFromPoint(at.clientX, at.clientY);
+  if (top instanceof HTMLDialogElement) for (const type of ["pointerdown", "click"]) top.dispatchEvent(new PointerEvent(type, at));
+});
 
 export function deferRefreshWhileDialogOpen(refresh: () => void, signal?: AbortSignal) {
   const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
@@ -797,7 +834,7 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
   }
   (anchor.closest("dialog[open]") ?? document.body).append(element);
   const place = () => {
-    const feedback = muse ? document.querySelector<HTMLElement>(".toasts:not(:empty)") : null;
+    const feedback = muse ? document.querySelector<HTMLElement>(".toasts:not(:empty, .notes-above)") : null;
     // M2: within the visible area (a phone's keyboard may still be going down).
     const visible = phoneKit() && window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : innerHeight;
     const rect = anchor.getBoundingClientRect();

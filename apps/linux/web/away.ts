@@ -95,7 +95,7 @@ export function awaySpaceBanner(space: AwaySpace) {
 /** The away chat's line under the header (the plan's §3.3, "This iPhone, standing in"; there's no sidebar to put it in): where it runs, and on a second
  * line why, as the offline copy's pill says when it was saved. */
 let line: HTMLElement | null = null;
-export function drawAwayLine(space: AwaySpace | null) {
+export function drawAwayLine(space: AwaySpace | null, label?: HTMLElement) {
   const root = document.documentElement;
   if (!space) {
     if (line) { line.remove(); line = null; root.removeAttribute("data-conn-pill"); }
@@ -110,6 +110,9 @@ export function drawAwayLine(space: AwaySpace | null) {
       h("span", { className: "connection-pill-copy away-line-text", "data-testid": "away-line-why" }, ...at < 0 ? [why]
         : [h("span", { className: "away-line-part" }, why.slice(0, at)), h("span", { className: "away-line-name" }, name), h("span", { className: "away-line-part" }, why.slice(at + name.length))])));
   }
+  line.classList.toggle("in-label", !!label);
+  // Decision 0305: under the agent's name, where it needs no room of its own.
+  if (label) { if (line.parentElement !== label) label.append(line); root.removeAttribute("data-conn-pill"); return; }
   if (!line.isConnected) document.body.append(line);
   root.setAttribute("data-conn-pill", "2");
 }

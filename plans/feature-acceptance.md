@@ -4236,6 +4236,31 @@ A line at a shell's prompt that only looks, or does everyday work that stays on 
 | TRC-11 | The Mac's own card on a real Host, in both languages and appearances; open the command, approve | As TRC-10; the line runs once |
 | TRC-12 | Settings › Folders in both languages | It says which commands ask |
 
+## Header, label and closing packet FH (decision 0305; gate `OPENOX_SAFE_SPACE`; FH-01–04 without one)
+
+What floats at the top moves nothing, one label says how the connection is, and a sheet always closes.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| FH-01 | Settings opened from a chat, in a page the app put in from its copy: ×, drag down, tap outside, Esc | It closes each time. WebKit keeps no history for such a page |
+| FH-02 | The same in the Mac app's own web view, by a program out of sight | × , a tap outside and Esc close it within a second |
+| FH-03 | There: from Settings to a chat; a Space and back | Both work |
+| FH-04 | In a page with a history; and where going back does nothing | One step back, as before; it closes all the same |
+| FH-05 | The connection goes and comes back, at the end of a chat and further up, phone and desktop | No message moves |
+| FH-06 | Colours behind the header, and in the strip under an iPhone's clock | Messages are seen between the menu, the avatar and the edge. Only the clock is kept clear |
+| FH-07 | The strips for the browser and for commands come and go; the beginning of a chat | Nothing moves. The first message can be scrolled clear of them |
+| FH-08 | Reconnecting, unreachable with its cause, back; tap it | The label under the avatar says it, and only it. The tap opens the details |
+| FH-09 | The Mac's other pages, a Space, the agent's panel, small windows; a phone | The label stands under the avatar in the side rail in two or three words, or in the panel. No page moves |
+| FH-11 | Away: the message box, a waiting message, a change to a to-do that waits, a separate chat | No bar. The box says that it will be sent later; the rest stands in the details |
+| FH-12 | An action fails; read the note, touch it, leave it; two at once; one in a dialog | A note under the avatar, gone after 8 seconds, but not while it is read. Short confirmations stay where they were |
+| FH-13 | A lost network; a proxy that finds no Host | No note: the label says it |
+| FH-14 | Tap what needs the computer while it is away | The label moves for a moment, and a screen reader hears why |
+| FH-15 | The Computer tab: connecting, locked, an agent at work, no screen | The first three stand on the screen itself, which doesn't move. Without a screen the line stands in the page |
+| FH-16 | Without the gate | The pill, its room and the bar as before |
+| FH-17 | An iPhone that was put away, and one that stands in for the computer | What it says about itself stands under the agent's name on every page and takes no room |
+| FH-18 | The app's own views at two widths | The list of messages begins at the top of the window, and its first message clear of the header |
+| FH-19 | On an iPhone, a tap beside the clock with a sheet open, with a question over the sheet, and with nothing open | iOS gives the page no such tap, so the app says that there was one. The one on top closes, as by a tap outside; nothing else is touched |
+
 ## Reply and steps packets QS and QR (decision 0302; gate `OPENOX_CLEAR_STATUS`)
 
 What the chat shows of a request, and what a reply answers. The model is scripted (`fixtures/telling.ts`): it can write, reason, call and wait in any order, and hand over words as reasoning the way some providers do. QS-04, QS-10–14, QS-29 and part of QS-28 use records built by hand, some of them shaped like real requests from before this decision. "Phone" is 390 wide, "desktop" 1280. QR belongs to the message actions.

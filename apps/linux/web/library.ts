@@ -6,7 +6,7 @@ import { h, icon, pagePreview, type IconName } from "./dom";
 import { polished } from "./overlay-kit";
 import { fileEmbed, fileIcon, fileURL, hostAwayNow, hostLine, openFile, watchHostAway } from "./file-viewer";
 import { hostText, t, type StringKey } from "./i18n";
-import { keptPagesOffered, keptPageTile, onCopyWiped, pageShown } from "./offline-copy";
+import { keptPagesOffered, keptPageTile, offlineShell, onCopyWiped, pageShown } from "./offline-copy";
 import { appTile, keptRunsInApp, keptTile, openPortable, portableViewer, previewTile } from "./kept-pages";
 import { manageSpace } from "./space-settings";
 import { spaceIcon } from "./space-icon";
@@ -748,7 +748,7 @@ function fitSpace(page: HTMLElement, canvas: HTMLElement, signal: AbortSignal) {
     const bounds = page.parentElement!.getBoundingClientRect();
     const style = getComputedStyle(root);
     let top = parseFloat(style.getPropertyValue("--safe-top")) || 0, bottom = parseFloat(style.getPropertyValue("--safe-bottom")) || 0;
-    const upper = [...shell.querySelectorAll(".app-menu-button, .app-avatar, .space-bar"), document.querySelector(".connection-pill")];
+    const upper = [...shell.querySelectorAll(".app-menu-button, .app-avatar, .space-bar"), document.querySelector(".connection-pill:not(.in-label)")];
     for (const element of upper) {
       const rect = element?.getBoundingClientRect();
       if (rect?.height && rect.right > bounds.left && rect.left < bounds.right) {
@@ -905,7 +905,7 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
           h("a", { href: libraryHash(), className: "icon-button", "aria-label": t("close"), "data-testid": "space-close", onclick: (event: Event) => {
             // Close dismisses the Space: step back to the list it came from, or replace this entry, so Back doesn't reopen it.
             event.preventDefault();
-            if (cameFrom === libraryHash()) history.back(); else location.replace(libraryHash());
+            if (cameFrom === libraryHash() && !offlineShell()) history.back(); else location.replace(libraryHash());
           } }, icon("close")));
       } else heading.replaceChildren(h("a", { href: libraryHash(), className: "icon-button", "aria-label": t("librarySpaces"), "data-testid": "space-back",
         onclick: (event: Event) => { (event.currentTarget as HTMLAnchorElement).href = spaceWorkbenchLink(spaceHash(id), libraryHash()); } }, icon("back")),

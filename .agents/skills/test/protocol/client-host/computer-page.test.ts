@@ -1060,6 +1060,68 @@ test("Computer page CP-14 (decision 0088) while the agent uses the computer, a p
   }, true, simpleGates);
 }, 180_000);
 
+test("Computer page FH-15 (decision 0305) that it is connecting, locked or used by the agent stands on the screen itself, which doesn't move for it; without a screen the line stands in the page", async () => {
+  await fixture(true, async ({ phone, api, open, chat, send, frames, drop }) => {
+    await nameAgent(api);
+    const id = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+    expect((await api(`/api/conversations/${id}`, "PATCH", { title: "Unlock the vault" })).status).toBe(200);
+    const boxes = (page: Page) => page.evaluate(() => {
+      const box = (id: string) => { const node = document.querySelector<HTMLElement>(`[data-testid="${id}"]`), at = node?.getBoundingClientRect(); return at?.height ? { left: at.left, top: Math.round(at.top), right: at.right, bottom: Math.round(at.bottom) } : null; };
+      return { screen: box("desktop-stage")!, status: box("desktop-status"), agent: box("computer-agent-now"), hint: box("desktop-tap-hint"), after: box("computer-advanced")!.top };
+    });
+    type Boxes = Awaited<ReturnType<typeof boxes>>;
+    const on = (line: Boxes["status"], { screen }: Boxes) => !!line && line.top >= screen.top && line.bottom <= screen.bottom && line.left >= screen.left && line.right <= screen.right;
+    for (const [language, dark] of [["zh", false], ["en", true]] as const) {
+      frames(false);
+      const page = await open(phone.cookie, 390, { hash: "#/computer", native: "ios", touch: true, language, dark });
+      await page.getByTestId("desktop-stage").waitFor();
+      const connecting = language === "zh" ? "正在连接屏幕…" : "Connecting to the screen…";
+      expect(await says(page, "desktop-status", connecting)).toBe(connecting);
+      await page.locator('[data-testid="computer-advanced"]:not([hidden])').waitFor();
+      await page.waitForTimeout(500);
+      const waiting = await boxes(page);
+      expect({ language, on: on(waiting.status, waiting) }).toEqual({ language, on: true });
+      await shot(page, `fh15-connecting-${language}${dark ? "-dark" : ""}`);
+      frames(true); await live(page); await page.waitForTimeout(400);
+      const shown = await boxes(page);
+      expect({ language, status: shown.status, screen: shown.screen, after: shown.after }).toEqual({ language, status: null, screen: waiting.screen, after: waiting.after });
+      let checked = false;
+      await chat(id, [call("open_app", { app: "QA Vault" }), call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "v1" }, text: "x" })], async () => {
+        await page.getByTestId("computer-agent-now").waitFor(); await page.waitForTimeout(400);
+        const working = await boxes(page);
+        expect({ language, on: on(working.agent, working), clear: working.agent!.bottom < working.hint!.top, screen: working.screen, after: working.after }).toEqual({ language, on: true, clear: true, screen: waiting.screen, after: waiting.after });
+        await shot(page, `fh15-agent-${language}${dark ? "-dark" : ""}`);
+        // Its button works; a tap on the words beside it goes to the screen, as anywhere on it.
+        const hits = await page.evaluate(() => { const line = document.querySelector<HTMLElement>('[data-testid="computer-agent-now"]')!, words = line.querySelector("span")!.getBoundingClientRect(), button = line.querySelector("button")!.getBoundingClientRect();
+          const at = (box: DOMRect) => document.elementFromPoint(box.left + 8, box.top + box.height / 2); return [!!at(words)?.closest('[data-testid="desktop-stage"]'), !!at(button)?.closest('[data-testid="computer-agent-now-activity"]')]; });
+        expect(hits).toEqual([true, true]);
+        checked = true;
+        return "Done";
+      });
+      expect(checked).toBe(true);
+      await page.getByTestId("computer-agent-now").waitFor({ state: "hidden" });
+      send({ ...hello, type: "status", locked: true });
+      await page.waitForFunction(text => document.querySelector<HTMLElement>('[data-testid="desktop-status"]')?.innerText.includes(text), language === "zh" ? "锁" : "locked", { timeout: 10_000 });
+      await page.waitForTimeout(400);
+      const shut = await boxes(page);
+      // A locked screen is taller, for the field to unlock it (decision 0059).
+      expect({ language, on: on(shut.status, shut), top: shut.screen.top }).toEqual({ language, on: true, top: waiting.screen.top });
+      await shot(page, `fh15-locked-${language}${dark ? "-dark" : ""}`);
+      send({ ...hello, type: "status" });
+      await page.getByTestId("desktop-status").waitFor({ state: "hidden" });
+      // The computer's app is gone: there's no screen to stand on, and what helps stands below the line again.
+      if (language === "en") {
+        drop();
+        await page.getByTestId("desktop-stage").waitFor({ state: "hidden", timeout: 10_000 });
+        await page.getByTestId("desktop-status").waitFor();
+        expect(await page.getByTestId("desktop-status").evaluate(node => [!!node.closest(".desktop-over"), node.nextElementSibling?.getAttribute("data-testid")])).toEqual([false, "desktop-actions"]);
+        await page.getByTestId("desktop-retry").waitFor();
+      }
+      await page.context().close();
+    }
+  }, true, { ...simpleGates, OPENOX_SAFE_SPACE: "1", OPENOX_UI_POLISH: "1" });
+}, 180_000);
+
 test("Computer page CP-15 (decision 0088) when the screen can't show, a plain line takes its place and says it's done on the computer: sharing off, Accessibility or Screen Recording missing, the app gone; offline, the Connection card comes first", async () => {
   await fixture(true, async ({ host, phone, mac, open, send, drop }) => {
     const mine = await open(mac, 1280, { hash: "#/computer", native: "macos" });

@@ -6472,7 +6472,7 @@ test.if(process.platform === "darwin")("PUX-02h: a Mac app started out of sight 
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 240_000);
 
-test.if(process.platform === "darwin")("OWP-01–08: the workspace opens by itself after a weak, silent, refused or changed connection, a Host that is late or updated, and a page the system closed", async () => {
+test.if(process.platform === "darwin")("OWP-01–08, FH-02: the workspace opens by itself after a weak, silent, refused or changed connection, a Host that is late or updated, and a page the system closed; what opens over a page from this device closes", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-opening-"));
   try {
     const app = await macWorkspaceCaller(work, "workspace-opening");
@@ -6500,7 +6500,7 @@ test.if(process.platform === "darwin")("OWP-01–08: the workspace opens by itse
         expect(await run.exited).toBe(0);
         const seconds = JSON.parse(output) as Record<string, number>, within = (limits: Record<string, number>) =>
           Object.fromEntries(Object.entries(limits).map(([name, limit]) => [name, seconds[name] !== undefined && seconds[name]! >= 0 && seconds[name]! <= limit ? "opened" : `${seconds[name]}`]));
-        const limits = { cold: 4, updated: 4, "updated-newest": 25, "updated-away": 2, restarting: 4, "restarting-live": 7, lost: 4, "lost-dead": 5, "lost-dead-live": 5, "lost-twice": 9, "lost-away": 4,
+        const limits = { cold: 4, "closes-button": 1, "closes-key": 1, "closes-outside": 1, updated: 4, "updated-newest": 25, "updated-away": 2, restarting: 4, "restarting-live": 7, lost: 4, "lost-dead": 5, "lost-dead-live": 5, "lost-twice": 9, "lost-away": 4,
           died: 9, "changed-network": 4, "first-timeout": 7, "late-refused": 7, "late-starting": 7, "left-and-back": 20 };
         expect({ ...within(limits), kept: seconds["restarting-kept"], place: seconds["lost-place"], untouched: seconds["lost-away-untouched"], patient: seconds["left-and-back-patient"] })
           .toEqual({ ...Object.fromEntries(Object.keys(limits).map(name => [name, "opened"])), kept: 1, place: 1, untouched: 1, patient: 1 });

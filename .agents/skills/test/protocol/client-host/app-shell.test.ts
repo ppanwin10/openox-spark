@@ -14117,8 +14117,11 @@ test("PUX-14a encrypted offline text waits for the original model through reload
     stopHost();
     await until(() => hostAwayNow(page), "Host away", 20_000);
     await until(() => page.evaluate(() => Reflect.get(window, "__away").state.active === true), "separate phone route offered", 20_000);
-    await page.getByTestId("device-separate-chat").tap();
+    // Decision 0305: in the details, one tap on the label away.
+    await page.getByTestId("connection-pill").tap(); await page.getByTestId("connection-card").getByTestId("device-separate-chat").tap();
     expect(await page.evaluate(() => Reflect.get(window, "__away").calls.some((entry: string[]) => entry[0] === "open"))).toBe(true);
+    // The details are a page of their own; the person goes back to the chat.
+    await page.evaluate(route => { location.hash = route; }, route);
     const input = page.getByTestId("composer-input");
     await input.fill(text);
     await page.getByTestId("send").tap();

@@ -28,10 +28,10 @@ type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; onbo
 type Phone = { host: Host; origin: string; browser: Browser; api(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<Response>;
   open(options?: OpenOptions): Promise<Page> };
 
-async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>, review = false) {
+async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>, review = false, extra: Record<string, string> = {}) {
   const gates = review ? [...phoneGates, ...coreGates("reviewGates")] : phoneGates;
   const env: Record<string, string> = { ...Object.fromEntries(gates.map(key => [key, "1"])), OPENOX_PHONE_HOST: phone ? "1" : "0", OPENOX_PAIR_PAGE: "0",
-    OPENOX_VERTEX_ADC: "0", OPENOX_TAILSCALE_CLI: "", OPENOX_MEDIA_URL: "http://local-media.invalid" };
+    OPENOX_VERTEX_ADC: "0", OPENOX_TAILSCALE_CLI: "", OPENOX_MEDIA_URL: "http://local-media.invalid", ...extra };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   const native = globalThis.fetch;
@@ -797,16 +797,6 @@ test("Phone pages WR-71 (decision 0085): the away chat's page is one chat: the l
         expect(await page.getByTestId("phone-line").innerText()).toBe(zh ? "Percy's MacBook 恢复后就能做这件事。" : "Percy's MacBook can do this once it's back.");
         expect(await page.getByTestId("phone-line-set-up").count()).toBe(0);
         await shot(page, `wr71-away-page-${tag}`);
-        if (process.env.OPENOX_SAFE_SPACE === "1") {
-          expect(await page.locator(".connection-pill").count()).toBe(1);
-          expect(await page.evaluate(() => {
-            const line = document.querySelector(".away-line")!.getBoundingClientRect();
-            const list = document.querySelector(".chat-stage > .scroller")!;
-            const clip = list.getBoundingClientRect();
-            const hit = document.elementFromPoint(line.left + line.width / 2, line.bottom - 2);
-            return clip.top >= line.bottom && clip.height > 100 && !!hit?.closest(".away-line");
-          })).toBe(true);
-        }
         // It answers here.
         await page.getByTestId("composer-input").fill(zh ? "那做番茄炒蛋吧" : "Then tomato and eggs");
         await page.getByTestId("send").tap();
@@ -841,4 +831,50 @@ test("Phone pages WR-71 (decision 0085): the away chat's page is one chat: the l
     expect(await page.getByTestId("app-menu-button").getAttribute("aria-label")).toBe("Open sidebar");
     await page.context().close();
   });
+}, 120_000);
+
+test("Phone pages FH-17 (decision 0305): with the floating header, what a put-away iPhone or one that stands in for the computer says about itself stands under the agent's name, on every page, and takes no room", async () => {
+  await fixture(true, async ({ host, api, open }) => {
+    const { id } = await (await api("/api/conversations", "POST", {})).json() as { id: number };
+    expect((await api(`/api/conversations/${id}/messages`, "POST", { text: "Hello from the iPhone", attachments: [], requestId: crypto.randomUUID() })).status).toBe(202);
+    for (let tries = 0; tries < 100; tries++) {
+      const view = await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; messages: { role: string }[] };
+      if (!view.busy && view.messages.at(-1)?.role === "assistant") break;
+      await Bun.sleep(100);
+    }
+    const places = (page: Page, line: string) => page.evaluate(line => {
+      const label = document.querySelector<HTMLElement>(`[data-testid="${line}"]`), name = document.querySelector(".app-name-pill")!.getBoundingClientRect(), at = label?.getBoundingClientRect(), list = document.querySelector(".chat-stage > .scroller")?.getBoundingClientRect();
+      return { list: list ? [list.top, list.height].map(Math.round) : null, title: Math.round(document.querySelector(".main h1, .muse-workbench h1")?.getBoundingClientRect().top ?? 0), room: document.documentElement.hasAttribute("data-conn-pill"),
+        label: at ? { inside: at.left >= name.left && at.right <= name.right && at.bottom <= name.bottom, pill: !!label!.closest(".app-name-pill"), fits: name.right <= innerWidth - 60 && name.left >= 60 } : null };
+    }, line);
+    const inside = { inside: true, pill: true, fits: true };
+    for (const [language, dark] of [["en", false], ["zh", true]] as const) {
+      const free: Record<string, Awaited<ReturnType<typeof places>>> = {};
+      const calm = await open({ language, dark, hash: `#/c/${id}` });
+      for (const hash of [`#/c/${id}`, "#/feed"]) { await calm.evaluate(value => { location.hash = value; }, hash); await calm.waitForTimeout(700); free[hash] = await places(calm, "read-only-pill"); }
+      await calm.context().close();
+      host.setReadOnly({ kind: "archive" });
+      const kept = await open({ language, dark, hash: `#/c/${id}`, computers: [{ id: "studio", name: "Studio Mac" }] });
+      await kept.getByTestId("read-only-pill").waitFor();
+      for (const hash of [`#/c/${id}`, "#/feed"]) {
+        await kept.evaluate(value => { location.hash = value; }, hash); await kept.waitForTimeout(700);
+        expect({ hash, ...await places(kept, "read-only-pill") }).toEqual({ hash, ...free[hash]!, label: inside });
+      }
+      await shot(kept, `fh17-read-only-${language}`);
+      await kept.getByTestId("read-only-pill").tap();
+      expect((await calls(kept)).hosts).toBe(1);
+      await kept.context().close();
+      host.setReadOnly(null);
+      host.setAway({ computer: "Ann's MacBook Pro in the upstairs study", machine: "mac", cause: "asleep", since: new Date().toISOString() });
+      const away = await open({ language, dark, away: true, onboarded: false, hash: `#/c/${id}` });
+      await away.getByTestId("away-line-why").waitFor(); await away.waitForTimeout(700);
+      const shown = await places(away, "away-line");
+      expect({ list: shown.list![0], room: shown.room, label: shown.label }).toEqual({ list: free[`#/c/${id}`]!.list![0]!, room: false, label: inside });
+      // A long name is shortened, what's happening isn't.
+      expect(await away.evaluate(() => { const name = document.querySelector<HTMLElement>(".away-line-name")!, last = document.querySelector(".away-line-text > .away-line-part:last-child")!; return [name.scrollWidth > name.clientWidth, last.getBoundingClientRect().right <= document.querySelector(".app-name-pill")!.getBoundingClientRect().right]; })).toEqual([true, true]);
+      await shot(away, `fh17-stand-in-${language}`);
+      await away.context().close();
+      host.setAway(null);
+    }
+  }, false, { OPENOX_SAFE_SPACE: "1" });
 }, 120_000);

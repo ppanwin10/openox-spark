@@ -156,6 +156,8 @@ class DesktopView {
   private readonly section?: HTMLElement;
   private readonly tapHint: HTMLElement;
   private readonly agentNow: HTMLElement;
+  /** Decision 0305: over the screen: that it's connecting, that it's locked, and what the agent is doing. */
+  private readonly over = h("div", { className: "desktop-over", "data-testid": "desktop-over" });
   private tap?: { id: number; x: number; y: number; at: number; extra: boolean };
   private actionsHome?: HTMLElement | null;
   private agentShown = "";
@@ -296,7 +298,7 @@ class DesktopView {
       section ? null : h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
       section ? this.lead : null, section ? this.notes : null,
       this.status, section ? null : this.agent, section ? null : this.actions, this.preview, this.strip,
-      this.simple ? h("div", { className: "desktop-stage-wrap" }, this.stage, this.tapHint) : this.stage, this.simple ? this.agentNow : null, this.bar);
+      this.simple ? h("div", { className: "desktop-stage-wrap" }, this.stage, this.over, this.tapHint) : this.stage, this.simple ? this.agentNow : null, this.bar);
     if (section) section.replaceChildren(cardHead("computer-screen", "monitor", t("computerScreenSharing"), this.chip, this.actions), this.page);
     else context.main.replaceChildren(this.page);
     this.actionsHome = this.actions.parentElement;
@@ -342,8 +344,17 @@ class DesktopView {
     if (this.paused.parentElement !== this.stage) this.stage.append(this.paused);
     this.paused.hidden = false;
     this.status.textContent = note;
-    this.status.hidden = false;
+    // Over the screen it would say it a second time.
+    this.status.hidden = this.status.parentElement === this.over;
     this.renderTap();
+  }
+
+  /** Decision 0305: while the screen shows, its lines float on it, so it doesn't move when one comes or goes. Without a screen they stand in the page. */
+  private placeLines() {
+    if (!this.simple || !document.documentElement.hasAttribute("data-safe-space")) return;
+    const over = this.client() && !this.stage.hidden, there = this.status.parentElement === this.over;
+    if (over && !there) this.over.append(this.status, this.agentNow);
+    else if (!over && there) { this.preview.before(this.status); this.over.parentElement!.after(this.agentNow); }
   }
 
   close() {
@@ -496,7 +507,7 @@ class DesktopView {
       this.section!.dataset.view = status.local ? "host" : "client";
       this.renderAgentNow(status.local ? null : agent);
       if (status.local) { if (this.actionsHome && this.actions.parentElement !== this.actionsHome) this.actionsHome.append(this.actions); }
-      else if (this.status.nextElementSibling !== this.actions) this.status.after(this.actions);
+      else if (this.status.parentElement !== this.over && this.status.nextElementSibling !== this.actions) this.status.after(this.actions);
     }
     this.agent.hidden = !agent;
     if (agent) this.agent.textContent = t(agent.state === "paused" ? "desktopAgentPaused" : "desktopAgentWorking", { chat: agent.mainChat ? t("museMainChat") : agent.chat || t("untitled") });
@@ -505,6 +516,7 @@ class DesktopView {
     this.page.dataset.state = ended ? `ended-${ended}` : status.local ? "local" : !status.enabled ? "off" : !status.bridge ? "no-bridge" : !status.screen ? "no-screen" : status.locked ? "locked" : "ready";
     const showStage = !ended && !status.local && this.watchable(status);
     this.stage.hidden = !showStage;
+    this.placeLines();
     this.bar.hidden = !showStage;
     this.renderLock(status, showStage && status.locked && status.unlock === true, !this.rendered);
     this.rendered = true;

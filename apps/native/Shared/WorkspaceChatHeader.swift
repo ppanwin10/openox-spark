@@ -6,6 +6,8 @@ struct WorkspaceChatHeader<More: View>: View {
     let index: WorkspaceClient.Index
     let width: CGFloat
     let listVisible, panelVisible: Bool
+    /// Over a chat it lies on the messages, and only its own buttons take a press.
+    var floats = false
     let chats, agent, talk: () -> Void
     @ViewBuilder var more: () -> More
     @Environment(\.colorScheme) private var scheme
@@ -65,7 +67,7 @@ struct WorkspaceChatHeader<More: View>: View {
         #else
         .padding(.horizontal, 12).padding(.top, 12)
         .frame(minHeight: showIdentity ? 92 : (session.page == nil ? 60 : 52), alignment: .top)
-        .background { WorkspaceWindowHandle() }
+        .background(alignment: .top) { WorkspaceWindowHandle().frame(height: floats ? 40 : nil) }
         #endif
     }
 
