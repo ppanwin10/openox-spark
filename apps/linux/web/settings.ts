@@ -42,6 +42,8 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; connectionId?: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string; platform?: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
+  /** Decision 0304 (gate on): a chat also lists the steps the agent took. */
+  showActivity?: boolean;
   /** Decision 0107 (2d-1): the version of Space pages' bridge (with kept pages). */
   pageBridge?: string;
   /** Decision 0089: Models adds a model by account, by key or from a server on the computer. */
@@ -790,6 +792,7 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
         } else { store("ox.language", value === "auto" ? null : value); location.reload(); }
       }) })),
     group(t("appearance"), row({ title: t("museMode"), control: mode }), row({ title: t("museThemeColor"), control: colors })),
+    typeof settings.showActivity === "boolean" ? activityShown(settings.showActivity, live) : null,
     settings.features?.personalInitiative && typeof settings.quietDiscovery === "boolean" ? automaticHelp(settings.quietDiscovery, live)
     : typeof settings.quietDiscovery === "boolean" ? group(null, row({ title: t("quietDiscovery"), description: t("quietDiscoveryScope"),
       control: button(t(settings.quietDiscovery ? "quietPause" : "quietEnable"), "setting-quiet-discovery", () => void saved_(
@@ -808,6 +811,16 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
       phone ? null : drill(t("repositories"), "", () => host.show("repositories"), "muse-advanced-repositories"),
       drill(t("settingsAbout"), "", () => host.show("about"), "muse-advanced-about")),
     h("p", { className: "settings-intro" }, t(phone ? "generalSettingsScopePhone" : "generalSettingsScope")));
+}
+
+/** Decision 0304: whether a chat lists the steps the agent took; kept on the Host, so that every device agrees. */
+function activityShown(enabled: boolean, live: () => boolean) {
+  const toggle = h("input", { type: "checkbox", className: "switch", role: "switch", checked: enabled, "aria-label": t("showActivity"), "data-testid": "show-activity-switch", onchange: async () => {
+    toggle.disabled = true;
+    const saved = await saved_(api("/api/settings/show-activity", { method: "PUT", json: { enabled: toggle.checked } }), live);
+    if (!saved && live()) { toggle.checked = enabled; toggle.disabled = false; }
+  } }) as HTMLInputElement;
+  return group(null, row({ title: t("showActivity"), description: t("showActivityBody"), control: toggle }));
 }
 
 function automaticHelp(enabled: boolean, live: () => boolean) {

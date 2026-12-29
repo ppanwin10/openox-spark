@@ -87,8 +87,9 @@ struct StepsAndQuotes {
         _ = try await page.callAsyncJavaScript("""
             localStorage.setItem('ox.onboarded', '1'); localStorage.setItem('ox.whatsNew', release); localStorage.setItem('ox.fullCopy', 'no')
             """, arguments: ["release": input.latestRelease], in: nil, contentWorld: .page)
-        page.load(URLRequest(url: link))
-        try await until { try await page.evaluateJavaScript("!!window.openoxReleaseWorkspace && !!document.querySelector('.message-part')") as? Bool == true }
+        // The welcome may stand on the page already, and then it rightly doesn't let go. Now that it has been seen, the page starts again.
+        _ = try? await page.evaluateJavaScript("window.before = true; location.hash = '#\(link.fragment ?? "")'; location.reload(); null")
+        try await until { (try? await page.evaluateJavaScript("!window.before && !!window.openoxReleaseWorkspace && !!document.querySelector('.message-part')")) as? Bool == true }
         try await until { await app.chooseNativeMain(true); return app.usesNativeMain }
         try await until { app.webView == nil && app.mainWorkspace?.index != nil && app.mainWorkspace?.loading == false }
         guard let session = app.mainWorkspace else { throw Failure(line: #line) }
@@ -168,6 +169,50 @@ struct StepsAndQuotes {
         let gone = try JSONDecoder().decode(WorkspaceClient.MessageRef.self, from: JSONEncoder().encode(ref).replacing(Data(ref.source.utf8), with: Data("999999:0:0".utf8)))
         await session.openQuoted(gone)
         facts.seen.append(session.quoted == nil ? session.notice.map { String(localized: $0) } ?? "said nothing" : "marks something")
+        // Decision 0304: with the steps hidden, a quote opens those of its one request. Once the person closes them, or changes the setting, they are away again.
+        func list() -> NSScrollView? {
+            func scrolls(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
+            aside.contentView?.layoutSubtreeIfNeeded()
+            return aside.contentView.flatMap { scrolls($0).max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height } }
+        }
+        func length() -> CGFloat { list()?.documentView?.frame.height ?? 0 }
+        func settled() async throws -> CGFloat {
+            var last = length(), same = 0
+            for _ in 0..<200 where same < 12 { try await Task.sleep(for: .milliseconds(40)); let now = length(); same = now == last ? same + 1 : 0; last = now }
+            return last
+        }
+        /// Presses down the column from the top of the chat, until the steps are closed.
+        func close(to length_: CGFloat) async throws -> Bool {
+            guard let content = aside.contentView, let list = list() else { return false }
+            list.contentView.scroll(to: NSPoint(x: 0, y: -list.contentInsets.top))
+            list.reflectScrolledClipView(list.contentView)
+            try await Task.sleep(for: .milliseconds(200))
+            let place = list.convert(list.bounds, to: content), column = min(700, place.width - 32), x = place.minX + (place.width - column) / 2 + 40
+            for y in stride(from: CGFloat(96), through: 640, by: 12) {
+                try await click(x, fromTop: y)
+                for _ in 0..<8 where length() != length_ { try await Task.sleep(for: .milliseconds(40)) }
+                if length() == length_ { return true }
+            }
+            return false
+        }
+        session.notice = nil
+        session.changeShowActivity(false)
+        try await until { !session.saving }
+        _ = mount(RootView(), in: aside, size: NSSize(width: 1100, height: 900))
+        try await until { !session.loading && session.chat?.summary.id == input.chat && length() > 200 }
+        let away = try await settled()
+        func opens() async throws -> CGFloat {
+            await session.openQuoted(ref)
+            try await until { session.quoted == nil }
+            return try await settled()
+        }
+        let opened = try await opens(), closed = try await close(to: away)
+        facts.seen.append(opened > away + 60 ? "opens its steps" : "opens nothing")
+        facts.seen.append(closed ? "closed, they are away" : "closed, they stay: \(away) \(opened) \(length())")
+        _ = try await opens()
+        for shown in [true, false] { session.changeShowActivity(shown); try await until { !session.saving } }
+        let off = try await settled()
+        facts.seen.append(off == away ? "off, they are away" : "off, they stay: \(away) \(off)")
         aside.contentView = nil
         aside.orderOut(nil)
         return facts

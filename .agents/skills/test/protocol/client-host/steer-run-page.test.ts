@@ -1073,6 +1073,7 @@ test("CUI-03 matched composers keep the attachment and one send, without count a
 
 test("PUX-05 a correction sent during approval stays with the original request through a second tool and reload", async () => {
   await fixture(async f => {
+    await f.api("/api/settings/show-activity", "PUT", { enabled: true });
     const model = await useModel(f);
     for (const phone of [false, true]) {
       const start = model.requests.length;

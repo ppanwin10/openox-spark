@@ -179,7 +179,13 @@ nonisolated struct WorkspaceClient: Sendable {
                 let entry: Int
                 let undone: Bool
             }
-            struct Item: Decodable, Equatable, Sendable { let text, source, progress: String?; let followThrough: Note?; let skillNote: Learned? }
+            /// Decision 0304: the skills a request made, changed or used, told in the language of its message.
+            struct Skills: Decodable, Equatable, Sendable {
+                struct Change: Decodable, Equatable, Sendable { let change: String; let names: [String] }
+                let changes: [Change]
+                let language: String?
+            }
+            struct Item: Decodable, Equatable, Sendable { let text, source, progress: String?; let followThrough: Note?; let skillNote: Learned?; let skills: Skills? }
             struct Skill: Decodable, Equatable, Sendable { let name: String; let argument: String }
             let type: String
             let run: String?
@@ -210,6 +216,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let kind: Kind
         var note: Kind.Note? { kind.items?.first?.followThrough }
         var learned: Kind.Learned? { kind.items?.first?.skillNote }
+        var toldSkills: Kind.Skills? { kind.type == "agentContent" ? kind.items?.first?.skills : nil }
         var visibleParts: [Block] {
             guard kind.type == "agentContent", let items = kind.items, items.count > 1 else { return [self] }
             return items.enumerated().map { index, item in
@@ -261,7 +268,7 @@ nonisolated struct WorkspaceClient: Sendable {
             if fromPerson || learned != nil { return false }
             if let note, note.isUpdate { return note.offersMore }
             if let note, ["scheduled", "generation", "settings"].contains(note.kind) { return false }
-            if kind.type == "agentContent" { return kind.items?.contains { $0.text == nil && $0.progress == nil } == true }
+            if kind.type == "agentContent" { return kind.items?.contains { $0.text == nil && $0.progress == nil && $0.skills == nil } == true }
             return kind.schedule == nil && kind.generationRequest == nil && !["thinking", "run"].contains(kind.type)
         }
     }
@@ -349,6 +356,8 @@ nonisolated struct WorkspaceClient: Sendable {
         var polishedIdentity = false
         var settingsSections: [SettingsSection] = []
         var clearStatus = false
+        /// Decision 0304: whether a chat lists the steps of each request. An older Host has no such choice, and lists them.
+        var showActivity: Bool?
         var runSignals = false
         var proactiveAgent = false
         var nativeChatServices = false
@@ -449,6 +458,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let features: Features?
         let appNavigation: Order?
         let quietDiscovery: Bool?
+        let showActivity: Bool?
     }
 
     struct Space: Decodable, Sendable {
@@ -650,7 +660,7 @@ nonisolated struct WorkspaceClient: Sendable {
                      desktopShell: settings.features?.desktopShell == true,
                      polishedIdentity: polished,
                      settingsSections: polished && settings.features?.permissions == true && chatScope != nil ? SettingsSection.allCases : [],
-                     clearStatus: settings.features?.clearStatus == true,
+                     clearStatus: settings.features?.clearStatus == true, showActivity: settings.showActivity,
                      runSignals: settings.features?.runSignals == true, proactiveAgent: settings.features?.proactiveAgent == true,
                      nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil,
                      nativeConnectorReview: connectorReview,
@@ -683,6 +693,13 @@ nonisolated struct WorkspaceClient: Sendable {
         let result: Settings = try await write("PUT", "settings/quiet-discovery", ["enabled": enabled])
         guard result.profile.id == connection, result.contentEpoch == epoch, result.quietDiscovery == enabled else { throw Issue.replaced }
     }
+
+    func setActivityShown(_ shown: Bool) async throws {
+        let result: Settings = try await write("PUT", "settings/show-activity", ["enabled": shown])
+        guard result.profile.id == connection, result.contentEpoch == epoch, result.showActivity == shown else { throw Issue.replaced }
+    }
+
+    func activityShown() async throws -> Bool? { try await currentSettings().showActivity }
 
     func automaticHelp() async throws -> Bool? {
         let settings = try await currentSettings()

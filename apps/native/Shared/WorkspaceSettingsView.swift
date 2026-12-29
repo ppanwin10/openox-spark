@@ -508,6 +508,21 @@ struct WorkspaceSettingsView: View {
                 readingHelp = false
             }
         }
+        if let shown = session.index?.showActivity {
+            WorkspaceSettingsCard {
+                Toggle(isOn: Binding(get: { session.index?.showActivity ?? shown }, set: session.changeShowActivity)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(ui("Show activity"))
+                        Text(ui("List the steps taken for each request in a chat. When this is off, a chat shows only the replies."))
+                            .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .toggleStyle(WorkspaceSwitch(accent: session.palette))
+                .padding(.horizontal, 18).padding(.vertical, 14).frame(minHeight: 56)
+                .disabled(session.loading || session.saving).accessibilityIdentifier("workspace.show-activity")
+            }
+        }
         if index.notificationSettings {
             WorkspaceSettingsCard {
                 WorkspaceSettingLink(title: ui("Notifications on this device"), id: "settings-notifications") {

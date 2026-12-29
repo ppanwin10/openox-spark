@@ -4236,6 +4236,24 @@ A line at a shell's prompt that only looks, or does everyday work that stays on 
 | TRC-11 | The Mac's own card on a real Host, in both languages and appearances; open the command, approve | As TRC-10; the line runs once |
 | TRC-12 | Settings › Folders in both languages | It says which commands ask |
 
+## Replies and skills packet SV (decision 0304; gate `OPENOX_CLEAR_STATUS`)
+
+A chat shows what was said; its steps only if the person wants them; a skill in one small line.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| SV-01 | A request with steps on phone and desktop; turn **Show activity** on in Settings on one of them, and off again; restart | Off by default: only the reply, while the agent works too. On: every request's row, old ones as well, on both at once. It survives a restart |
+| SV-02 | A full reply beside bookkeeping, a request without a reply, a reminder, a question that waits, an error | All of them are in the chat with the steps hidden |
+| SV-03 | A quote that leads to a remark among the steps | The steps of that one request open; closed, they are away again |
+| SV-04 | Skills read, changed and made, in tools, files and scripts; built-in ones; a failed look; a task's own run | Each told once: made before changed before used. The last three aren't told |
+| SV-05 | Use a skill in a Chinese and an English request, phone and desktop, light and dark, steps hidden and shown; tap its name; delete it and tap again | One small line right under the reply, in the language of the message. No card. Its details open; once deleted, it says so |
+| SV-06 | Make one, change one, use two | "创建了 skill：…", "更新了 skill：…", "用了 skill：…、…", before the cards a request leaves behind |
+| SV-07 | A request that asks the person something in between; one whose card ends the turn, and their answer to it; one that is stopped | Told under the final reply, once, and not while the card waits. The stopped one tells only what it changed |
+| SV-08 | Delete a skill | It still asks |
+| SV-09 | What the agent learned by itself | The same words, with Undo |
+| SV-10 | Without the gate | The card and the row as before, no such setting |
+| SV-12 | The app's own views on a real Host | The reply without its steps, the lines, the setting |
+
 ## Header, label and closing packet FH (decision 0305; gate `OPENOX_SAFE_SPACE`; FH-01–04 without one)
 
 What floats at the top moves nothing, one label says how the connection is, and a sheet always closes.
@@ -4293,7 +4311,7 @@ What the chat shows of a request, and what a reply answers. The model is scripte
 | QS-24 | Copy the reply; reload | The reply alone. The same chat |
 | QS-25 | No reply came | The line, on the page |
 | QS-26 | Without the gate | Every text and every step, as before |
-| QS-27 | The app's own views, drawn on a real Host: the row, its list, all details, light and dark | The same labels, number and language; all steps one press further |
+| QS-27 | The app's own views, drawn on a real Host: the row, its list, all details, light and dark; with the steps hidden, a quote that leads to one of them | The same labels, number and language; all steps one press further. The quote opens the steps of its request; closed, or with the setting changed, they are away again |
 | QS-28 | A card is answered and the request goes on: its reply is lost, comes with an epilogue, or never comes; the Mac is unlocked in between; the agent looks again by itself | Asked for once; the whole reply is what is told; the line if nothing comes, a notice of the Host's is no answer. The agent's own look stays silent |
 | QS-29 | Labels about tabs, windows, input boxes, scrolling, waiting or a function; an app under two names | A click or key that only gets there isn't listed. A look is called by what it looks at. What was typed, sent, saved or run keeps its words. One app is one place |
 | QS-30 | A task is made and the reply is lost; open the chat and export it | The task is still read from its result. The Host's words to the agent are in neither |

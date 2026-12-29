@@ -12,6 +12,8 @@ struct WorkspaceActivity: View {
     var shown: String?
     /// Whether the Host says which steps matter. An older one, or one without the gate, has them all in one list.
     var told = true
+    /// The person has closed it.
+    var closed: () -> Void = {}
     @State private var expanded = false
     @State private var all = false
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -30,6 +32,7 @@ struct WorkspaceActivity: View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(reduced ? nil : .easeOut(duration: 0.16)) { expanded.toggle() }
+                if !expanded { closed() }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "list.bullet")
@@ -685,6 +688,45 @@ extension WorkspaceClient.Block {
         guard let at = lines.firstIndex(where: { own[$0] != nil }), lines.indices.contains(at + 1) else { return nil }
         func words(_ line: String) -> String { said[line] ?? permissionText(line, ui: ui) }
         return CommandWords(before: lines[..<at].map(words), does: words(lines[at]), then: words(lines[at + 1]), notes: lines[(at + 2)...].map(words), command: command)
+    }
+}
+
+/// Decision 0304: a request's skills, one small line of a kind under its reply. A press opens the skill.
+struct WorkspaceSkillLine: View {
+    @Environment(\.workspaceStrings) private var ui
+    let told: WorkspaceClient.Block.Kind.Skills
+    let open: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(zip(told.changes, told.lines(ui)).enumerated()), id: \.offset) { _, row in
+                let (change, line) = row
+                Group {
+                    if let name = change.names.first, change.names.count == 1 {
+                        Button { open(name) } label: { label(line) }.buttonStyle(WorkspacePress())
+                    } else {
+                        Menu {
+                            ForEach(change.names, id: \.self) { name in Button { open(name) } label: { Text(verbatim: name) } }
+                        } label: { label(line) }
+                        .menuIndicator(.hidden)
+                        #if os(macOS)
+                        .menuStyle(.borderlessButton).fixedSize()
+                        #endif
+                    }
+                }
+                .accessibilityIdentifier("workspace.skill-line.\(change.change)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func label(_ line: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "sparkle").imageScale(.small).accessibilityHidden(true)
+            Text(verbatim: line).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.footnote).foregroundStyle(Theme.workspaceSecondary)
+        .frame(minHeight: 32).contentShape(Rectangle())
     }
 }
 

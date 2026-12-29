@@ -1161,6 +1161,22 @@ final class WorkspaceSession {
         }
     }
 
+    func changeShowActivity(_ shown: Bool) {
+        guard current, let client, let previous = index?.showActivity, previous != shown, !loading, !saving else { return }
+        index?.showActivity = shown
+        notice = nil
+        saving = true
+        Task {
+            defer { saving = false }
+            do { try await client.setActivityShown(shown) }
+            catch {
+                guard current else { return }
+                index?.showActivity = previous
+                notice = WorkspaceStrings.failure(error)
+            }
+        }
+    }
+
     func markRead(_ id: Int) async {
         guard !Task.isCancelled, current, page == nil, sourceWindow == nil, id == chatID, chat?.summary.unread == true, let client else { return }
         do {

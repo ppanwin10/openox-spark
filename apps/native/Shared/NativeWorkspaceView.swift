@@ -921,6 +921,8 @@ private struct WorkspaceChat: View {
     @State private var upload: Task<Void, Never>?
     @State private var file: WorkspaceFile?
     @State private var chatTasks: [WorkspaceClient.ScheduledTask]?
+    /// Decision 0304: requests whose steps a quote led to, while this chat is open.
+    @State private var opened: Set<String> = []
     @State private var invokedSkill: WorkspaceClient.Collection.Row?
     @State private var choosingChatFile = false
     @State private var update: WorkspaceClient.AgentUpdate?
@@ -1108,6 +1110,7 @@ private struct WorkspaceChat: View {
         }
         .onChange(of: session.selection) { _, _ in
             following = true
+            opened = []
             invokedSkill = nil
             choosingChatFile = false
             resumeEditing = nil
@@ -1115,6 +1118,7 @@ private struct WorkspaceChat: View {
             services = WorkspaceServiceMenu()
         }
         .onChange(of: session.chatFiles) { _, _ in choosingChatFile = false }
+        .onChange(of: session.index?.showActivity) { _, _ in opened = [] }
         .onChange(of: phase) { _, next in if next != .active { choosingChatFile = false; session.reader.stop() } }
         .modifier(WorkspaceDictating(spoken: spoken, session: session, offered: hears, covered: chatCovered))
     }
@@ -1162,8 +1166,8 @@ private struct WorkspaceChat: View {
                     ForEach(requests) { request in
                         let replyText = session.index?.richPages == true ? request.replyText : ""
                         if let header = request.header { row(header, in: chat) }
-                        if request.recorded {
-                            WorkspaceActivity(request: request, shown: request.holds(remark: quoted) ? quoted : nil, told: session.index?.clearStatus == true)
+                        if session.index?.lists(request) ?? request.recorded || request.recorded && opened.contains(request.id) {
+                            WorkspaceActivity(request: request, shown: request.holds(remark: quoted) ? quoted : nil, told: session.index?.clearStatus == true) { opened.remove(request.id) }
                                 .id("activity." + request.id)
                         }
                         if let client = session.client {
@@ -1221,6 +1225,7 @@ private struct WorkspaceChat: View {
                 guard let quoted else { return }
                 following = false
                 if let steps = requests.first(where: { $0.holds(remark: quoted) }) {
+                    if session.index?.lists(steps) == false, opened.insert(steps.id).inserted { try? await Task.sleep(for: .milliseconds(80)) }
                     // A remark is found once its steps are open, and there may be more of them than fit on the screen.
                     reader.scrollTo("activity." + steps.id, anchor: .top)
                     try? await Task.sleep(for: .milliseconds(150))
@@ -1332,10 +1337,21 @@ private struct WorkspaceChat: View {
         } else if !grouped, let message = block.message(ui), !message.isEmpty {
             bubble(message, block: block, chat: chat, replyText: replyText).id(block.id)
         }
+        if let told = block.toldSkills {
+            WorkspaceSkillLine(told: told) { name in
+                guard let client = session.client, session.uses(client), !chatCovered, session.page == nil, session.chatID == chat.summary.id else {
+                    session.notice = WorkspaceClient.Issue.replaced.resource
+                    return
+                }
+                invokedSkill = .init(id: name, title: "/\(name)", body: "", path: nil)
+            }
+            .padding(.top, block.message(ui) == nil ? 0 : -14)
+        }
         if let learned = block.learned {
-            HStack(spacing: 10) {
-                Image(systemName: "wrench.and.screwdriver")
-                Text(verbatim: learned.title).fontWeight(.medium).lineLimit(2)
+            let quiet = session.index?.clearStatus == true
+            HStack(spacing: quiet ? 6 : 10) {
+                Image(systemName: quiet ? "sparkle" : "wrench.and.screwdriver").imageScale(quiet ? .small : .medium)
+                Text(verbatim: learned.words(ui, quiet: quiet)).fontWeight(quiet ? .regular : .medium).lineLimit(2)
                 if learned.undone { Text(ui("Undone")) }
                 else {
                     Button { Task { await session.undoSkill(learned.entry, in: chat.summary.id) } } label: {
@@ -1348,7 +1364,9 @@ private struct WorkspaceChat: View {
                     .disabled(session.sending)
                     .accessibilityIdentifier("workspace.undo-skill.\(learned.entry)")
                 }
-            }.font(.callout).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
+            }
+            .font(quiet ? .footnote : .callout).foregroundStyle(quiet ? Theme.workspaceSecondary : Theme.text)
+            .padding(.horizontal, quiet ? 0 : 14).frame(maxWidth: quiet ? .infinity : nil, minHeight: Theme.buttonHeight, alignment: .leading)
         } else if let note = block.note, note.kind == "settings", let path = note.settingsPath, session.index?.chatSettings == true {
             Button { session.openFull(path) } label: {
                 Label([ui("Settings"), note.domain ?? note.provider].compactMap { $0 }.joined(separator: " · "), systemImage: "gearshape")

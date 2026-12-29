@@ -166,6 +166,9 @@ async function stopHost(host: Host) { host.process.kill("SIGTERM"); await host.p
 const api = (host: Host, path: string, init: RequestInit = {}) =>
   fetch(`http://127.0.0.1:${host.port}${path}`, { ...init, headers: { authorization: `Bearer ${host.token}`, "content-type": "application/json", ...init.headers } });
 
+/** Decision 0304: a chat lists the steps of a request only once the person wants them. */
+const showSteps = async (host: Host) => expect((await api(host, "/api/settings/show-activity", { method: "PUT", body: JSON.stringify({ enabled: true }) })).status).toBe(200);
+
 async function run(host: Host, body: string, answer?: (prompt: Prompt, view: View) => Answer | Promise<Answer>) {
   const created = await api(host, "/api/conversations", { method: "POST", body: "{}" });
   const id = (await created.json() as { id: number }).id;
@@ -1585,6 +1588,7 @@ test("Status ST-08 (decision 0074) a live page the agent shows stays where it op
   const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
   try {
+    await showSteps(host);
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block" });
     await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     const pair = await (await api(host, "/api/devices/pairing", { method: "POST" })).json() as { code: string };
@@ -1864,6 +1868,7 @@ test("Hand-back cards HO-12 (decision 0076) on a phone the sign-in card waits af
   const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`, shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
+    await showSteps(host);
     for (const [language, scheme] of [["en", "light"], ["zh-Hans", "dark"]] as const) {
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block", colorScheme: scheme });
       const page = await context.newPage();

@@ -637,3 +637,30 @@ extension WorkspaceClient.Chat {
         }
     }
 }
+
+extension WorkspaceClient.Index {
+    /// Decision 0304: a chat shows the steps of a request only if the person wants them there.
+    nonisolated func lists(_ request: WorkspaceClient.Request) -> Bool { showActivity != false && request.recorded }
+}
+
+extension WorkspaceClient.Block.Kind.Learned {
+    /// What the agent learned by itself reads like the other skills of a chat, with Undo beside it.
+    nonisolated func words(_ ui: WorkspaceStrings, quiet: Bool) -> String {
+        guard quiet, !undone else { return title }
+        return WorkspaceClient.Block.Kind.Skills(changes: [.init(change: change == "updated" ? "updated" : "created", names: [name])], language: nil).lines(ui)[0]
+    }
+}
+
+extension WorkspaceClient.Block.Kind.Skills {
+    nonisolated func lines(_ interface: WorkspaceStrings) -> [String] {
+        let ui = WorkspaceClient.Block.Kind.language(language).map(WorkspaceStrings.init(language:)) ?? interface
+        return changes.map { told in
+            let names = told.names.joined(separator: ui.code.hasPrefix("zh") ? "、" : ", "), several = told.names.count > 1
+            switch told.change {
+            case "created": return several ? ui("Created skills: \(names)") : ui("Created skill: \(names)")
+            case "updated": return several ? ui("Updated skills: \(names)") : ui("Updated skill: \(names)")
+            default: return several ? ui("Used skills: \(names)") : ui("Used skill: \(names)")
+            }
+        }
+    }
+}

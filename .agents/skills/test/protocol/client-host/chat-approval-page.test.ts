@@ -48,6 +48,7 @@ async function chatting(work: (world: World) => Promise<void>, extra: Record<str
       };
       const chat = async () => (await f.json<any>("/api/conversations", "POST", {})).id as number;
       const send = async (id: number) => { await f.json(`/api/conversations/${id}/messages`, "POST", { text: "go" }); };
+      await f.api("/api/settings/show-activity", "PUT", { enabled: true });
       await work({ f, script, chat, send, until, results });
     }, { HOME: home, OPENOX_FOLDER_ACCESS: "1", OPENOX_CODING_WORK: "1", OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1", OPENOX_APPROVE_CHAT: "1", ...extra }, { browser: true });
   } finally {

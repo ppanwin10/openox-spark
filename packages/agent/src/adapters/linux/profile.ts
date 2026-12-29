@@ -36,7 +36,7 @@ import { documentText } from "./documents";
 import { followUpFunctions } from "./follow-up-contracts";
 import { stepLabel, browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, learningDirectFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, splitUserInput, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type OpenNotice, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, splitUserInput, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type OpenNotice, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillChange, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, historyLimits, HistorySkills, learningReceipts, metaOf, type AttachedSkill, type LearningReceipt } from "./history-skills";
 import { approvalOptions, windowImageAction, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { folderRequestAction } from "./settings-contracts";
@@ -363,6 +363,8 @@ const turnReadNudge = 12;
 const unreadableTurnsStopped = `The model sent unreadable tool calls ${unreadableTurnLimit} times in a row, so the run stopped. Try again, or choose another model.`;
 const textLengths = (message: AssistantMessage) => message.content.map(part => part.type === "text" ? part.text.length : part.type === "thinking" ? part.thinking.length : -1);
 const skillDescription = (text: string, name: string) => { try { return parseSkill(text, name).description; } catch { return undefined; } };
+/** Decision 0304: what a function does with the skill it names. */
+const skillCalls: Record<string, SkillChange> = { "ox.skill.create": "created", "ox.skill.copy": "created", "ox.skill.update": "updated", "ox.skill.run": "used", "ox.skill.get": "used" };
 const skillPath = /^skills\/([^/]+)\/(.+)$/;
 const skillFile = /^(?:repositories\/[^/]+\/)?skills\/([^/]+)\/SKILL\.md$/;
 /** Decision 0105 (step 4, 4c): the person's skills (their folder, a skill's, or anything in one). */
@@ -1560,8 +1562,9 @@ export class LinuxProfile {
             if (typeof app === "string" && app) step.at = app;
             const created = name === "ox.schedule.create" && value && typeof value === "object" ? value as { id?: unknown; name?: unknown } : undefined;
             if (typeof created?.id === "string") step.schedule = { id: created.id, name: typeof created.name === "string" ? created.name : "" };
-            const skill = (name === "ox.skill.create" || name === "ox.skill.copy") && value && typeof value === "object" ? (value as { name?: unknown }).name : undefined;
-            if (typeof skill === "string") step.skill = skill;
+            const change = this.options.clearStatus === true || name === "ox.skill.create" || name === "ox.skill.copy" ? skillCalls[name] : undefined;
+            const skill = !change ? undefined : name === "ox.skill.run" ? (args as { name?: unknown } | null)?.name : (value as { name?: unknown } | null)?.name;
+            if (typeof skill === "string") Object.assign(step, { skill, skillChange: change });
             return value;
           } catch (error) {
             step.status = "error";
@@ -1817,11 +1820,11 @@ export class LinuxProfile {
         return { skill, value };
       };
       const { skill, value } = locked ? await this.skillsLock(change) : await change();
-      if (used) { this.options.functions?.skillUsed?.(used[1]!); step.skill = used[1]!; }
+      if (used) { this.options.functions?.skillUsed?.(used[1]!); step.skill = used[1]!; step.skillChange = "used"; }
       if (mutations.has(operation)) {
         step.path = request.to ?? request.path;
         if (operation === "move" && request.from) step.from = request.from;
-        if (skill && operation !== "mkdir" && skillFile.test(canonical(step.path ?? ""))) step.skill = skill.name;
+        if (skill && operation !== "mkdir" && skillFile.test(canonical(step.path ?? ""))) { step.skill = skill.name; step.skillChange = skill.made ? "created" : "updated"; }
         if ([request.path, request.to, request.from].includes("MEMORY.md")) await this.loadMemory();
         if (skill) await this.refreshTurnState(id).catch(error => this.options.onReport?.(error));
       }
@@ -1849,7 +1852,7 @@ export class LinuxProfile {
     if (operation === "mkdir") throw new OxError("invalid_argument", `${path} must be a file`, "Write SKILL.md as a file.");
     if (operation === "edit") return { name, path, before: await this.runtime.files.read(path).then(text => typeof text === "string" ? text : undefined, () => undefined) };
     checkSkill(operation === "write" ? request.content : await this.runtime.files.read(request.from!).catch(() => undefined), name);
-    return { name, path };
+    return { name, path, made: !await this.runtime.files.info(path).catch(() => undefined) };
   }
 
   private readable(backend: FileBackend): FileBackend {

@@ -89,6 +89,8 @@ p{font-size:18px;line-height:1.45;max-width:560px}.chips{display:flex;flex-wrap:
 <body><span class="kicker">${kicker}</span><h1>${title}</h1><p>Five days, three great links on the east coast, then the empty north and west. The good half, done properly.</p>
 <div class="chips"><span>5 days</span><span>3 rounds</span><span>Best: May · June</span></div></body></html>`;
 
+/** Decision 0304: a chat lists its steps only once the person wants to see them. */
+const showSteps = async (api: Fixture["api"]) => expect((await api("/api/settings/show-activity", "PUT", { enabled: true })).status).toBe(200);
 async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>) {
   const env: Record<string, string> = { ...Object.fromEntries(ownerGates.map(key => [key, "1"])), OPENOX_MUSE_APP_SHELL: shell ? "1" : "0", OPENOX_PAIR_PAGE: "0",
     OPENOX_EVIDENCE_ONLY: "0", OPENOX_VERTEX_ADC: "0", OPENOX_TAILSCALE_CLI: "", OPENOX_MEDIA_URL: "http://local-media.invalid" };
@@ -1346,7 +1348,8 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
 }, 60_000);
 
 test("MG-17 a transcript Activity row has a full touch target without growing the pointer row", async () => {
-  await gatesOn({ ...desktopGates, OPENOX_CLEAR_STATUS: "1" }, () => fixture(true, async ({ open, ids, say }) => {
+  await gatesOn({ ...desktopGates, OPENOX_CLEAR_STATUS: "1" }, () => fixture(true, async ({ api, open, ids, say }) => {
+    await showSteps(api);
     const request = "Check the list length";
     await say(ids.main, "Long reply 1 x20");
     spokenScripts.set(request, { source: "return [1, 2, 3].length;", reply: () => "Three items." });
@@ -1393,7 +1396,8 @@ test("MG-17 a transcript Activity row has a full touch target without growing th
 }, 60_000);
 
 test("MG-17b the cross that marks a failed step stands out on its red", async () => {
-  await gatesOn({ ...desktopGates, OPENOX_CLEAR_STATUS: "1" }, () => fixture(true, async ({ open, ids, say }) => {
+  await gatesOn({ ...desktopGates, OPENOX_CLEAR_STATUS: "1" }, () => fixture(true, async ({ api, open, ids, say }) => {
+    await showSteps(api);
     const request = "Check a list that isn't there";
     spokenScripts.set(request, { source: "throw new Error('There is no list.');", reply: () => "There is no list." });
     try { await say(ids.main, request); } finally { spokenScripts.delete(request); }
@@ -15073,6 +15077,7 @@ const answerWaits = "Your answer goes when your Mac is back";
 /** OE-08's flow. `clear`: with clear status (decision 0074), where a card answered in a request is one of its steps once the request is done. OE-08 and
  * OE-09 run with OPENOX_CLEAR_STATUS unset, so there the card stays one of its own whatever the environment sets. */
 const cardAnsweredAway = (clear: boolean) => editsFixture(async ({ host, api, open, stopHost, startHost }) => {
+  if (clear) await showSteps(api);
   const { chat, card } = await cardWaiting(api, todoAsk("Water plants"), { text: "Remind me to water the plants tomorrow evening.", reply: scheduled });
   const page = await open(390, { answer: "yes", serviceWorkers: true, hash: "#/todos" });
   const sent = changesSent(page);
@@ -15126,6 +15131,7 @@ test("App shell OE-08b (decision 0105, 3c) with clear status (OPENOX_CLEAR_STATU
 
 /** OE-09's flow; `clear` as in OE-08's. */
 const answeredAtTheMac = (clear: boolean) => editsFixture(async ({ host, api, open, stopHost, startHost }) => {
+  if (clear) await showSteps(api);
   const { chat, card } = await cardWaiting(api, todoAsk("Call the bank"), { text: "Remind me to call the bank on Monday.", reply: scheduled });
   const page = await open(390, { answer: "yes", hash: "#/todos" });
   const sent = changesSent(page);

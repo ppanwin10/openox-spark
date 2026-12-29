@@ -139,7 +139,10 @@ type Item = { text?: string; /** Decision 0302: the Host's own line where no rep
   /** Decision 0082 (12b): This iPhone's card after a reply. */
   phoneCard?: PhoneCardItem; combineCard?: CombineCardItem;
   /** Decision 0113: the card a finished coding request leaves, with the person's answer. */
-  reviewCard?: ReviewCardItem };
+  reviewCard?: ReviewCardItem;
+  /** Decision 0304: what the request did with skills, told with its reply. */
+  skills?: { changes: SkillsUsed[]; language?: "zh" | "en" } };
+type SkillsUsed = { change: "used" | "created" | "updated"; names: string[] };
 /** Decision 0072: a skill learned or updated from this chat. */
 type SkillNoteItem = { change: "learned" | "updated"; name: string; title: string; entry: number; undone: boolean };
 type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string }; card?: Block; note?: FollowNote; said?: { id: string; text: string; source?: string } }[]; completedAt?: number };
@@ -437,7 +440,7 @@ function showOriginal(source: string) {
   const find = () => transcriptRoot?.querySelector<HTMLElement>(`[data-search-source="${CSS.escape(source)}"]`);
   let target = find();
   if (!target && state.view && clearStatus()) {
-    const row = arrange(state.view).find(block => block.kind.steps && (block.kind.trace as Trace).entries.some(entry => entry.said?.source === source));
+    const row = arrange(state.view, true).find(block => block.kind.steps && (block.kind.trace as Trace).entries.some(entry => entry.said?.source === source));
     if (row) { state.expanded.add(row.id); state.expanded.add(`${row.id}:all`); renderConversation(); target = find(); }
   }
   if (!target) return false;
@@ -908,8 +911,9 @@ function modelMenu(anchor: HTMLElement) {
 
 async function loadSettings() {
   const previousEpoch = state.settings?.contentEpoch;
-  const previousProfile = state.settings?.profile.id;
+  const previousProfile = state.settings?.profile.id, listed = state.settings?.showActivity;
   state.settings = await api<Settings>("/api/settings");
+  if (listed !== undefined && listed !== state.settings.showActivity) queueMicrotask(activitySet);
   if (previousProfile !== state.settings.profile.id || !state.settings.modelConnections) state.draftModels.clear();
   // Decision 0062: an arrangement on its way to the Host stays shown until the Host has it.
   if (arranging) state.settings.appNavigation = arranging;
@@ -1501,7 +1505,7 @@ function displayed(item: Item) {
 
 function patchItem(element: Element, item: Item, resolve: Resolve) {
   const entry = item.ref ? live.get(item.ref) : undefined;
-  patchMarkdown(element.querySelector(":scope > .message-text") ?? element, displayed(item), resolve, copyLabel(), !!entry && streaming(entry));
+  patchMarkdown(element.matches(".message-part") ? element.querySelector(":scope > .markdown")! : element, displayed(item), resolve, copyLabel(), !!entry && streaming(entry));
 }
 
 function reveal() { if (!revealing) revealing = requestAnimationFrame(frame); }
@@ -5898,7 +5902,6 @@ function renderConversation(initial = false) {
     if (block.kind.type === "cards") {
       for (const trace of block.kind.traces as Block[]) {
         for (const created of createdSchedules(trace)) { const key = `schedule:${trace.id}:${created.id}`; elements.push(scheduleRow(key, created)); seen.add(key); }
-        for (const name of createdSkills(trace)) { const key = `skill:${trace.id}:${name}`; elements.push(skillRow(key, name)); seen.add(key); }
       }
       endTurn(block, index);
       return;
@@ -6079,10 +6082,11 @@ function userBubble(text: string, files: string[], resolve: Resolve, appear = fa
 }
 
 function itemKey(item: Item) {
-  if (item.text !== undefined) return `text:${item.ref ?? ""}`;
+  if (item.text !== undefined) return `text:${item.ref ?? ""}${item.skills ? `:${JSON.stringify(item.skills)}` : ""}`;
   if (item.progress !== undefined) return `progress:${item.progress}`;
   if (item.downloadedText) return `download:${item.downloadedText}`;
   if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}:${tabsOffered(item.followThrough) ? "tabs" : ""}:${renewable(item.followThrough) ? "renew" : ""}:${goingOnOffered(item.followThrough) ? "going" : ""}`;
+  if (item.skills) return `skills:${JSON.stringify(item.skills)}`;
   if (item.skillNote) return `skill:${item.skillNote.entry}:${item.skillNote.undone}`;
   if (item.phoneCard) return phoneCardKey(item.phoneCard);
   if (item.combineCard) return `${combineCardKey(item.combineCard)}:${combineOn()}`;
@@ -6632,6 +6636,16 @@ function latestReviewAt(view: View) {
   return card && !card.quiet ? card.at : null;
 }
 
+const skillWords = { used: ["skillUsedLine", "skillsUsedLine"], created: ["skillCreatedLine", "skillsCreatedLine"], updated: ["skillUpdatedLine", "skillsUpdatedLine"] } as const;
+/** Decision 0304: "Used skill: …" and the like, with each name leading to the skill. */
+function skillWordsWith({ change, names }: SkillsUsed) {
+  const [before, after] = t(skillWords[change][names.length > 1 ? 1 : 0], { names: "\u0000" }).split("\u0000");
+  return h("span", {}, before!, ...names.flatMap((name, index) => [index ? locale === "en" ? ", " : "、" : "", h("button", { type: "button", className: "skill-line-name", "data-testid": "skill-line-name", "data-skill": name, onclick: () => openSkillDetails(name) }, name)]), after!);
+}
+/** Decision 0304: a request's skills, right under the words of its reply: no card. */
+const skillLine = ({ changes, language }: NonNullable<Item["skills"]>) => inLanguage(language, () => h("div", { className: "skill-line", "data-testid": "skill-line" },
+  ...changes.map(told => h("div", { className: "skill-line-row", "data-change": told.change }, icon("spark", 13), skillWordsWith(told)))));
+
 /** Decision 0072: a quiet line where a skill was learned or updated from this chat, with Undo. */
 function skillNoteLine(note: SkillNoteItem) {
   const id = shownId();
@@ -6642,7 +6656,8 @@ function skillNoteLine(note: SkillNoteItem) {
       .then(() => { if (shownId() === id) void loadView(); }, error => { button.disabled = false; failed(error); });
   } }, t("skillNoteUndo"));
   return h("p", { className: `skill-note${note.undone ? " undone" : ""}`, "data-testid": "skill-note", "data-change": note.change, "data-skill": note.name, role: "status" },
-    icon("spark", 14), h("span", { className: "skill-note-text" }, t(note.undone ? "skillNoteUndone" : note.change === "updated" ? "skillNoteUpdated" : "skillNoteLearned", { title: note.title })),
+    icon("spark", 14), clearStatus() && !note.undone ? h("span", { className: "skill-note-text", title: note.title }, skillWordsWith({ change: note.change === "updated" ? "updated" : "created", names: [note.name] }))
+      : h("span", { className: "skill-note-text" }, t(note.undone ? "skillNoteUndone" : note.change === "updated" ? "skillNoteUpdated" : "skillNoteLearned", { title: note.title })),
     undo);
 }
 
@@ -6724,11 +6739,13 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
     if (current?.querySelector("ox-canvas [data-kept]")) { keptHeld.add(block.id); return; }
     const text = item.text !== undefined ? h("div", { className: `markdown${actionable ? " message-text" : ""}`, "data-ref": item.ref ?? null,
       "data-search-source": actionable ? null : item.source ?? null }) : undefined;
-    const element = text ? actionable ? h("div", { className: "message-part", "data-search-source": item.source! }, text, messageControls(item.source!, messageActionHost)) : text
+    const told = text && item.skills ? skillLine(item.skills) : null;
+    const element = text ? actionable ? h("div", { className: "message-part", "data-search-source": item.source! }, text, told, messageControls(item.source!, messageActionHost)) : told ? h("div", { className: "message-part" }, text, told) : text
       : item.progress !== undefined ? clearStatus() ? h("div", { className: "markdown", "data-testid": "progress" }, h("p", {}, item.progress))
         : h("div", { className: "progress-line", "data-testid": "progress" }, icon("spark", 14), h("span", {}, item.progress))
       : item.downloadedText && museMode() ? downloadedTextCard(item.downloadedText)
       : item.followThrough ? followNote(item.followThrough)
+      : item.skills ? skillLine(item.skills)
       : item.skillNote ? skillNoteLine(item.skillNote)
       : item.phoneCard ? phoneCardItem(item.phoneCard, phoneCards)
       // With the gate off the card isn't shown (the chat keeps it).
@@ -6775,7 +6792,13 @@ const itemsOf = (block: Block) => (block.kind.items as Item[] | undefined) ?? []
 /** Decision 0074: the chat by request. A request starts at the person's (or a scheduled run's) message, or where a follow-through's own step begins.
  * It shows the person's message; once done, one steps row with all its steps, the permission, unlock and form cards answered in it and the unlock line
  * written during it; its other content in order; and the cards for what goes on (follow-throughs, schedules, skills) after its last message. */
-function arrange(view: View): Block[] {
+/** Decision 0304: the person turned the steps on or off, here or on another device. What was open is put away with the rest. */
+function activitySet() {
+  if (state.settings?.showActivity !== true) for (const id of state.expanded) if (id.startsWith("steps:")) state.expanded.delete(id);
+  if (state.route.name === "chat") renderConversation();
+}
+/** `every`: with the steps of each request, also where they aren't shown. */
+function arrange(view: View, every = false): Block[] {
   const blocks = view.blocks, out: Block[] = [];
   const starts = blocks.flatMap((block, index) => startsRequest(block) || block.kind.run !== undefined ? [index] : []);
   // The view holds the chat's latest entries, so it can start partway through a request: that part is arranged as one too.
@@ -6785,7 +6808,7 @@ function arrange(view: View): Block[] {
     const to = starts[n + 1] ?? blocks.length, part = blocks.slice(from, to), working = to === blocks.length && view.busy && !state.optimistic;
     // The last thing the request did: a Host line after it came between requests.
     const done = part.findLastIndex(block => ["thinking", "confirm", "toolStopped"].includes(block.kind.type)
-      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote && !item.phoneCard && !item.combineCard && !item.reviewCard));
+      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote && !item.skills && !item.phoneCard && !item.combineCard && !item.reviewCard));
     const head = part[0]!.kind.type === "userText" || part[0]!.kind.run === "scheduled" ? part[0] : undefined;
     const traces: Block[] = [], entries: Trace["entries"] = [], body: Block[] = [];
     part.forEach((block, index) => {
@@ -6810,12 +6833,12 @@ function arrange(view: View): Block[] {
     if (head) out.push(head);
     const first = traces[0];
     const language = traces.find(trace => trace.kind.language)?.kind.language ?? view.language;
-    // Decision 0302: a request with nothing to list and no remark has no row.
-    if (first && !working && entries.some(entry => entry.invocation) && entries.some(entry => entry.invocation && !entry.invocation.quiet || entry.card || entry.note || entry.said)) {
+    // Decision 0302: a request with nothing to list and no remark has no row. Decision 0304: nor has any, unless the person wants to see the steps or a quote led to this one's.
+    if (first && !working && (every || state.settings?.showActivity === true || state.expanded.has(`steps:${first.id}`)) && entries.some(entry => entry.invocation) && entries.some(entry => entry.invocation && !entry.invocation.quiet || entry.card || entry.note || entry.said)) {
       out.push({ id: `steps:${first.id}`, createdAt: first.createdAt, kind: { type: "thinking", steps: true, ...language ? { language } : {}, trace: { entries } } });
     }
     const cards = first ? [{ id: `cards:${first.id}`, createdAt: first.createdAt, kind: { type: "cards", traces } }] : [];
-    const said = body.findLastIndex(block => block.kind.type === "agentContent" && itemsOf(block).some(item => item.text !== undefined || item.progress !== undefined));
+    const said = body.findLastIndex(block => block.kind.type === "agentContent" && itemsOf(block).some(item => item.text !== undefined || item.progress !== undefined || item.skills));
     out.push(...body.slice(0, said + 1), ...cards, ...body.slice(said + 1));
   });
   return out;

@@ -5483,7 +5483,10 @@ async function statusPage(browser: Browser, origin: string, localCookie: string,
   const context = await browser.newContext({ viewport: { width, height: 844 }, serviceWorkers: "block", colorScheme, ...width < 600 ? { hasTouch: true, isMobile: true } : {} });
   await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
   const page = await context.newPage();
-  await page.goto(origin); await page.evaluate(lang => localStorage.setItem("ox.language", lang), language); await page.reload();
+  await page.goto(origin); await page.evaluate(lang => localStorage.setItem("ox.language", lang), language);
+  // Decision 0304: a chat lists its steps only once the person wants to see them.
+  await page.evaluate(() => fetch("/api/settings/show-activity", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true }) }));
+  await page.reload();
   const start = page.getByTestId("onboarding-start");
   if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
   return { context, page };

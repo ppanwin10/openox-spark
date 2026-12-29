@@ -1,6 +1,7 @@
 import type { AssistantMessage, Message, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { ToolResultEntry, type EntryRecord } from "@earendil-works/pi-durable";
+import { bundledSkills } from "../../core/bundled-skills";
 import { plainReply } from "../../core/plain-text";
 import { evidenceReply, evidenceRoute, isEvidenceModelMessage } from "./evidence";
 import { isReplyNote, isSteerMessage, joinsRequest, ownResult } from "./steer";
@@ -26,6 +27,21 @@ export interface Step {
   cards?: { id: string; answer?: string }[];
   /** Decision 0302: what the step was for and the place it looked at, told by its input, which isn't kept. */
   use?: StepUse; at?: string;
+  /** Decision 0304: what the step did with `skill`. */
+  skillChange?: SkillChange;
+}
+export type SkillChange = "used" | "created" | "updated";
+const ownSkills = new Set(bundledSkills.map(skill => skill.name)), skillChanges: SkillChange[] = ["created", "updated", "used"];
+/** Decision 0304: what a request did with the person's skills, each told once: made is more than changed, and changed more than used, for a skill is read before it is changed. Steps from before the decision
+ * don't say what they did. */
+export function skillsIn(steps: readonly Step[]) {
+  const done = new Map<string, SkillChange>();
+  for (const { skill, skillChange, name, status } of steps) {
+    if (!skill || status !== "ok" || ownSkills.has(skill)) continue;
+    const change = skillChange ?? (name === "ox.fs.read" ? "used" : name === "ox.skill.create" || name === "ox.skill.copy" ? "created" : "updated"), before = done.get(skill);
+    if (!before || skillChanges.indexOf(change) < skillChanges.indexOf(before)) done.set(skill, change);
+  }
+  return skillChanges.flatMap(change => { const names = [...done].flatMap(([name, what]) => what === change ? [name] : []); return names.length ? [{ change, names }] : []; });
 }
 /** Decision 0105 (step 3, 3c): the ids of the cards a step asked, as kept with it. */
 export const cardIDs = (step: Step) => Array.isArray(step.cards) ? step.cards.flatMap(card => typeof card?.id === "string" ? [card.id] : []) : [];
@@ -255,7 +271,8 @@ type Invocation = { id: string; name: string; purpose: string; args: JsonValue; 
 type Call = { id: string; name: string; purpose: string; args: Record<string, unknown>; invocation: Invocation };
 /** Decision 0302, of one request: its calls, the remarks kept with its steps, whether the person can read anything of the agent's, whether it was stopped or failed, and whether it has to be answered;
  * a thumbs-up and a card handed over to the person may be the answer. `since`: the calls before what the person last wrote; `tried`: the agent has begun with it; `end`, `at`: where and when its own blocks ended, once the Host noted something down after them. */
-const newRequest = () => ({ calls: [] as Call[], remarks: [] as { entry: JsonValue; trace: Trace; seed: string; item: JsonValue }[], spoken: false, broken: false, asked: false, liked: false, handed: undefined as "waits" | "answered" | undefined, since: 0, tried: false, end: undefined as number | undefined, at: 0 });
+const newRequest = () => ({ calls: [] as Call[], remarks: [] as { entry: JsonValue; trace: Trace; seed: string; item: JsonValue }[], spoken: false, broken: false, asked: false, liked: false, handed: undefined as "waits" | "answered" | undefined, since: 0, tried: false, end: undefined as number | undefined, at: 0,
+  /** Decision 0304: the steps before a card the person has answered since: the skills in them are told under the reply. */ before: [] as Step[] });
 const noReply = { zh: "这次没有收到回复。可以再问一句。", en: "No reply came this time. You can ask again." };
 /** `shown`: the trace as written into its block, once closed. */
 type Trace = { id: string; createdAt: number; sealedAt?: number; entries: JsonValue[]; invocations: Map<string, Invocation>; nested: Map<string, Invocation[]>;
@@ -290,10 +307,12 @@ class Blocks {
 
   private stepsAt = (call: string) => this.steps.get(call) ?? this.live.steps.get(call);
   /** Decision 0302: a request is over, or is all there is so far: its steps are listed or not, and it doesn't end without a word. */
-  private endRequest(over: boolean) {
+  private endRequest(over: boolean, goesOn = false) {
     if (!this.live.quiet) return;
-    const { remarks, spoken, broken, asked, liked, handed } = this.request, language = this.language;
+    const { remarks, spoken, broken, asked, liked, handed, before } = this.request, language = this.language;
     const { since, tried, end, at } = this.request, calls = this.request.calls.map(({ id, name, purpose, args, invocation }) => ({ name, purpose, args, invocation, steps: this.stepsAt(id) ?? [], failed: "failed" in (invocation.outcome as object) }));
+    // While its card waits, the request isn't over for the person.
+    const steps = [...before, ...calls.flatMap(call => call.steps)], tells = over && !goesOn && !(handed === "waits" && this.promptShown);
     listedCalls(calls, language).forEach((label, index) => {
       const { invocation } = calls[index]!;
       if (label === undefined) invocation.quiet = true;
@@ -310,8 +329,26 @@ class Blocks {
       this.time = time;
       // Where the request ended, not after what the Host has noted down since.
       if (end !== undefined) this.blocks.splice(end, 0, ...this.blocks.splice(from));
+      if (tells) this.skills(steps, !!last, (end ?? from) + this.blocks.length - from);
+    } else if (tells) this.skills(steps, spoken, end);
+    this.request = { ...newRequest(), ...goesOn ? { before: steps } : {} };
+  }
+  /** Decision 0304: the skills of a request are told with its reply. Without one, only what it made or changed is told, by itself. */
+  private skills(steps: readonly Step[], replied: boolean, end = this.blocks.length) {
+    const changes = skillsIn(steps).filter(({ change }) => replied || change !== "used");
+    if (!changes.length) return;
+    const skills = { changes, ...(this.language === "zh" || this.language === "en" ? { language: this.language } : {}) };
+    for (const block of (this.blocks.slice(this.requestStart, end) as { kind: { type: string; failure?: true; items?: Record<string, JsonValue>[] } }[]).reverse()) {
+      const words = block.kind.type === "agentContent" && !block.kind.failure ? block.kind.items?.filter(item => typeof item.text === "string").at(-1) : undefined;
+      if (words) { words.skills = skills; return; }
     }
-    this.request = newRequest();
+    const time = this.time, from = this.blocks.length;
+    this.time = this.request.at || time;
+    this.closeContent();
+    this.item(`skills:${this.runSeed}`, { skills });
+    this.closeContent();
+    this.time = time;
+    this.blocks.splice(end, 0, ...this.blocks.splice(from));
   }
 
   private push(seed: string, kind: Record<string, JsonValue>) {
@@ -404,11 +441,11 @@ class Blocks {
     if (isReplyNote(message)) return;
     if (this.live.quiet) {
       // What was said before doesn't answer what they add. Its steps are one request's still.
-      if (isSteerMessage(message)) this.request = { ...newRequest(), calls: this.request.calls, since: this.request.calls.length };
+      if (isSteerMessage(message)) this.request = { ...newRequest(), calls: this.request.calls, since: this.request.calls.length, before: this.request.before };
       else {
         // What a card's answer starts goes on with the person's request.
         const goesOn = !!note?.continuation && this.request.handed === "answered";
-        this.closeTrace(); this.closeContent(); this.endRequest(true);
+        this.closeTrace(); this.closeContent(); this.endRequest(true, goesOn);
         this.request.asked = goesOn;
       }
       // What a task, a skill or the Host wrote doesn't tell the person's language. A task's words are used only if there is nothing else to go by.

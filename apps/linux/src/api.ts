@@ -331,6 +331,7 @@ function workspaceSettings(host: Host) {
     // Decision 0107 (2d-1): the version of Space pages' bridge, so a device reads again a page it kept with another.
     ...(keptPagesEnabled() ? { pageBridge: host.pageBridge } : {}),
     ...(quietDiscoveryAvailable() ? { quietDiscovery: quietDiscoveryEnabled(host.settings) } : {}),
+    ...(clearStatusEnabled() ? { showActivity: host.settings.showActivity === true } : {}),
     ...(museParityEnabled() ? { features: { museParity: true, ...(phoneHostEnabled() ? { phone: true, ...(host.away ? { away: host.away } : {}) } : {}), ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(simpleComputerPageEnabled() ? { simpleComputerPage: true } : {}), ...(computerTakeOverEnabled() ? { computerTakeOver: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), ...(alwaysOnEnabled() ? { alwaysOn: true } : {}), ...(offlineCopyEnabled() ? { offlineCopy: true } : {}), ...(fullCopyEnabled() ? { fullCopy: true } : {}), ...(keptPagesEnabled() ? { keptPages: true } : {}), ...(keptWritesEnabled() ? { keptWrites: true } : {}), ...(fastOpenEnabled() ? { fastOpen: true } : {}), ...(offlineEditsEnabled() ? { offlineEdits: true, offlineMemory: true, offlineCards: true, offlineChats: true, offlineDeletes: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, approvalArchive: true, chatAttention: true, dataControls: true, permissions: true,
       // Decision 0082: connectors and saved passwords need a computer.
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
@@ -1139,6 +1140,12 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
     await host.setAutomaticHelp(body.enabled);
     return json(await settings(host));
   }
+  if (parts.length === 1 && parts[0] === "show-activity" && method === "PUT" && clearStatusEnabled()) {
+    const body = await payload<{ enabled?: unknown }>(request);
+    if (!body || Object.keys(body).length !== 1 || typeof body.enabled !== "boolean") throw new HTTPError(400, "Expected whether chats show the steps.");
+    await host.updateSettings({ showActivity: body.enabled });
+    return json(await settings(host));
+  }
   if (parts[0] === "connections" && parts.length === 1) {
     if (method === "PUT") {
       const body = await payload<{ outside?: unknown }>(request);
@@ -1466,8 +1473,8 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     }
     if (group === "settings" && request.method === "GET" && !rest.length) {
       if (url.search === "?workspace=1" && nativeAppsEnabled() && appShellEnabled() && fastOpenEnabled()) {
-        const { profile, contentEpoch, features, modelChoice, modelConnections, defaultModel, appNavigation, quietDiscovery, proactiveMessages } = workspaceSettings(host);
-        return json({ profile: { id: profile.id }, contentEpoch, features, modelChoice, modelConnections, defaultModel, appNavigation, quietDiscovery, proactiveMessages });
+        const { profile, contentEpoch, features, modelChoice, modelConnections, defaultModel, appNavigation, quietDiscovery, showActivity, proactiveMessages } = workspaceSettings(host);
+        return json({ profile: { id: profile.id }, contentEpoch, features, modelChoice, modelConnections, defaultModel, appNavigation, quietDiscovery, showActivity, proactiveMessages });
       }
       const page = await settings(host);
       const nativeModels = url.searchParams.get("native") === "1" && modelScope(host, request, device.id);

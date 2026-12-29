@@ -21,6 +21,8 @@ export interface HostSettings {
   routines?: { "morning-note"?: { city?: string; language?: "en" | "zh-Hans"; time?: string; enabledAt?: number }; "evening-wrap-up"?: { language?: "en" | "zh-Hans"; time?: string; enabledAt?: number } };
   /** Decision 0097: a line in the Main chat when a task the person scheduled finishes. Off until the person turns it on, and only where the agent's own messages are on. */
   finishedLine?: boolean;
+  /** Decision 0304: a chat also lists the steps the agent took. Off until the person turns it on. */
+  showActivity?: boolean;
   /** Decision 0100: how long, in minutes of work, a request the person made may go on before it pauses and asks whether to keep going. */
   runLimitMinutes?: number;
   /** Rich pages: the speech voice Read aloud uses (a media-service voice id). */
@@ -409,6 +411,7 @@ export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
   if (stored.appNavigation !== undefined && !appNavigationOf(stored.appNavigation)) delete stored.appNavigation;
   if (stored.keepAwakeOnPower !== undefined && typeof stored.keepAwakeOnPower !== "boolean") delete stored.keepAwakeOnPower;
   if (stored.finishedLine !== undefined && typeof stored.finishedLine !== "boolean") delete stored.finishedLine;
+  if (stored.showActivity !== undefined && typeof stored.showActivity !== "boolean") delete stored.showActivity;
   if (stored.runLimitMinutes !== undefined && !(runLimitChoices as readonly unknown[]).includes(stored.runLimitMinutes)) delete stored.runLimitMinutes;
   for (const key of ["phoneCapabilityShown", "phoneRunReminders", "phoneHeldReminders", "phoneMovedReminders"] as const) {
     if (stored[key] !== undefined && (!Array.isArray(stored[key]) || !stored[key]!.every(value => typeof value === "string" && value.length <= 100))) delete stored[key];

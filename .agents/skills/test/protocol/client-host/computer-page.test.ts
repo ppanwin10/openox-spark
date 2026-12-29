@@ -805,6 +805,8 @@ test("Computer page PD-02 once a device pairs with the code, the dialog says it'
 const shellGates = { OPENOX_MUSE_APP_SHELL: "1", OPENOX_ALWAYS_ON: "1", OPENOX_CLIENT_REFRESH: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_CLEAR_STATUS: "1",
   OPENOX_MAC_UNLOCK: "1", OPENOX_OFFLINE_COPY: "1" };
 const simpleGates = { ...shellGates, OPENOX_SIMPLE_COMPUTER_PAGE: "1" };
+/** Decision 0304: a chat lists its steps only once the person wants to see them. */
+const showSteps = (api: Fixture["api"]) => api("/api/settings/show-activity", "PUT", { enabled: true });
 const nameAgent = async (api: Fixture["api"]) => {
   const identity = (await (await api("/api/identity")).json() as { agent: { revision: number } }).agent;
   expect((await api("/api/identity", "PATCH", { expectedRevision: identity.revision, name: "Juniper" })).status).toBe(200);
@@ -1764,6 +1766,7 @@ for (const receipt of [false, true]) test(`${receipt ? "LAP-34" : "LAP-25a"} a p
     correction: "", writes: [], nextCorrections: [], fieldTrial };
   await fixture(true, async ({ mac, phone, api, open, inputs, commands }) => {
     const id = await titled(api, "Quarterly"), editor = chart.editor!;
+    await showSteps(api);
     const desktop = await open(mac, 1200, { hash: `#/c/${id}`, native: "macos" });
     const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true, dark: true });
     try {
@@ -1805,6 +1808,7 @@ for (const plan of [false, true]) for (const viewer of [false, true]) test(`VT-0
   const capture = `vt06-${plan ? "checked" : "ordinary"}-${viewer ? "viewer" : "chat"}`;
   await fixture(true, async ({ host, mac, phone, api, open, inputs, hold, commands }) => {
     const id = await titled(api, "Quarterly"), editor = chart.editor!;
+    await showSteps(api);
     expect((await api("/api/voice-input", "PUT", { engine: "browser" })).status).toBe(200);
     const desktop = await open(mac, 1200, { hash: `#/c/${id}`, native: "macos" });
     const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true, dark: true });

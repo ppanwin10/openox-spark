@@ -8,9 +8,10 @@ import { newChat, view } from "./fixtures/held-model";
 import { ask, call, remarks, said, script, useTeller, type Teller } from "./fixtures/telling";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
-// Decision 0302: the chat shows the reply and only the steps that matter (QS-20–QS-29 and QS-48: the page).
+// Decision 0302: the chat shows the reply and only the steps that matter (QS-20–QS-29 and QS-48: the page), with "Show activity" on (decision 0304).
 const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_IMPLICIT_PLANNING: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_UI_POLISH: "1" };
-const withModel = (work: (f: Fixture, teller: Teller) => Promise<void>, extra: Record<string, string> = on) => fixture(async f => work(f, await useTeller(f)), extra, { name: "quiet-steps-page" });
+const showSteps = (f: Fixture) => f.api("/api/settings/show-activity", "PUT", { enabled: true });
+const withModel = (work: (f: Fixture, teller: Teller) => Promise<void>, extra: Record<string, string> = on) => fixture(async f => { const teller = await useTeller(f); await showSteps(f); await work(f, teller); }, extra, { name: "quiet-steps-page" });
 const list = (purpose: string) => script(purpose, `return await ox.fs.list({ purpose: ${JSON.stringify(purpose)}, path: "/" });`);
 const save = (purpose: string, path: string) => script(purpose, `return await ox.fs.write({ purpose: ${JSON.stringify(purpose)}, path: ${JSON.stringify(path)}, content: "一" });`);
 const goal = (title: string) => call("ox_goal_create", { purpose: "Note the goal", title, outcome: title });
@@ -194,6 +195,7 @@ test.if(process.platform === "darwin")("QS-27, QR-07 the app's own views, on the
   try {
     const app = await macWorkspaceCaller(work, "workspace-steps");
     await fixture(async f => {
+      await showSteps(f);
       const teller = await useTeller(f), first = (await ask(f, teller, "Hello", [["Hello!"]])).id, aside = "Nothing new in the first part; moving on.";
       await f.host.profile.mainConversation({ createWith: f.host.defaultModel()! });
       const { id, shown } = await ask(f, teller, "把文件整理成一份清单", work0());
@@ -216,7 +218,7 @@ test.if(process.platform === "darwin")("QS-27, QR-07 the app's own views, on the
       expect(facts.requests[0]).toEqual({ title: "处理过程 · 2 个步骤", listed: ["看有哪些文件", "写好清单"], all: expect.arrayContaining(["execute", "ox.fs.list", "ox.fs.write", "ox_goal_create"]), remarks: [remark], language: "zh-Hans", recorded: true });
       expect(facts.requests.slice(1).map((request: any) => [request.quote ?? null, request.recorded])).toEqual([[null, true], [aside, false], ["清单写好了： 共有 3 份文件。 放在首页，随时能打开。", false]]);
       expect(facts.replies).toEqual([reply, "都看完了。", "好的，知道了。", "好的，知道了。"]);
-      expect(facts.seen).toEqual(["pressed 1", "pressed 1", "marks the remark", "marks the message", "The original message was changed or deleted."]);
+      expect(facts.seen).toEqual(["pressed 1", "pressed 1", "marks the remark", "marks the message", "The original message was changed or deleted.", "opens its steps", "closed, they are away", "off, they are away"]);
     }, { ...on, OPENOX_NATIVE_APPS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_DESKTOP_SHELL: "1",
       OPENOX_STEER_RUN: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_CHAT_SETTINGS: "1", OPENOX_DEVICE_CONTINUITY: "1" }, { browser: false, name: "quiet-steps-mac" });
   } finally { await rm(work, { recursive: true, force: true }); }

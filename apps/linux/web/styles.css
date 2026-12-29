@@ -469,6 +469,15 @@ textarea.field { resize: vertical; }
 .skill-note-undo { border: 0; background: none; padding: 2px 4px; margin: -2px 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; }
 .skill-note-undo:disabled { opacity: .5; cursor: default; }
 .skill-note.undone svg { color: var(--text-secondary); }
+/* Decision 0304: a request's skills, one small line of a kind under its reply */
+.skill-line { display: grid; gap: 3px; margin: 2px 0 10px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.skill-line-row { display: flex; align-items: flex-start; gap: 5px; min-width: 0; }
+.skill-line-row > svg { flex: none; margin-top: 2.5px; }
+.skill-line-row > span { min-width: 0; overflow-wrap: anywhere; }
+.skill-line-name { position: relative; display: inline; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer;
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; -webkit-tap-highlight-color: transparent; }
+.skill-line-name::after { content: ""; position: absolute; inset: -13px -3px; }
+@media (hover: hover) { .skill-line-name:hover { color: var(--text); text-decoration-color: currentColor; } }
 /* Decision 0082 (12b): This iPhone's cards after a reply (a request that needs a computer; a fact or reminder to confirm), and its line. */
 .phone-card { position: relative; display: grid; gap: 4px; margin: 2px 0 6px; padding: 14px 16px 16px; border-radius: 20px; background: var(--surface); }
 .phone-card p { margin: 0; }

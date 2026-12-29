@@ -526,6 +526,7 @@ test.skipIf(process.platform !== "darwin")("TRC-08 a real shell's folder is foun
 test("TRC-10 on the card the sentence comes first, then what follows from it; the command is folded and opens in place; answered, the line says what was approved", async () => {
   await fixture(async f => {
     const model = await useModel(f), mac = await shell(f), builds = "~/Library/Developer/Xcode/DerivedData";
+    await f.api("/api/settings/show-activity", "PUT", { enabled: true });
     for (const view of [{ name: "desktop-en-light", width: 1280, phone: false, options: {} }, { name: "phone-zh-dark", width: 390, phone: true, options: { language: "zh" as const, dark: true, touch: true } }]) {
       const other = await newChat(f), chat = await newChat(f), zh = view.phone, line = `rm -rf ${builds}/Game-abcdefghij ${builds}/Other-klmnopqrst`;
       const page = await f.open(view.phone ? f.phone : f.mac, view.width, { ...view.options, hash: `#/c/${chat}` });
