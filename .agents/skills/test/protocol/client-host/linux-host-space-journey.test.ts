@@ -5,6 +5,7 @@ import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import type { Space } from "../../../../../packages/agent/src/adapters/linux/library-contracts";
 import { reviewJourney } from "./fixtures/identity-space-review";
+import { oneBrowser } from "./fixtures/one-browser";
 
 const title = "Courtside Almanac";
 const entry = "artifacts/courtside-almanac.html";
@@ -402,7 +403,7 @@ test("LS-05/06: natural Space chat creates, customizes and reopens one working o
     const unrelated = async () => Promise.all(["/api/goals", "/api/todos", "/api/schedules", "/api/feed", "/api/ideas", "/api/permissions"].map(path => get(path)));
     await api("/api/settings/default-model", "PUT", choice);
     const initial = await unrelated();
-    browser = await chromium.launch({ headless: true });
+    browser = await oneBrowser(chromium);
     const paired = await browser.newPage({ viewport: { width: 1285, height: 736 }, colorScheme: "dark" });
     await paired.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
     const { code } = await (await api("/api/devices/pairing", "POST")).json() as { code: string };

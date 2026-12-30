@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Value } from "typebox/value";
 import { ROOT } from "../../../../lib.ts";
+import { oneBrowser } from "./fixtures/one-browser";
 
 type Message = { role: string; content: unknown };
 type View = { busy: boolean; messages: { role: string; content: unknown }[] };
@@ -287,7 +288,7 @@ test.skipIf(!Bun.which("soffice") || !Bun.which("pdftoppm"))("Office documents a
 
 test("Voice settings VA-01–05 with rich pages, Settings → Voice and avatar lists the Host's voices with Preview and a choice that Read aloud uses; unknown voices are refused; without the gate nothing changes", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const html = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("<!doctype html><title>Not a media service</title>", { headers: { "content-type": "text/html" } }) });
     for (const variant of ["rich", "off", "wrong-service"] as const) {

@@ -6,6 +6,7 @@ import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { checkFareExcerpts, checkFareSearch, relatedFareExcerpts, requestedFareItinerary } from "../../../../../packages/agent/src/adapters/linux/fare-query";
 import { reviewJourney } from "./fixtures/identity-space-review";
+import { oneBrowser } from "./fixtures/one-browser";
 
 test("J06 a baggage fee or a per-adult price is not an evidenced party total", () => {
   const trip = requestedFareItinerary("Compare round-trip fares from AUS to COS for two adults on June 9 and June 15, 2030. Give the total for both.")!;
@@ -289,7 +290,7 @@ test("J06 evidence search keeps the requested itinerary before asking a search e
     expect(transfer.engine).toEqual([namedQuery]); expect(transfer.pages).toEqual([fare]); expect(transfer.approvals).toEqual(clean.approvals);
     expect(transfer.text).toContain("couldn't verify"); expect(transfer.text).toContain(fare); expect(transfer.text).not.toContain("138");
     const base = `http://127.0.0.1:${server.port}`, { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-    const browser = await chromium.launch(), beforeView = [queries.length, reads.length, proposed.length];
+    const browser = await oneBrowser(chromium), beforeView = [queries.length, reads.length, proposed.length];
     try {
       const paired = await browser.newPage({ viewport: { width: 1280, height: 800 }, serviceWorkers: "block" });
       await paired.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());

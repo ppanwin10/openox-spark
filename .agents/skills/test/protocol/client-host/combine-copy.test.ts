@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
+import { oneBrowser } from "./fixtures/one-browser";
 import { gates, read, send, say, startPhone, openComputer, closeComputer, setMemory, combine, keepCopy, cleanUp, manifestOf, makeSkill, skillsOf, at, zone, chats,
   suggestions, handed, combinePaths, type Side } from "./fixtures/combine-sides";
 
@@ -179,7 +180,7 @@ test("Combine WR-93 (decision 0083, part 3b): This iPhone's pages after a copy: 
   const phone = await startPhone("copy-pages");
   delete process.env.OPENOX_COMBINE_COPY_CAP;
   const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await engines.chromium.launch({ headless: true });
+  const browser = await oneBrowser(engines.chromium);
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   const release = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
   try {

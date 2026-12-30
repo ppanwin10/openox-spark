@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { reviewJourney } from "./fixtures/identity-space-review";
+import { oneBrowser } from "./fixtures/one-browser";
 
 const prompt = "Publish the Meridian notice to Feed and the comparison suggestion to Ideas for this local reading check.";
 const source = { name: "Meridian circular", url: "https://meridian.example.invalid/circular" };
@@ -74,7 +75,7 @@ test("J10 FI-01/05/06: failed passive Feed and Ideas reads keep recoverable cont
       return res.json();
     };
     await api("/api/settings/default-model", "PUT", { provider: "custom", modelId: "fixture" });
-    browser = await chromium.launch();
+    browser = await oneBrowser(chromium);
     const paired = await browser.newPage({ viewport: { width: 1285, height: 736 }, colorScheme: "dark", serviceWorkers: "block" });
     paired.setDefaultTimeout(6500);
     await paired.route("**/*", r => {

@@ -12,6 +12,7 @@ import { startServer } from "../../../../../apps/linux/src/server";
 import { ScheduleStore } from "../../../../../apps/linux/src/vm/schedules-store";
 import type { Recurrence } from "../../../../../apps/linux/src/vm/schedules-recurrence";
 import type { Browser, Page, Request as BrowserRequest, Route } from "../../../../../apps/linux/node_modules/playwright-core";
+import { oneBrowser } from "./fixtures/one-browser";
 
 // Decision 0056, the Muse app shell (AS-01…): an in-process Host with the owner's gates, the scripted model, a synthetic two-display bridge,
 // and seeded chats and Spaces in every placement.
@@ -143,7 +144,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
   } });
   const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   // OX_ENGINE=webkit runs the same cases in WebKit, the iPhone's engine (page errors are printed).
-  const browser = await (process.env.OX_ENGINE === "webkit" ? engines.webkit : engines.chromium).launch({ headless: true });
+  const browser = await oneBrowser(process.env.OX_ENGINE === "webkit" ? engines.webkit : engines.chromium);
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined, socket: WebSocket | undefined, streaming: ReturnType<typeof setInterval> | undefined;
   try {
     const painter = await browser.newPage({ viewport: { width: 640, height: 400 } });

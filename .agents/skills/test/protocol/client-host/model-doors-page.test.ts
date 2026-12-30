@@ -7,6 +7,7 @@ import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { browse, copilotModels, copilotToken, deviceCode, fakeProviders, form, github, google, granted, modelServer, native, openai, openrouter, pending, probes, tokens, type Handler } from "./fixtures/provider-fakes";
+import { oneBrowser } from "./fixtures/one-browser";
 
 // Decision 0089, Settings › Models in the browser (MS-19–MS-25): isolated Hosts in one process, fake provider endpoints, fake loopback model servers and no real browser sign-in page.
 type SignIn = { session: string; provider: string; state: "waiting" | "signedIn" | "failed" | "cancelled"; authUrl: string | null; opened: boolean; needsCode: boolean };
@@ -36,7 +37,7 @@ async function fixture(work: (fixture: Fixture) => Promise<void>, extra: Record<
   const fake = fakeProviders(), opened: string[] = [];
   const data = await mkdtemp(join(tmpdir(), "ox-model-doors-"));
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser: Browser = await chromium.launch({ headless: true });
+  const browser: Browser = await oneBrowser(chromium);
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
   try {
     host = await Host.open({ data, hostID: "Model doors fixture", version: "fixture", quiet: true });

@@ -17,6 +17,7 @@ import { Database } from "bun:sqlite";
 import { fileRemovalInput } from "../../../../../packages/agent/src/profile/file-removal";
 import { ProfileFileState } from "../../../../../packages/agent/src/profile/file-store";
 import { reviewJourney } from "./fixtures/identity-space-review";
+import { oneBrowser } from "./fixtures/one-browser";
 
 type Message = { role: string; content: unknown; tool_call_id?: string; tool_calls?: { id: string; function: { name: string; arguments?: string } }[] };
 type Pending = { id: string; prompt: string; options: string[] };
@@ -1457,7 +1458,7 @@ test("J08 reminder approval shows the resolved occurrence or unarmed day before 
     expect(view.pendingPrompt!.options).toEqual(["Approve", "Approve for this task", "Always approve", "Deny"]);
   };
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage({ timezoneId: "Asia/Tokyo" });
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -1587,7 +1588,7 @@ test("PF two paired clients keep a stale occurrence draft without replacing the 
   const base = `http://127.0.0.1:${host!.port}`, path = `/api/todos/${todo.id}`, calls = requests.length;
   expect(todo).toMatchObject({ dueAt: null, reminder: null, plannedFor: { date: "2030-07-01", timeZone: "America/Los_Angeles" } });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const editor = async (name: string, time: string) => {
       const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, timezoneId: "America/Los_Angeles" });
@@ -1631,7 +1632,7 @@ test("MS-11 the automatic Agent panel follows ordinary chat entry and width with
   const base = `http://127.0.0.1:${host!.port}`, calls = requests.length, mainDraft = "Keep my chat draft.", spaceDraft = "Sketch a reading room.";
   const objects = () => Promise.all(["/api/conversations", "/api/spaces", "/api/schedules"].map(path => read(path)));
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const paired = await browser.newPage({ viewport: { width: 1324, height: 810 }, colorScheme: "dark", serviceWorkers: "block" });
     await paired.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
@@ -1685,7 +1686,7 @@ test("MS-11 an unlisted chat gets Activity only after its own view identifies it
   const base = `http://127.0.0.1:${host!.port}`, calls = requests.length, normal = await conversation();
   const temp = (await dcRead(await api("/api/conversations", { method: "POST", json: { temporary: true } }), 201)).id as number;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch(), release = Promise.withResolvers<void>();
+  const browser = await oneBrowser(chromium), release = Promise.withResolvers<void>();
   try {
     const page = await browser.newPage({ viewport: { width: 1324, height: 810 }, serviceWorkers: "block" });
     await page.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
@@ -1721,7 +1722,7 @@ test("J08 a live Activity reminder count preserves disclosure and does not repor
   };
   const first = await add("Book the practice court", 15), draft = "Unsent practice note.";
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const paired = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", serviceWorkers: "block" });
     await paired.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
@@ -1779,7 +1780,7 @@ test("J08 match time is answered in chat, not through a time picker; the same re
   const memory = async () => (await read<{ memory: { text: string; revision: string } }>("/api/review")).memory;
   const before = await memory(), todos = async () => (await read<{ todos: Todo[] }>("/api/todos")).todos;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage({ viewport: { width: 1324, height: 810 }, timezoneId: "America/Los_Angeles" });
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -1893,7 +1894,7 @@ test("J08 a day-only commitment keeps its original date in Tasks without arming 
   expect(todo).toMatchObject({ dueAt: null, reminder: null, plannedFor: { date: "2030-07-01", timeZone: "America/Los_Angeles" } });
   const before = await read<{ todos: PlanningTodo[] }>("/api/todos"), calls = requests.length, base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage({ timezoneId: "Pacific/Kiritimati" });
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -1934,7 +1935,7 @@ test("Proactive J08 a pending reminder opens its own details from chat without c
   expect(first.title).toBe(second.title); expect(first.id).not.toBe(second.id);
   const originals = await read<{ todos: PlanningTodo[] }>("/api/todos"), modelCalls = requests.length;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const base = `http://127.0.0.1:${host!.port}`, context = await browser.newContext();
     await context.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -1982,7 +1983,7 @@ test("J08 reopening a timed task does not promise a reminder until the owner set
   const { todo } = (await value<{ todo: PlanningTodo }>(source, `return await ox.todo.create({purpose:"Schedule the field guide return",title:"Return the Juniper field guide",localDueAt:"2030-07-01T10:00",timeZone:"America/Los_Angeles"});`, approve)).result;
   const base = `http://127.0.0.1:${host!.port}`, task = () => read<Todo>(`/api/todos/${todo.id}`), calls = requests.length;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage({ timezoneId: zone });
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -2061,7 +2062,7 @@ test("J08 dismissing a reminder on Feed reveals the other waiting notice without
   const older = await create("Read the Alder index"), newer = await create("Read the Birch index");
   const modelCalls = requests.length, base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -2263,7 +2264,7 @@ const s = await ox.schedule.create({purpose:"Check public news daily",name:"ATP 
 return {schedule:s};`);
       const scheduleId = created.result.schedule.id;
       const base = `http://127.0.0.1:${host!.port}`, { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-      const browser = await chromium.launch({ headless: true });
+      const browser = await oneBrowser(chromium);
       try {
         for (const [locale, label, view] of [["en-US", "Scheduled task", "View scheduled task"], ["zh-CN", "定时任务", "查看定时任务"]] as const) {
           const page = await browser.newPage({ locale, timezoneId: "America/Los_Angeles" });
@@ -2530,7 +2531,7 @@ test("J09 a daily Goal approval shows the requested clock time before the owner 
   expect(pending.pendingPrompt?.options).toEqual(["Approve", "Deny"]);
   const count = requests.length;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage({ timezoneId: "America/Los_Angeles" });
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -2573,7 +2574,7 @@ test("J09 a paused Goal keeps usable citations from its current source check wit
   const url = `http://127.0.0.1:${model.port}/goal-public-source`, count = requests.length, notices = await goalNotices(schedule.id);
   expect(stored.notes).toContain(`[Documentation](${url})`); expect(notices).toHaveLength(1);
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const base = `http://127.0.0.1:${host!.port}`, external: string[] = [], page = await browser.newPage();
     await page.route("**/*", route => {
@@ -2629,7 +2630,7 @@ test("J09 a new Goal progress notice previews the appended finding rather than r
   expect((await api(`/api/schedules/${id}`, { method: "PUT", json: { enabled: false } })).status).toBe(200);
   const count = requests.length, base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage();
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -2661,7 +2662,7 @@ test("J09 a Goal update on Feed previews the saved finding before opening its so
   const setup = await goalFollow("append"), { id } = JSON.parse(setup.result.output) as { id: string };
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 844 } });
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -3322,7 +3323,7 @@ test("Learned LSU-01..04 a learned skill is an ordinary user skill: listed in Sk
   expect((await skills()).skills.find(skill => skill.name === "fixture-fares")).toMatchObject({ enabled: true });
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     for (const [width, language] of [[1280, "en"], [390, "zh-Hans"]] as const) {
       const page = await browser.newPage({ viewport: { width, height: 860 }, serviceWorkers: "block" });
@@ -3411,7 +3412,7 @@ test("Continue CT-01 with the gate, an answer's remaining checks run once as a f
   expect(after.busy).toBeFalsy(); expect(answersIn(after)).toHaveLength(2);
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     for (const width of [1280, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 860 }, serviceWorkers: "block" });
@@ -3662,7 +3663,7 @@ test("Rich components RC-03 tables and timelines render at 1280 and 390 in dark 
   await evidenceTurn(id, "EB-comp third compare and recap");
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", colorScheme: "dark" });
     const page = await context.newPage();
@@ -3760,7 +3761,7 @@ test("Private chats PC-01–03 a chat marked \"Don't use in other chats\" leaves
         expect(await ask("EB-rich any deals this weekend? third")).toContain(line);
         const base = `http://127.0.0.1:${host!.port}`;
         const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-        const browser = await chromium.launch({ headless: true });
+        const browser = await oneBrowser(chromium);
         try {
           const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
           const page = await context.newPage();
@@ -3801,7 +3802,7 @@ test("Place cards RP-01/02 cards carry a checked address, hours and rating; the 
   }
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", colorScheme: "dark" });
     const page = await context.newPage();
@@ -3913,7 +3914,7 @@ test("Rich answers RA-04 cards render as list, grid and carousel rows with image
   await evidenceTurn(carousel, "EB-rich carousel any deals this weekend?");
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     for (const width of [1280, 390]) {
       const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: "block", colorScheme: "dark" });
@@ -3981,7 +3982,7 @@ test("Assistant voice AV-07 the short reply renders as a chat bubble with a Sour
   expect((await evidenceTurn(zh, "EB-voice zh 蓝色标本卡买哪种包装划算？")).view.error).toBeFalsy();
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     for (const [width, id, sources, locale] of [[1280, en, "Sources:", "en-US"], [390, zh, "来源：", "zh-CN"]] as const) {
       const context = await browser.newContext({ viewport: { width, height: 860 }, serviceWorkers: "block", locale });
@@ -4009,7 +4010,7 @@ test("Assistant voice AV-08 a suggested next step renders as a chip that sends i
   expect((await evidenceTurn(zh, "EB-voice zh next 蓝色标本卡买哪种包装划算？")).view.error).toBeFalsy();
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     for (const [width, id, label, locale] of [[390, zh, "黑五再查一次", "zh-CN"], [1280, en, "Check again on Black Friday", "en-US"]] as const) {
       const context = await browser.newContext({ viewport: { width, height: 860 }, serviceWorkers: "block", locale });
@@ -4064,7 +4065,7 @@ test("Assistant voice AV-10 a single-product answer shows a checked product card
   expect((await evidenceTurn(zh, "EB-voice zh card 蓝色标本卡买哪种包装划算？")).view.error).toBeFalsy();
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     for (const [width, id, locale] of [[1280, en, "en-US"], [390, zh, "zh-CN"]] as const) {
       const context = await browser.newContext({ viewport: { width, height: 860 }, serviceWorkers: "block", locale });
@@ -4193,7 +4194,7 @@ test("Research RS-01/02/07 a multi-source research answer saves a Host-authored 
   expect((await researchSpaces()).map(item => item.id)).toEqual([space.id]);
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     for (const width of [1280, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 844 }, serviceWorkers: "block" });
@@ -4288,7 +4289,7 @@ test("Evidence EB-02 an inspected source that does not answer the question can y
   }
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage(), outside: string[] = [];
     await page.route("**/*", route => {
@@ -4362,7 +4363,7 @@ test("Evidence EB-06 a rejected public draft reads as an unverified answer, not 
   const id = await conversation(), result = await evidenceTurn(id, "EB-prose inspect a public fact");
   expect(result.view.error).toBeTruthy();
   const base = `http://127.0.0.1:${host!.port}`, { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     for (const [locale, title, body] of [["en-US", "I couldn't verify an answer from the sources I could read.", "ask again"], ["zh-CN", "我没能从能读取的来源中核实答案。", "指定来源"]] as const) {
       const page = await browser.newPage({ locale });
@@ -5142,7 +5143,7 @@ test("Muse pages MP-03b/06b/09 Feed posts and Ideas render like Muse at 1280 and
   expect((await evidenceFinish((await evidenceGenerate("ideas")).conversationId)).view.error).toBeFalsy();
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     for (const scheme of ["light", "dark"] as const) {
       const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", colorScheme: scheme });
@@ -5197,7 +5198,7 @@ test("Muse pages MP-07/08 Goals like Muse: status lines, Show N more, page and r
   const goals = async () => (await read<{ goals: G[] }>("/api/goals")).goals;
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", colorScheme: "dark" });
     const page = await context.newPage();
@@ -5369,7 +5370,7 @@ test("Muse pages MP-13/15 with rich answers Spaces show a live page preview, the
   }
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", colorScheme: "dark" });
     const page = await context.newPage();
@@ -5429,7 +5430,7 @@ test("Muse pages MP-16 with rich answers a Feed post has Muse's hover toolbar: R
   expect((await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich weekend deals")).conversationId)).view.error).toBeFalsy();
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", colorScheme: "dark" });
     const page = await context.newPage();
@@ -6060,7 +6061,7 @@ test("Phone guide NA-18/20/22 with OPENOX_NATIVE_APPS, Pair a device opened on t
           }
         });
         const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-        const browser = await chromium.launch({ headless: true });
+        const browser = await oneBrowser(chromium);
         try {
           for (const [agent, app] of [[iPhone, false], [iPhone, true], [undefined, false]] as const) {
             const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", ...(agent ? { userAgent: agent } : {}) });
@@ -6299,7 +6300,7 @@ test("Muse pages MP-17 with rich answers phones get Muse's bottom tab bar (Chat,
     json: { title: "A very long goal title that would wrap onto several lines on a phone screen", outcome: "Line one of the outcome. ".repeat(8) } })).status).toBe(201);
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", colorScheme: "dark", hasTouch: true });
     const page = await context.newPage();
@@ -6347,7 +6348,7 @@ test("Muse pages MP-17 with rich answers phones get Muse's bottom tab bar (Chat,
 test("Muse pages MP-18 first run with rich answers: onboarding, then the main chat and empty Feed, Ideas and Goals explain what will appear, at 1280 and 390", async () => withRich(() => dataControlsFixture(async () => {
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     for (const width of [1280, 390]) {
       const context = await browser.newContext({ viewport: { width, height: 860 }, serviceWorkers: "block", colorScheme: "dark" });
@@ -6392,7 +6393,7 @@ test("Muse pages MP-19 in Chinese, Feed, Ideas, Goals, Spaces and the welcome sc
   await dcRead(await api("/api/spaces", { method: "POST", headers: { "idempotency-key": "mp19-space" }, json: { name: "网球世界", entryPath: "artifacts/tennis.html" } }), 201);
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   const english = /\b(Feed|Ideas|Goals|Spaces|Tracking|Create a goal|Show \d+ more|Recent|All spaces|Let's do it|Discuss|Generate|Edit|YOUR FEED PROMPT|Just now|Today|Space ·|Shopping|Productivity|More ideas)\b/;
   try {
     for (const width of [1280, 390]) {
@@ -6597,7 +6598,7 @@ test("Evidence EB-01/03 a complete entry in a long flat source list can be quote
   expect((await read<{ items: unknown[] }>("/api/feed")).items).toEqual(items);
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage(), outside: string[] = [];
     await page.route("**/*", route => {
@@ -6729,7 +6730,7 @@ test("J10 preserves Feed requests and historical Ideas chats without direct Idea
     baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } })).status).toBe(200);
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   type Chat = View & { blocks: { kind: { type: string; text?: string; generationRequest?: string; entry?: number } }[] };
   const samples: { id: number; kind: string; entry: number; raw: string }[] = [];
   try {
@@ -6842,7 +6843,7 @@ test("J10 the default Feed can use an interest remembered from chat without ente
   expect(pending.memory).toEqual(memory); expect((await feed()).items).toEqual([]);
   const transcript = (await read<View>(`/api/conversations/${source}`)).messages;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const paired = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await paired.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -6927,7 +6928,7 @@ test("J11 the Identity memory card catches a peer save after help closes without
   const memory = async () => (await read<{ memory: { text: string; revision: string } }>("/api/review")).memory;
   const first = "Practice on the clay court.", next = "Practice on the grass court.", unsaved = "My unsaved memory draft.", chat = "Keep this chat draft.";
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const pair = async (name: string) => {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", serviceWorkers: "block" });
@@ -7002,7 +7003,7 @@ test("J10 an open Feed catches peer publications during initial loading and afte
     expect(result.created).toBe(1); expect(prompts).toHaveLength(1); return result.items[0]!.id;
   };
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch(), release = Promise.withResolvers<void>();
+  const browser = await oneBrowser(chromium), release = Promise.withResolvers<void>();
   try {
     const paired = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", serviceWorkers: "block" });
     await paired.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
@@ -7078,7 +7079,7 @@ test("J10 passive discovery shows the saved Feed prompt without reading or publi
   const state = () => Promise.all(["/api/feed", "/api/ideas", "/api/review", "/api/approvals/history", ...messages].map(p => read(p)));
   const before = await state(), calls = requests.length;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage();
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -7113,7 +7114,7 @@ test("J10 Feed and Ideas display named icons without printing model tokens over 
   expect(before[0]!.items).toHaveLength(3); expect(before[1]!.items).toHaveLength(1);
   const calls = requests.length, base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage();
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -7169,7 +7170,7 @@ test("Muse usage MU-AP-01 parallel public reads keep distinct one-time approvals
 test("Muse navigation shows the measured Search tooltip and keeps the initial Goals read truthful", async () => dataControlsFixture(async () => {
   const base = `http://127.0.0.1:${host!.port}`, output = process.env.OPENOX_MOTION_ARTIFACTS;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
     const setupContext = await browser.newContext(), setup = await setupContext.newPage();
@@ -7248,7 +7249,7 @@ test("Chat composer leaves Chinese candidate confirmation to the IME and only se
   const base = `http://127.0.0.1:${host!.port}`, { chromium, webkit } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   for (const engine of [webkit, chromium]) {
     const id = await conversation(), path = `/api/conversations/${id}`;
-    const browser = await engine.launch({ headless: true });
+    const browser = await oneBrowser(engine);
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 840 } });
       await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -7301,7 +7302,7 @@ test("J04 a task-only read approval becomes a localized decision rather than ano
     `return await ox.web.fetch({purpose:"Read the public directory",url:"http://127.0.0.1:${model.port}/approval-a"});`) } })).status).toBe(202);
   await until(() => read<View>(path), v => !!v.pendingPrompt);
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage();
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -7355,7 +7356,7 @@ test("J11 a one-time approval after pausing suggestions keeps the full action re
   const settled = await until(() => read<View>(path), v => !v.busy && !v.pendingPrompt);
   expect(textOf(settled.messages.find(m => m.role === "toolResult")?.content)).toContain("suggestions are paused");
   const calls = requests.length, { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage({ locale: "en-US" });
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -8560,7 +8561,7 @@ test("LS-02 unchanged Space forms do not write a revision or conflict with anoth
     json: { name, description, entryPath: entry } }), 201);
   const route = `/api/spaces/${space.id}`, snapshot = () => read<Metadata>(route);
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const pair = async (label: string) => {
       const p = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", serviceWorkers: "block" });
@@ -8647,7 +8648,7 @@ test("LS-05 a peer rename updates the open Space and Library without resetting t
   const update = async (revision: number, fields: { name?: string; entryPath?: string }) => spJSON<SPSpace & { name: string }>(
     await api(`/api/spaces/${space.id}`, { method: "PATCH", json: { expectedRevision: revision, ...fields } }));
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const paired = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", serviceWorkers: "block" });
     await paired.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
@@ -8706,7 +8707,7 @@ test("LS-05 a peer rename updates the open Space and Library without resetting t
 test("LS-05 a late Library list cannot hide a newer Space name or restore a superseded search", async () => dataControlsFixture(async () => {
   const base = `http://127.0.0.1:${host!.port}`, calls = requests.length, { space } = await spSpace("notebook"), renamed = "Clay notebook";
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch(), release = Promise.withResolvers<void>();
+  const browser = await oneBrowser(chromium), release = Promise.withResolvers<void>();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, serviceWorkers: "block" });
     await page.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
@@ -9267,7 +9268,7 @@ test("SP-02 an unadded checklist item stays a draft until explicitly added and s
   const snapshot = async () => spJSON<SPData>(await api(`${path}/read`));
   const original = await snapshot(), pendingItem = "Pack the spare overgrips", draftNote = "For Saturday practice.";
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const paired = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", serviceWorkers: "block" });
     await paired.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
@@ -9323,7 +9324,7 @@ test("SP-02 verifying a lost Space notes reply distinguishes a current save from
   const fixture = await spSpace("Practice log"); await spGrant(fixture);
   const base = `http://127.0.0.1:${host!.port}`, path = `/api/spaces/${fixture.space.id}/data/default`, calls = requests.length;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch(), release = Promise.withResolvers<void>();
+  const browser = await oneBrowser(chromium), release = Promise.withResolvers<void>();
   try {
     const paired = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", serviceWorkers: "block" });
     await paired.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
@@ -9718,7 +9719,7 @@ test("J10 the pending Feed approval identifies proposed entries before any publi
   const feed = () => read<{ items: { id: string; name: string; revision: number }[]; prompt: { revision: number }; generation: unknown }>("/api/feed");
   const original = await feed(), id = await conversation(), path = `/api/conversations/${id}`, base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage(), outside: string[] = [];
     await page.route("**/*", route => {
@@ -9797,7 +9798,7 @@ test("J10 Discuss prepares the chosen Feed post after an untouched Side was open
   const [alder, birch] = notes.map(note => saved.items.find(item => item.name === note.name)!.id);
   const base = `http://127.0.0.1:${host!.port}`, called = requests.length;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage(), writes: string[] = [], outside: string[] = [];
     await page.route("**/*", route => {
@@ -9851,7 +9852,7 @@ test("J10 the Feed empty-generation receipt reports zero publication and opens t
   const path = `/api/feed/generations/${generation.id}`, original = await read<EvidenceGeneration>(path), called = requests.length;
   expect(original).toMatchObject({ status: "noUpdate", publicationCount: 0 });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const base = `http://127.0.0.1:${host!.port}`, page = await browser.newPage();
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -11628,7 +11629,7 @@ test("J10 a retitled Idea keeps its original card and dismissal when the same ch
 
   const base = `http://127.0.0.1:${host.port}`;
   const { webkit } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await webkit.launch();
+  const browser = await oneBrowser(webkit);
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" });
     await page.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
@@ -11844,7 +11845,7 @@ test("J10 returning to an ordinary chat keeps passive views quiet and refreshes 
     return lastText(result.view);
   };
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await oneBrowser(chromium);
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" });
     await page.route("**/*", r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
@@ -12346,7 +12347,7 @@ test("Owned browser recovery refuses foreign active and reused identities and ke
 const phonePage = async (width = 390) => {
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   const context = await browser.newContext({ viewport: { width, height: 844 }, serviceWorkers: "block", colorScheme: "dark", hasTouch: true });
   const page = await context.newPage();
   await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -12551,7 +12552,7 @@ test("Rich components RC-05 every chat component (lists, quote, code, table, pie
   await evidenceTurn(cards, "EB-rich third any deals this weekend?");
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   const problems: string[] = [];
   try {
     for (const theme of ["light", "dark"] as const) {
@@ -12647,7 +12648,7 @@ test("Scheduled tasks SJ-01/02/03 with rich pages a reminder is a Muse scheduled
     json: { name: "Weekly flight check", prompt: "Synthetic control only", recurrence: { type: "weekly", weekday: 1, hour: 9, minute: 0, timeZone: zone }, enabled: true } }), 201)).schedule;
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", timezoneId: zone, locale: "en-US" });
     const page = await context.newPage();
@@ -12726,7 +12727,7 @@ test("Design scale DS-01 with rich pages, buttons, menus and dialogs follow Muse
     json: { title: "Dental appointment", dueAt: "2030-11-30T08:00:00-08:00", timeZone: zone } }), 201);
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   const problems: string[] = [];
   const scan = async (where: string) => { await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {})))); return page.evaluate(where => {
     const found: string[] = [];
@@ -12821,7 +12822,7 @@ test("Goal dialog GD-01 with rich pages a goal opens Muse's dialog over the Goal
     headline: "Morning reminder added", status: "A second reminder fires at 8:00 AM on the day." } }));
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", timezoneId: zone, locale: "en-US" });
     const page = await context.newPage();
@@ -12889,7 +12890,7 @@ test("Dialog review DR-01 with rich pages every dialog and menu on Feed, Ideas, 
     json: { title, outcome: "Synthetic review goal with a longer description so wrapping can be checked in the list and the dialog.", notes: "Waiting for you to name a destination; Las Vegas was cheapest so far at $508 total." } }), 201);
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   const problems: string[] = [];
   const out = process.env.OPENOX_TEST_ARTIFACTS;
   try {
@@ -12974,7 +12975,7 @@ test("Dialog review DR-01 with rich pages every dialog and menu on Feed, Ideas, 
 const skillsBrowser = async (work: (open: (width: number, theme: "light" | "dark") => Promise<import("../../../../../apps/linux/node_modules/playwright-core").Page>) => Promise<void>) => {
   const base = `http://127.0.0.1:${host!.port}`;
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await oneBrowser(chromium);
   try {
     await work(async (width, theme) => {
       const context = await browser.newContext({ viewport: { width, height: width > 600 ? 860 : 844 }, serviceWorkers: "block", colorScheme: theme, locale: "en-US", hasTouch: width < 600 });

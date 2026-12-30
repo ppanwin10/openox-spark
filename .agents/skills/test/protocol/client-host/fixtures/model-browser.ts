@@ -6,6 +6,7 @@ import { Host } from "../../../../../../apps/linux/src/host";
 import { machine } from "../../../../../../apps/linux/src/machine";
 import { startServer } from "../../../../../../apps/linux/src/server";
 import type { Browser, Page } from "../../../../../../apps/linux/node_modules/playwright-core";
+import { oneBrowser } from "./one-browser";
 import { browse, fakeProviders, native, probes, type Handler, type Hit } from "./provider-fakes";
 
 /** Decisions 0089 and 0090: an isolated Host in one process with fake providers, the Mac browser's and a paired phone's cookies, and (unless told otherwise) Chromium. */
@@ -117,7 +118,7 @@ export async function fixture(work: (fixture: Fixture) => Promise<void>, extra: 
   const data = await mkdtemp(join(tmpdir(), `ox-${options.name ?? "models"}-`));
   const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../../apps/linux/node_modules/playwright-core");
   const engine = process.env.OX_ENGINE === "webkit" ? engines.webkit : engines.chromium;
-  const browser: Browser | undefined = options.browser === false ? undefined : await engine.launch({ headless: true });
+  const browser: Browser | undefined = options.browser === false ? undefined : await oneBrowser(engine);
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
   try {
     const start = async (port = 0) => {

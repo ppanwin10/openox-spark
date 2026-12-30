@@ -6,6 +6,7 @@ import { chromium } from "../../../../../apps/linux/node_modules/playwright-core
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { zipEncode } from "../../../../../apps/linux/src/vm/skills-package";
+import { oneBrowser } from "./fixtures/one-browser";
 
 test("G1: cancelling a genuine service import returns focus to Choose File for another keyboard selection", async () => {
   const flags = { OPENOX_PERSONAL_AGENT: process.env.OPENOX_PERSONAL_AGENT, OPENOX_MUSE_PARITY: process.env.OPENOX_MUSE_PARITY };
@@ -16,7 +17,7 @@ test("G1: cancelling a genuine service import returns focus to Choose File for a
     host = await Host.open({ data, hostID: crypto.randomUUID(), version: "g1-focus", quiet: true });
     server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
     const url = `http://127.0.0.1:${server.port}`;
-    browser = await chromium.launch();
+    browser = await oneBrowser(chromium);
     const context = await browser.newContext({ serviceWorkers: "block" });
     await context.route("**/*", route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
     const page = await context.newPage();

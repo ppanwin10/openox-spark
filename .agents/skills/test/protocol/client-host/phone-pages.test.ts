@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import type { Host } from "../../../../../apps/linux/src/host";
 import type { Browser, Page, Response as PageResponse } from "../../../../../apps/linux/node_modules/playwright-core";
+import { oneBrowser } from "./fixtures/one-browser";
 
 // Decision 0082 (WR-29, WR-31, WR-36 in the page): the web workspace as This iPhone shows it, in Chromium at a phone's size: the Host with the iPhone app's own
 // gates (read from PhoneCore.swift), the app's bridge as a stand-in that records what the page asks of it, and a scripted model. The app's own scheme and
@@ -56,7 +57,7 @@ async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>, 
     return new Response(chunk({ role: "assistant", content: "Done." }) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
   const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await engines.chromium.launch({ headless: true });
+  const browser = await oneBrowser(engines.chromium);
   let host: Host | undefined, server: { stop(force?: boolean): void; port?: number } | undefined;
   try {
     const { Host } = await import("../../../../../apps/linux/src/host");

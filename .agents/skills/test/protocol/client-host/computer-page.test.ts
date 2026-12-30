@@ -9,6 +9,7 @@ import { withoutChat } from "./fixtures/agent-turns";
 import { duplex, hear, simulatedSpeech, tracks } from "./fixtures/model-browser";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import type { Browser, Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import { oneBrowser } from "./fixtures/one-browser";
 
 // Decision 0054, the Computer page (CP-01–CP-06, CP-09/10): an in-process Host with the scripted model and a synthetic bridge with two displays that also answers computer-use steps.
 const hostName = "Computer page fixture";
@@ -115,7 +116,7 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
   } });
   const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const engine = process.env.OX_ENGINE === "webkit" ? engines.webkit : engines.chromium;
-  const browser = await engine.launch({ headless: true });
+  const browser = await oneBrowser(engine);
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined, socket: WebSocket | undefined, streaming: ReturnType<typeof setInterval> | undefined;
   let closed = false;
   try {

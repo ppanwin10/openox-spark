@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import { oneBrowser } from "./fixtures/one-browser";
 import { gates, read, say, startPhone, openComputer, closeComputer, setMemory, memoryText, combine, cleanUp, deviceName, at, zone, send, chats,
   makeSkill, builtInModel, setSoul, manifestOf, combinePaths, differenceGates, own, ownManifest, mergeBack, nothingNew, phoneMerge, answer, until, type Phone, type Running } from "./fixtures/combine-sides";
 
@@ -65,7 +66,7 @@ beforeAll(async () => {
   await say(computer, (await chats(computer)).find(chat => chat.title === titles.kyoto)!.id, "Add a day in Nara");
   const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   // OX_ENGINE=webkit runs the same cases in WebKit, the iPhone's engine, as app-shell.test.ts does.
-  browser = await (process.env.OX_ENGINE === "webkit" ? engines.webkit : engines.chromium).launch({ headless: true });
+  browser = await oneBrowser(process.env.OX_ENGINE === "webkit" ? engines.webkit : engines.chromium);
 }, 180_000);
 
 afterAll(async () => {

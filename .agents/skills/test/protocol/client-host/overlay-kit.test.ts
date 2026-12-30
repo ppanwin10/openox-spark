@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import { oneBrowser } from "./fixtures/one-browser";
 
 // Decision 0061: the overlay kit's shared behaviour, on a bare page built from the web client's own modules (client.ts and app-shell.ts) and its styles.
 // The classic pages (no app shell) must behave as before; phones in the app shell get the kit's rules.
@@ -20,7 +21,7 @@ import { plusSheet } from ${JSON.stringify(join(WEB, "app-shell.ts"))};
   bundle = await built.outputs[0]!.text();
   css = await readFile(join(WEB, "styles.css"), "utf8");
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(WEB, ".."))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  browser = await chromium.launch({ headless: true });
+  browser = await oneBrowser(chromium);
 }, 60_000);
 afterAll(async () => { await browser?.close(); await rm(folder, { recursive: true, force: true }); });
 
