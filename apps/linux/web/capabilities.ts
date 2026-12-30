@@ -14,7 +14,7 @@ export type ScheduleRow = { id: string; name: string; prompt: string; recurrence
   lastOutcome: string | { outcome?: string; kind?: string; status?: string } | null; lastError?: string | null; conversationId: number | string | null; condition?: string | null; deadline?: number | string | null;
   goal?: import("@openox/agent/linux").GoalTaskBinding; lastReport?: import("@openox/agent/linux").GoalRunReport | null;
   limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: (Omit<import("./follow-ups").Look, "at"> & { at: number | string; asleepAt?: number | string })[];
-  phase?: "live" | "paused" | "ended"; endedAt?: number | null; space?: object;
+  phase?: "live" | "paused" | "ended"; endedAt?: number | null; space?: object; /** Decision 0308: it only waits until the computer is free. */ waitsForComputer?: true;
   authorization?: { description: string; operations: string[]; approvedAt: number; revokedAt: number | null };
   followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; unseen?: { why: string } | null; asked?: { app: string; text: string; key: string };
     desktopCheck?: import("@openox/agent/linux").DesktopCheck }; renewable?: boolean };
@@ -407,7 +407,7 @@ export function taskLife(schedule: ScheduleRow, every = recurrenceText(schedule.
 /** One word or two for where a task stands. */
 export function taskStanding(schedule: ScheduleRow) {
   const phase = taskPhase(schedule), outcome = outcomeOf(schedule.lastOutcome);
-  if (phase === "live") return t(schedule.state === "running" ? "taskRunning" : "taskScheduled");
+  if (phase === "live") return t(schedule.waitsForComputer ? "taskWaitsForComputer" : schedule.state === "running" ? "taskRunning" : "taskScheduled");
   if (phase === "paused") return t(outcome === "failed" ? "taskPausedFailed" : "taskPaused");
   return t(schedule.authorization?.revokedAt || schedule.state === "completed" && outcome === "cancelled" ? "taskEndStopped"
     : schedule.state === "completed" ? outcome === "failed" ? "taskEndFailed" : "taskEndDone"

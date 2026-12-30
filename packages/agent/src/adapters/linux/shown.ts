@@ -86,20 +86,20 @@ export function hadBefore(messages: readonly Message[], language?: Words) {
 }
 type Ended = readonly (readonly [string, readonly Step[]])[];
 const stepsIn = (messages: readonly Message[], ending: Ended = []) => new Map([...ending, ...messages.flatMap(message => message.role === "toolResult" ? [[message.toolCallId, stepsOf(message.details)] as const] : [])]);
-/** What has reached the person of the agent's words, without its remarks to itself. `fresh`: what it said after its last step; without any, they may not know what came of that step. A message sent along the way has reached them and is no reply. */
+/** What has reached the person of the agent's words, without its remarks to itself. `fresh`: what it said after its last step; without any, they may not know what came of that step. A message sent along the way (`along`) has reached them and is no reply. */
 export function arrived(messages: readonly Message[], language?: Words, ending?: Ended) {
-  const steps = stepsIn(messages, ending), words: string[] = [];
+  const steps = stepsIn(messages, ending), words: string[] = [], along: string[] = [];
   let fresh: string[] = [];
   const say = (...said: string[]) => { words.push(...said); fresh.push(...said); };
   for (const message of messages) {
     const reply = evidenceReply(message);
     if (reply) say(reply.text);
-    if (message.role === "toolResult") words.push(...(steps.get(message.toolCallId) ?? []).flatMap(step => step.name === "ox.user.progress" && step.message ? [step.message] : []));
+    if (message.role === "toolResult") for (const { name, message: told } of steps.get(message.toolCallId) ?? []) if (name === "ox.user.progress" && told) { words.push(told); along.push(told); }
     if (message.role !== "assistant" || isEvidenceModelMessage(message)) continue;
     say(...message.content.flatMap(part => part.type === "text" && part.text.trim() && !saysToItself(part.text, message, call => steps.get(call), language) ? [part.text] : []));
     if (stepsBeside(message, call => steps.get(call))) fresh = [];
   }
-  return { words, fresh };
+  return { words, fresh, along };
 }
 const minds = (call: ToolCall, steps: ReadonlyMap<string, readonly Step[]>) => onlyMinds({ name: call.name, args: call.arguments, steps: steps.get(call.id) ?? [] });
 /** What the person has heard if a request of theirs is ending without the word they wait for; undefined if it isn't, or if the agent has been asked for it. A thumbs-up is an answer if nothing else was done, and a card says what it says. */

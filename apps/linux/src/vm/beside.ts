@@ -22,7 +22,8 @@ export class BesideRuns {
   begin(worker: number, run: Beside) { this.runs.set(worker, run); }
   end(worker: number) { this.runs.delete(worker); }
   get(worker: number) { return this.runs.get(worker); }
-  of(chat: number) { return [...this.runs].filter(([, run]) => run.chat === chat).map(([worker, run]) => ({ worker, ...run })); }
+  list() { return [...this.runs].map(([worker, run]) => ({ worker, ...run })); }
+  of(chat: number) { return this.list().filter(run => run.chat === chat); }
   /** An edited message run again made another chat take the place of this one. */
   moved(from: number, to: number) { for (const run of this.runs.values()) if (run.chat === from) run.chat = to; }
   /** Archiving a chat gives its tasks to another one. */

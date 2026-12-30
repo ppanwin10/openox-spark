@@ -14010,6 +14010,9 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在想" } }
       }
     },
+    "Waiting for the computer": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "等电脑空下来" } } }
+    },
     "Waiting for you": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "等你操作" } }

@@ -57,7 +57,7 @@ export type FunctionHandler = (call: FunctionCall) => Promise<unknown>;
 export interface AppFileRequest { operation: FileOperation; path: string; diagnostics: { path: string; message: string }[] }
 
 /** Decision 0307: what is at work beside a chat now (without `since`, it waits for the computer), and what came of it in the last days, newest first. */
-export interface BesideWork { now: { name: string; doing: string; since?: number }[]; past: { at: number; name: string; result: string; told: boolean }[] }
+export interface BesideWork { now: { name: string; doing: string; since?: number; /** Decision 0308: it has the computer, in this app. */ screen?: string }[]; past: { at: number; name: string; result: string; told: boolean }[] }
 export interface HostFunctions {
   handlers: Record<string, FunctionHandler>;
   limitations?: string;
@@ -91,4 +91,6 @@ export interface HostFunctions {
   /** Decision 0296: the chat's current turn is the agent's own follow-up, which shows no card but a question of its own. */
   noCards?(conversationId: number): boolean;
   besideWork?(conversationId: number): BesideWork | undefined;
+  /** Decision 0308: the app in which this chat's agent uses the computer now; undefined when it doesn't. */
+  atScreen?(conversationId: number): string | undefined;
 }

@@ -166,6 +166,8 @@ extension WorkspaceClient {
         var endedAt, until: Date?
         /// It ends when what it waits for happens.
         var waits = false
+        /// Decision 0308: it only waits until the computer is free.
+        var waitsForComputer = false
         var outcome: String?
         /// A reminder's own, for changing it.
         var revision: Int?
@@ -300,6 +302,7 @@ extension WorkspaceClient {
             let phase: ScheduledTask.Phase?
             let endedAt, deadline: Double?
             let followThrough: Wait?
+            let waitsForComputer: Bool?
 
             /// A Host from before the phase says only the state.
             var standing: ScheduledTask.Phase {
@@ -347,7 +350,7 @@ extension WorkspaceClient {
             tasks.append(try ScheduledTask(id: row.id, name: row.name, state: row.state, reminder: false, group: row.group, when: next,
                                            timeZone: row.recurrence.timeZone, summary: row.recurrence.checked(), history: runs, authorization: row.authorization,
                                            phase: row.standing, endedAt: row.endedAt.map { Date(timeIntervalSince1970: $0 / 1000) },
-                                           until: row.deadline.map { Date(timeIntervalSince1970: $0 / 1000) }, waits: row.followThrough != nil, outcome: row.lastOutcome,
+                                           until: row.deadline.map { Date(timeIntervalSince1970: $0 / 1000) }, waits: row.followThrough != nil, waitsForComputer: row.waitsForComputer == true, outcome: row.lastOutcome,
                                            changeable: row.goal == nil && row.space == nil && row.standing != .ended && row.state != "running",
                                            prompt: row.goal == nil && row.space == nil ? row.prompt : nil, condition: row.condition))
         }

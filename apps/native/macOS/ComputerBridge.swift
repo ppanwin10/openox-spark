@@ -297,6 +297,7 @@ final class ComputerBridge {
                 if round % 5 == 0 { await self?.checkTerminalTabs() }
                 round += 1
                 try? await Task.sleep(for: .seconds(2))
+                PersonInput.noteFront()
                 self?.locked = ComputerBridge.screenLocked()
                 self?.sendStatus()
                 self?.sendReadiness()
@@ -450,7 +451,9 @@ final class ComputerBridge {
     private func putBack() {
         guard let app = frontBefore else { return }
         frontBefore = nil
-        if !app.isTerminated, app.activationPolicy == .regular, NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier { app.activate(from: .current, options: []) }
+        guard !app.isTerminated, app.activationPolicy == .regular, NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier else { return }
+        PersonInput.willOpen(app.bundleIdentifier)
+        app.activate(from: .current, options: [])
     }
 
     /// The first request shows the system prompt, which also lists OpenOx in System Settings; later requests open the setting itself.

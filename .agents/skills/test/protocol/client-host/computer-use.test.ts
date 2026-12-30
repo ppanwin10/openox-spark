@@ -2315,7 +2315,7 @@ test("Follow-through FT-08 at its deadline it stops waiting and says so; a Host 
   } finally { await rm(directory, { recursive: true, force: true }); }
 }, 90_000);
 
-test("Follow-through FT-07b Stop at the Mac during a check pauses it and says so; a Mac busy with another chat makes the step wait for the next check; with the gate off a saved one pauses instead of running", async () => {
+test("Follow-through FT-07b Stop at the Mac during a check pauses it and says so; a Mac busy with another chat makes the step wait until that chat is done with it; with the gate off a saved one pauses instead of running", async () => {
   await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, notices, bridge, chat }) => {
     const desk = desktop();
     let stopNext = false, mac!: Bridge;
@@ -2337,18 +2337,19 @@ test("Follow-through FT-07b Stop at the Mac during a check pauses it and says so
     expect(told(stopped.id, before)).toHaveLength(1);
     expect(told(stopped.id, before)[0].body("en")).toBe(`Stopped at ${hostName}. I won't use it for this again until you resume it from its card.`);
 
-    // Another chat has the Mac when the step runs: it waits for the next check instead of being marked done.
+    // Another chat has the Mac when the step is due: it waits for that chat and then goes on by itself (decision 0308), without counting as a look or being marked done.
     flags.add("ready");
     const waiting = await chat([followThrough({ condition: `${encoded({ nonce: "check-b", calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] })} Ready`, prompt: `${final} Type it` })]);
     const waitingID = parsed(waiting.results[0]!).id as string;
     const holding = chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false })], { waits: { 1: 4_000 } });
     await until(() => host.computer!.agentTask !== null && host.computer!.agentTask.conversation !== waiting.id, "another chat to hold the Mac");
     await runNow(api, waitingID);
-    const back = await poll(() => rowOf(api, waitingID), row => looksOf(row) === 1 && row.state === "active", "the step to wait again");
-    expect(back.followThrough).toMatchObject({ finishing: false });
+    await Bun.sleep(1_500);
+    expect(host.computer!.agentTask?.conversation).not.toBe(waiting.id);
+    expect(await rowOf(api, waitingID)).not.toMatchObject({ state: "completed" });
+    expect(looksOf(await rowOf(api, waitingID))).toBe(0);
     expect(acts(mac).some(step => step.text === "Buy milk")).toBe(false);
     await holding;
-    await runNow(api, waitingID);
     await poll(() => rowOf(api, waitingID), row => row.state === "completed", "the step after the other chat");
     expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
 
@@ -3387,6 +3388,49 @@ test("TGP-04 revoke cancels an outstanding bridge read and permanently fences th
     expect(row.authorization?.revokedAt).toBeNumber();
     expect(row.nextFireAt).toBeNull();
     expect(acts(mac)).toHaveLength(0);
+  });
+}, 60_000);
+
+test("BG-04b (decision 0308) a request of the person's has the computer at once though a task has it for a window of its own, and the task goes on with its own afterwards", async () => {
+  await fixture(progressGates, async f => {
+    const { mac, state } = await jobTarget(f), task = await startJob(f, ["observeWindow", "createTodo"]);
+    state.text = "Report A ready";
+    // It has read its window and thinks for a while, then reads it once more.
+    f.scripted.set(taskTrigger, { calls: [deskLook, deskLook, jobEvent(), jobTodo("Review A")], waits: { 1: 6_000 }, say: "Filed." });
+    const looked = () => mac.commands.filter(command => command.op === "observe").length, before = looked();
+    await runNow(f.api, task.id);
+    await until(() => looked() === before + 1 && f.host.computer!.agentTask?.conversation !== task.chat, "the task at its window");
+    const at = Date.now(), asked = f.chat([deskLook], { waits: { 1: 7_000 } });
+    await until(() => looked() === before + 2, "their look");
+    expect(Date.now() - at).toBeLessThan(3_000);
+    // The task's next look, due a second before their answer, waits for that.
+    await Bun.sleep(6_600 - (Date.now() - at));
+    expect(looked()).toBe(before + 2);
+    expect((await asked).results[0]).toContain("Weekly review");
+    const row = await poll(() => rowOf(f.api, task.id), row => row.state === "active", "the task's end");
+    expect([row.lastError ?? null, (await savedTodos(f)).map(todo => todo.title)]).toEqual([null, ["Review A"]]);
+    // A request that needs no computer doesn't keep it from its window.
+    state.text = "Report B ready";
+    f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Review B")], say: "Filed." });
+    const talk = f.chat([], { waits: { 0: 6_000 } });
+    await Bun.sleep(300);
+    const from = Date.now();
+    await runNow(f.api, task.id);
+    await poll(() => savedTodos(f), todos => todos.length === 2, "the second report");
+    expect(Date.now() - from).toBeLessThan(4_000);
+    await talk;
+    // Once it is over it has let go of the computer, though its own chat is only being put away, which takes its time in a large Profile.
+    const profile = f.host.profile, remove = profile.remove.bind(profile), busy = profile.busy.bind(profile);
+    let going: number | undefined;
+    profile.remove = async (...args) => { going = args[0]; await Bun.sleep(2_000); try { return await remove(...args); } finally { going = undefined; } };
+    profile.busy = id => id === going || busy(id);
+    await poll(() => rowOf(f.api, task.id), row => row.state === "active", "the task's second end");
+    state.text = "Report C ready";
+    f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Review C")], say: "Filed." });
+    await runNow(f.api, task.id);
+    await until(() => going !== undefined, "its chat being put away");
+    expect((await f.chat([deskLook])).results[0]).toContain("Weekly review");
+    await until(() => going === undefined, "its chat gone");
   });
 }, 60_000);
 

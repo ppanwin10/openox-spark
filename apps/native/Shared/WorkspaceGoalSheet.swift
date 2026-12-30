@@ -258,6 +258,7 @@ extension WorkspaceClient.ScheduledTask.Run {
 extension WorkspaceClient.ScheduledTask {
     func stateTitle(_ ui: WorkspaceStrings) -> String {
         if authorization?.revokedAt != nil || phase == .ended && outcome == "cancelled" { return ui("Stopped") }
+        if waitsForComputer { return ui("Waiting for the computer") }
         return switch state {
         case "paused": ui("Paused")
         case "running": ui("Running")
@@ -288,7 +289,7 @@ extension WorkspaceClient.ScheduledTask {
     }
     func caption(_ ui: WorkspaceStrings) -> String {
         let type = reminder ? ui("Reminder") : ui("Scheduled task")
-        return "\(type) · \(state == "paused" || state == "running" ? stateTitle(ui) : time(ui))"
+        return "\(type) · \(state == "paused" || state == "running" || waitsForComputer ? stateTitle(ui) : time(ui))"
     }
 }
 

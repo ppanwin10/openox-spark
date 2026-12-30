@@ -248,6 +248,8 @@ export const awayRetryMs = () => milliseconds("OPENOX_AWAY_RETRY_MS", 60_000);
 export const awayTellMs = () => milliseconds("OPENOX_AWAY_TELL_MS", 2 * 60_000);
 /** Decision 0307: what runs by itself runs beside the chat the person is using. On with the agent's own follow-ups, off with 0. */
 export const backgroundAgentEnabled = () => taskGrantsEnabled() && followThroughEnabled() && process.env.OPENOX_BACKGROUND_AGENT !== "0";
+/** Decision 0308: at the screen the person comes first, then the agent they talk to, then what runs beside it. On with the background agent, off with 0. */
+export const computerOrderEnabled = () => backgroundAgentEnabled() && process.env.OPENOX_COMPUTER_ORDER !== "0";
 /** Decision 0306: how long a computer that OpenOx unlocked stays open while the person is asked something, and while the agent does nothing there; and the second of the waits before a lock that failed is tried again. */
 export const lockWaitMs = () => milliseconds("OPENOX_LOCK_WAIT_MS", 10_000);
 export const lockUnusedMs = () => milliseconds("OPENOX_LOCK_UNUSED_MS", 2 * 60_000);

@@ -377,6 +377,7 @@ private struct AgentTaskRows: View {
 
 private extension WorkspaceClient.ScheduledTask {
     func listTime(_ ui: WorkspaceStrings) -> String {
+        if waitsForComputer { return stateTitle(ui) }
         if state == "pending" || state == "active" { return when != nil ? time(ui) : summary?.description(ui) ?? stateTitle(ui) }
         return [stateTitle(ui), summary?.description(ui) ?? (when == nil ? nil : time(ui))].compactMap { $0 }.joined(separator: " · ")
     }

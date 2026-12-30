@@ -281,7 +281,7 @@ test("BG-20 a one-time task runs beside its chat too: its result comes as a mess
       await run(f, id);
       const [line, ...more] = await told(f, chat);
       expect([line!.kind, line!.text, more.length]).toEqual([kind, text, 0]);
-      expect((await rowOf(f, id)).state).toBe("completed");
+      expect((await f.until(() => rowOf(f, id), row => row.state !== "running")).state).toBe("completed");
       expect(lastUser(model.requests.findLast(isTask)!)).toContain("what stands below is due now");
       await Bun.sleep(300);
       const heard = pushed.slice(from).filter(notice => notice.title === "Free space");
@@ -843,6 +843,20 @@ test("BG-51 an answer written beside a last bit of bookkeeping, with nothing aft
   }, gates, alone);
 }, 60_000);
 
+test("BG-63 what it says along the way stays out of its message, which nobody has seen until then; if it says nothing else, that is the message", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), along = "Halfway there: 3 of 5 folders are done.", its = (request: { messages: Wire[] }) => request.messages.some(message => message.role === "user" && isTask({ messages: [message] }));
+    for (const [ending, message] of [[free, free], ["", along]] as const) {
+      const chat = await newChat(f), id = await made(f, model, chat, once());
+      // Once more without a word where it is asked for one.
+      model.plan = request => !its(request) ? undefined : sinceUser(request).length || !isTask(request) ? say(ending) : callTool("execute", { purpose: "Say how far it is", source: `return await ox.user.progress({ purpose: "Say how far it is", message: ${JSON.stringify(along)} });` });
+      await run(f, id);
+      expect([ending, (await told(f, chat)).map(line => [line.kind, line.text ?? null])]).toEqual([ending, [["finished", message]]]);
+      model.plan = undefined;
+    }
+  }, gates, alone);
+}, 60_000);
+
 test("BG-52 the time the computer sleeps isn't work: a run goes on after it and they get what came of it", async () => {
   const clock = Date.now;
   let asleep = 0;
@@ -966,6 +980,8 @@ test("BG-58 a chat whose message is edited while the background waits on the car
     await run(f, id);
     const lock = await cardIn(f, chat), entry = ((await view(f, chat)).blocks as any[]).findLast(block => block.kind.type === "userText")!.kind.entry;
     const { id: next } = await f.json<{ id: number }>(`/api/conversations/${chat}/rerun`, "POST", { entry, text: "How are you? Really." });
+    // What they have asked anew is answered first (decision 0308).
+    await f.until(() => view(f, next), value => !value.busy && read(value).includes("Fine, thanks."));
     mac.status(false);
     // The step it waited with goes on, and the page of the computer leads to where it belongs now.
     await f.until(async () => mac.did("open_app").length, count => count > 0);

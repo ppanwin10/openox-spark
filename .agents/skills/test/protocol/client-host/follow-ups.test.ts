@@ -460,7 +460,7 @@ test("QFU-11b the line that a last step waits for a free computer is calm: a clo
   }, desk, { browser: true, name: "follow-ups-waits" });
 }, 120_000);
 
-test.if(process.platform === "darwin")("QFU-12 the Mac app counts how long nobody has used the Mac without what OpenOx did there itself, and finds the window meant", async () => {
+test.if(process.platform === "darwin")("QFU-12 the Mac app counts how long nobody has used the Mac, and each app, without what OpenOx did there itself, and finds the window meant", async () => {
   const work = await mkdtemp(join(tmpdir(), "person-input-"));
   try {
     const tool = join(work, "check");
@@ -468,7 +468,9 @@ test.if(process.platform === "darwin")("QFU-12 the Mac app counts how long nobod
       join(ROOT, "apps/native/macOS/DesktopOutline.swift"), join(ROOT, "apps/native/macOS/LookPlace.swift"), join(ROOT, "apps/native/macOS/PersonInput.swift"), join(import.meta.dir, "fixtures/person-input.swift"), "-o", tool], { stderr: "inherit" });
     expect(await compile.exited).toBe(0);
     const child = Bun.spawn([tool], { stdout: "pipe", stderr: "inherit" });
-    expect(await new Response(child.stdout).json()).toEqual({ idle: [100, 160, 5, 30], picks: [2, 1, 0, 0, -1, -1] });
+    expect(await new Response(child.stdout).json()).toEqual({ idle: [100, 160, 5, 30], picks: [2, 1, 0, 0, -1, -1],
+      // Copilot at 5, OpenOx at 7.5; the others not since the Mac app began to look. What was pressed before OpenOx opened Copilot wasn't for Copilot.
+      apps: [5, 2.5, 10, 10, 7, 1] });
     expect(await child.exited).toBe(0);
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
@@ -813,6 +815,8 @@ test("QFU-26 a last step nobody named word for word doesn't take the Mac from so
     mac.idle = 0; mac.send({ type: "local-input" }); mac.draft = "Half a message to someone else";
     await Bun.sleep(1_000);
     expect(waitingCard(await view(f, chat))?.id).toBe(card.id);
+    // They take their words out again before it types there: behind those it wouldn't (decision 0308).
+    mac.before = () => { if (mac.commands.at(-1)!.op === "observe") mac.draft = ""; };
     await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Approve once" });
     const again = waitingCard(await f.until(() => view(f, chat), value => ![undefined, card.id].includes(waitingCard(value)?.id)))!;
     expect(mac.did("act").map(command => command.text ?? command.key)).toEqual(["The export is done", "The export is done"]);

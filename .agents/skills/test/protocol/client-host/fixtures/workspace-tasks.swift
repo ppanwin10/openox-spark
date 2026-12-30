@@ -106,6 +106,9 @@ struct TaskViews {
         try check(task(input.wait)?.phase == .live && task(input.wait)?.waits == true && task(input.wait)?.until != nil)
         try check(task(input.paused)?.phase == .paused)
         let chinese = WorkspaceStrings(language: .chinese)
+        // Decision 0308 (BG-04c): it has happened, and only the computer isn't free yet.
+        try check(task(input.wait)?.waitsForComputer == true && task(input.daily)?.waitsForComputer == false && task(input.wait)?.stateTitle(chinese) == "等电脑空下来")
+        try check(task(input.wait)?.caption(WorkspaceStrings(language: .en)) == "Scheduled task · Waiting for the computer")
         try check(task(input.daily)?.time(chinese).contains("年") == true && task(input.daily)?.life(chinese).contains("AM") == false)
         try check(task(input.followUp) == nil && work66.followUps.map(\.id) == [input.followUp] && work66.followUps[0].watching)
 

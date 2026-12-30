@@ -90,7 +90,10 @@ final class DesktopAgent {
 
     func run(_ message: [String: Any], locked: Bool, stopped: () -> Bool) async -> [String: Any] {
         switch message["op"] as? String {
-        case "idle": return ["ok": true, "data": ["seconds": PersonInput.idleSeconds().rounded(), "watching": PersonInput.frontKeepsDisplayOn()] as [String: Any]]
+        case "idle":
+            var data: [String: Any] = ["seconds": PersonInput.idleSeconds().rounded(), "watching": PersonInput.frontKeepsDisplayOn()]
+            if let app = message["app"] as? String { data["app"] = PersonInput.secondsSince(used: app) }
+            return ["ok": true, "data": data]
         case "look": return stopped() ? Self.failure("stopped") : await look(message, locked: locked)
         default: break
         }
@@ -379,6 +382,7 @@ final class DesktopAgent {
         if resolve { return ["ok": true, "data": ["app": Self.describe(bundleAt: url)]] }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        PersonInput.willOpen(Bundle(url: url)?.bundleIdentifier)
         do {
             let app = try await workspace.openApplication(at: url, configuration: configuration)
             try? await Task.sleep(for: .milliseconds(500))
@@ -616,6 +620,7 @@ final class DesktopAgent {
         if pid == own { return failure("own_app") }
         let workspace = NSWorkspace.shared
         if bringBack, workspace.frontmostApplication?.processIdentifier != pid, let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
+            PersonInput.willOpen(app.bundleIdentifier)
             app.activate(from: .current, options: [])
             for attempt in 0..<30 where workspace.frontmostApplication?.processIdentifier != pid {
                 if attempt == 6, let url = app.bundleURL {

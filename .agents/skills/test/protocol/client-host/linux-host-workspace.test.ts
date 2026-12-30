@@ -1796,7 +1796,7 @@ test("J08 match time is answered in chat, not through a time picker; the same re
     };
     await send("I have a tennis match tomorrow.");
     const [day] = await todos(); expect(day).toMatchObject({ title: "Tennis match", reminder: null, dueAt: null, conversationId: id });
-    await page.getByText("What time should I remind you?", { exact: true }).waitFor();
+    await page.getByTestId("agent-message").getByText("What time should I remind you?", { exact: true }).waitFor();
     const plan = page.getByTestId(`proactive-plan-${day!.id}`); await plan.waitFor();
     expect(await plan.getByRole("button", { name: "Choose a time" }).count()).toBe(0);
     expect(await page.locator("dialog[open]").count()).toBe(0);

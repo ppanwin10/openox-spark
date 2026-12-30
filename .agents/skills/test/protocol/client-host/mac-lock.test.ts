@@ -332,6 +332,8 @@ test.if(process.platform === "darwin")("LK-21 the Mac app as it is, with a prete
     /** A new lock screen, opened by OpenOx; past the half second in which a touch doesn't count. */
     const openIt = async (args: object, past = 700) => { tell("again"); await wait(() => state()?.locked === true || undefined, "locked"); expect(await ask("unlock", { careful: true, ...args })).toBe(true); await wait(() => state()?.locked === false || undefined, "open"); await Bun.sleep(past); heard.length = 0; };
     expect(await wait(() => heard.find(message => message.type === "hello"), "hello")).toMatchObject({ guards: 1, locked: true, unlockSaved: true });
+    // Decision 0308: asked about one app, it says how long ago someone used that one, and else only how long ago anybody used the Mac.
+    for (const args of [{}, { app: "com.example.never" }]) { expect(await ask("idle", args)).toBe(true); const { data } = heard.findLast(message => message.type === "result")!; expect([typeof data.seconds, typeof data.app]).toEqual(["number", "app" in args ? "number" : "undefined"]); }
     expect(await done()).toEqual([]);
     await openIt({ guarded: true });
     tell("touch");

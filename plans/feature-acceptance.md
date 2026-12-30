@@ -4179,7 +4179,7 @@ What the assistant decides to follow up on is not a task. It asks nothing, is in
 | QFU-10 | A last step the person asked for word for word, with the computer in use, then free | Says once that it waits, then types and sends exactly that. No card |
 | QFU-11 | Look for its record on a desktop and a phone, in both languages | In the closed History: what it looks for, what each look found, Stop. No sideways scroll |
 | QFU-11b | Its last step waits because someone is using the Mac. Look at the chat, desktop English light and phone Chinese dark | One line with a clock, in the ordinary colour. The lock and the amber stay for what the person has to put right (UI FT-11) |
-| QFU-12 | The Mac app's idle count and window choice (Swift, no permission needed) | OpenOx's own events are left out; the named window is found |
+| QFU-12 | The Mac app's idle count, for the Mac and for each app, and its window choice (Swift, no permission needed) | OpenOx's own events are left out, and so is what was pressed before it opened an app; the named window is found |
 | QFU-13 | A last step that would send a message, run a command, delete a to-do, a task and a page watch, though the person allowed the first two for their own requests | No card and no effect. The reply says what is ready and what is left. The refused approvals are in the permission history |
 | QFU-14 | It quotes its own last step, a task's run or the first message of a chat it opened as the person's words; it creates a task 55 steps after they asked | Refused each time, also in a later request of theirs. The last one is created |
 | QFU-15 | A last step whose exact text the person never wrote, or wrote only to say no ("don’t run “npm run deploy” yet"); the same line asked for from a phone, with its curly quotes; one or three letters of their message as the request; "yes" as the whole message | Refused, or shown to them on a card; set up; refused with what to do; created |
@@ -4321,7 +4321,7 @@ What floats at the top moves nothing, one label says how the connection is, and 
 
 ## Background agent packet BG (decision 0307; gate `OPENOX_BACKGROUND_AGENT`, on with the agent's own follow-ups, off with `0`)
 
-What starts by itself runs in a hidden chat beside the person's: the last step of a follow-up or a wait, and the tasks of a chat. The chat stays free and gets one message, or none. Not part of it: the agent's own morning and evening messages (0094), a Goal's checks and a Space's updates, which have their own places. One scripted model answers both agents. "Phone" is 390 wide, Chinese and dark; "desktop" 1280, English and light; both in Chromium and WebKit. BG-03–05 and BG-07–12 belong to the next two steps: the order at the screen and the lock.
+What starts by itself runs in a hidden chat beside the person's: the last step of a follow-up or a wait, and the tasks of a chat. The chat stays free and gets one message, or none. Not part of it: the agent's own morning and evening messages (0094), a Goal's checks and a Space's updates, which have their own places. One scripted model answers both agents. "Phone" is 390 wide, Chinese and dark; "desktop" 1280, English and light; both in Chromium and WebKit. BG-03–05, BG-06b and BG-14b are the next packet, who has the screen; BG-07–12 belong to the step after it, the lock.
 
 | ID | Setup and user actions | Required result and invariant |
 | --- | --- | --- |
@@ -4370,6 +4370,7 @@ What starts by itself runs in a hidden chat beside the person's: the last step o
 | BG-59 | One finishes just as its time is over | They get what it has done |
 | BG-61 | A message has been sent, by what they asked for or by their yes on the card; then the agent fails, or the Mac app is gone as it looks at what came of it | It isn't sent again. They hear that it was sent, or that part of the step may be done |
 | BG-62 | They edit a message of the Main chat while a task works beside it, with the line for finished tasks switched on | The result is there once |
+| BG-63 | It says along the way how far it is, and then what came of it; or nothing more | Its message has only the latter. If nothing else was said, it is what it said along the way |
 | BG-60 | A message they asked for has been sent, and at that moment they come back to the computer | It isn't called unsent, and isn't sent again |
 | BG-30 | A card in the page: seen, written past, answered | Last in the chat, under its task's name; the label says "Waiting for you"; the message box works; the answer to what they wrote stands above it. Answered, it goes, and the message comes under the same name |
 | BG-31 | The history of a follow-up that told them something, and of one that ended without a word | What it told them; that they weren't told |
@@ -4377,6 +4378,46 @@ What starts by itself runs in a hidden chat beside the person's: the last step o
 | BG-33 | They react to such a message, quote it and copy it | As with any message of the agent's: the quote shows its words and leads back to it, and the main agent gets the reaction and the quote. The menu copies these words and offers nothing that would run a request again |
 | BG-34 | The native views on the Mac (`feel-views.test.ts`, `background-tasks.test.ts`) | The same card, label and words in the history; its answer goes to the background. What is typed there stays while the chat goes on, and its notice is read with the card |
 | BG-49 | The chat waits on a page, and work beside it on another (the pages are stand-ins) | The background's card follows its page. The browser of the chat opens the chat's. Opened from the list, the background's page is shown as at work, without the chat's Stop |
+
+## Who has the screen packet BG-03–05 (decision 0308; gate `OPENOX_COMPUTER_ORDER`, on with the background agent, off with `0`)
+
+The person comes first, then the agent they talk to, then what runs beside the chats. "Theirs" is a request of theirs that is being worked on. A scripted model answers both agents, and the Mac app is scripted (`fixtures/agent-turns.ts`, `fixtures/agent-box.ts`). In `background-order.test.ts`, except BG-04b (`computer-use.test.ts`) and BG-04c (`background-page.test.ts`, and the native views in `background-tasks.test.ts`). Not run: two real agents at the owner's real screen.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| BG-03 | The background is at the screen; they ask for something there | Theirs has it within three seconds, without a word about the other. The background goes on afterwards |
+| BG-03b | It has typed and not sent as they ask; its Return comes at once, later, or while the text is still on its way; somebody else's words stand there too, or come at that moment; the box keeps its text | Sent if that comes next, else taken out. Never with others' words. It hears once what became of its words; later they are typed and sent once, or left with a word to the person |
+| BG-03c | Its card waits as they ask; they say yes afterwards or meanwhile; then it types something else, or sends twice | The text is taken out, the card stays. After the yes it goes without another card, for these words and once |
+| BG-03d | The same in Copilot's box in Terminal | The same, with ⌃U. The card says to whom and shows the words, and offers only this one time |
+| BG-03e | A command at a shell's prompt waits on its card; the folder changes | It is taken off the line. The yes holds in that folder only |
+| BG-03f | The card has waited for eleven minutes; and they only write in the chat | Its words are still its own and are taken out; the computer is let go of |
+| BG-03g | A last step of several parts has begun; two requests of theirs follow, together longer than a run may work | It waits and goes on from where it was. Nothing twice, no word of it, and the list says that it waits |
+| BG-03h, 03t | One task of the background waits on a card; another looks, or sends a line they dictated; the first one's second card | The card keeps nobody from the screen |
+| BG-03i | A terminal that can't be read; somebody has been there meanwhile | ⌃U all the same, and not in the second case. Their yes is asked for once more |
+| BG-03j, 03w | A look, or a key, is still on its way as two seconds are over | A look is taken again. Of a key it hears that it may have gone out, looks, and doesn't send it twice |
+| BG-03k | It types in a note or an address bar where something stands | As anybody does. Only a message they dictated is kept from others' words |
+| BG-03l, 03v | The Mac is locked, with a saved password: a card waits, or the background waits for theirs | Unlocked for theirs with the background's text out of the way, locked while anything waits, and unlocked again when it goes on |
+| BG-03m | Two tasks of the background want the screen | One after the other. Neither takes anything from the other or gives up |
+| BG-03n, 03q, 03z, 03ab | Text was taken out, and then the task fails; it was its finished work, and its last words come later, at that very moment, or just before it; it had also done other things (a click, a to-do, a service) | Not called half done; typed again before it says so, or left where it stands if the task was over by then; not begun again, but told what it did, with a line about the text. A search isn't a message |
+| BG-03o | Two chats of the person's | Whoever is there first keeps it, as before |
+| BG-03p, 03y, 03ae | After their yes the step is another one, the window says something else, or another conversation may be open there: they, their request or the background have been elsewhere in that app or sent something there since the card, or a look was cut off at another tab | Asked for again. To have looked there, used another app, scrolled, or clicked and typed in the box itself changes nothing. A Mac app that can't say where they were: asked for again once they have used the Mac |
+| BG-03r, 03x, 03ac | A Return, or their yes, comes while the words are being taken out; a step is held back just before its key, and then they sit down at the Mac | Nothing gets in between. What had allowed the step isn't used up, and it isn't called half done: it is tried again once they have left |
+| BG-03s, 03u, 03aa | The words couldn't be taken out, stand in an app that isn't in front any more, or in a box that can't be read | It hears so, doesn't type them a second time, and sends once. Whoever types in that app next hears first which words they are, as long as the task goes on and the box isn't seen to be empty. For words that no box shows, a yes lasts no longer than its card |
+| BG-03ad | The text of a waiting card is gone, and they say No, also at that moment, or that they do it themselves | A No doesn't send the background there to clear up. The card for doing it themselves shows the words, and their Done counts |
+| BG-03af | A look or a last step is over, and its own chat takes two seconds to be put away | A request of theirs that comes just then has the screen at once |
+| BG-04 | Theirs is being worked on, though not at the screen; then it asks them something | The background doesn't begin there, and reads behind their work. For a line they dictated the model isn't even asked. It begins with their answer, or once they are asked |
+| BG-04b | A task has the screen for a window of its own | Theirs has it at once. Without need of the screen, theirs doesn't hold the task up. Once it is over it has let go of the screen, though its own chat is still being put away |
+| BG-04c | Somebody is at the computer as it happens, or theirs is being worked on | The list says "Waiting for the computer", on the page and in the native views, also between its tries |
+| BG-04d | A look of another follow-up takes long; a card that they answer by doing it themselves | Neither counts as a request of theirs |
+| BG-04e | A card of theirs keeps the screen; two looks are due | The one that needs it is over at once, and the other gets its turn |
+| BG-04f | A follow-up has only news to tell, while theirs goes on | They hear it at once |
+| BG-04g | One waits in line for long | They hear once what it waits for. After a day it gives up and says so |
+| BG-04h | A card of another tool; the computer is switched off while one waits | It holds nobody up. Nothing that waited goes there |
+| BG-05, 05b, 05d | Both send the same words to the same window, to Copilot in Terminal, or to an app whose title is always the same | Whoever comes second hears of it once, before any card, looks whether it was this conversation, and only then sends or leaves it |
+| BG-05c | Other words; the same ones four minutes later | They go |
+| BG-05e | A line they dictated for Terminal had just gone there | Nothing is used up by hearing so. One that was there already counts as done |
+| BG-06b | Each is asked, or works, while the other is at it | The person's agent knows what the background does and in which app; the background knows what was asked for, and nothing of it afterwards |
+| BG-14b | The gate off | Whoever comes first has the screen, and neither reads of the other |
 
 ## The Mac that OpenOx unlocked packet LK (decision 0306; gate `OPENOX_MAC_UNLOCK`)
 

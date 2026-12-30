@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { awayMs, lockRetryMs, lockUnusedMs, lockWaitMs, nativeAppsEnabled, nativeWatchGuideEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled, webWatchTalkEnabled } from "./config";
+import { awayMs, computerOrderEnabled, lockRetryMs, lockUnusedMs, lockWaitMs, nativeAppsEnabled, nativeWatchGuideEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled, webWatchTalkEnabled } from "./config";
 import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
@@ -75,6 +75,8 @@ type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since
   handedBack?: boolean;
   frame(frame: Frame): void; notice(event: string, data: unknown): void; end(reason: EndReason): void };
 /** `device` (decision 0092): the device that took control, still named once it has let go. `locked` (decision 0306): OpenOx had it unlocked, and has locked it for whoever touched it. */
+/** How soon work beside a chat looks again whether the request it waits for is done. */
+export const servingRetryMs = 3_000;
 type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control"; device?: string; locked?: true } | { kind: "stopped"; by: "mac" | "off" | "person" };
 /** `home` (decision 0307): the chat that a hidden one works for, which is where its steps lead. */
 export type ChatLabel = { chat: string; mainChat: boolean; home?: number };
@@ -523,6 +525,9 @@ export class Computer {
   get controllers() { return [...new Set([...this.viewers.values()].filter(viewer => viewer.control).map(viewer => viewer.device.name))]; }
   /** The conversation whose agent task is using the Mac. */
   get agentConversation() { return this.task?.conversation; }
+  private usedApp?: string;
+  /** Decision 0308: the app that task has used last; undefined for a chat that doesn't have the computer. */
+  atScreen(conversation: number) { return this.task?.conversation === conversation ? this.usedApp ?? "" : undefined; }
 
   stoppedTask(conversation: number): AgentTask | null { return this.stoppedChats.get(conversation) ?? null; }
 
@@ -547,6 +552,7 @@ export class Computer {
       return this.task;
     }
     const stop = new AbortController();
+    this.usedApp = undefined;
     clearTimeout(this.relockTimer);
     this.task = { conversation, ...label, stopped: stop.signal, stop, state: { kind: "working" }, asking: 0, quietUntil: 0, usedAt: Date.now() };
     this.watching = setInterval(() => { if (!this.task) return; if (this.running(this.task.conversation)) this.lockUnused(this.task); else this.endAgent(); }, 500);
@@ -556,6 +562,9 @@ export class Computer {
     this.agentChanged();
     return this.task;
   }
+
+  /** Decision 0308: work beside the chats is over. Its own chat may take a moment to go, which keeps nobody from the computer. */
+  over(conversation: number) { if (this.task?.conversation === conversation) this.endAgent(); }
 
   turnStarted(conversation: number, byPerson: boolean) {
     if (byPerson) this.stoppedChats.delete(conversation);
@@ -607,30 +616,52 @@ export class Computer {
     // Someone watching something, or presenting, touches nothing.
     return data.watching === true ? 0 : finite(data.seconds) && data.seconds >= 0 ? Math.min(data.seconds * 1_000, Date.now() - this.controlledAt) : undefined;
   }
+  /** Decision 0308: whether anyone has used this app at the computer since then. An older Mac app only says when they used the computer, and a device in control may have been anywhere. */
+  async usedSince(app: string, since: number) {
+    if (this.controllers.length || this.controlledAt > since) return true;
+    const result = await this.command("idle", { app }, 3_000), data = result.ok && isObject(result.data) ? result.data : {}, seconds = finite(data.app) ? data.app : data.seconds;
+    return !finite(seconds) || Date.now() - seconds * 1_000 > since;
+  }
   /** 0 when nobody has used the computer for long enough, else how long until that may be so. */
   async awayIn(): Promise<number> {
     if (!this.bridge) return 0;
     // Work that has just ended uses it no longer, though its notice may still show for a moment.
     if (this.task && !this.running(this.task.conversation)) this.endAgent();
-    if (this.task && !this.background?.(this.task.conversation)) return awayMs();
+    if (this.task && !this.free && !this.background?.(this.task.conversation)) return awayMs();
+    if (this.serving) return servingRetryMs;
     const idle = await this.idle();
     return idle === undefined ? awayMs() : Math.max(0, awayMs() - idle);
   }
+  /** Decision 0308: a request of the person's is being worked on, which comes before what runs beside it. */
+  get serving() { return computerOrderEnabled() && this.host.profile.servingPerson().length > 0; }
+  /** Work that runs beside the chats, whether or not the person has let a step of its go on. */
+  beside?: (conversation: number) => boolean;
+  /** Whoever has the computer waits for the person's answer, on a card about the computer or about anything else. */
+  get asks() { return !!this.task && (this.task.asking > 0 || !!this.host.profile.pendingPrompt(this.task.conversation)); }
+  /** Nobody has the computer, or only work beside a chat that waits for an answer. */
+  get free() { return !this.task || computerOrderEnabled() && this.asks && this.beside?.(this.task.conversation) === true; }
+  /** A key, a click or a look is on its way to the computer. */
+  get acting() { return this.pending.size > 0; }
+  /** Decision 0308: what runs beside the chats lets go of the computer for what the person has asked for. */
+  makeRoom(conversation: number) { if (this.task?.conversation === conversation) this.giveBack(this.task, "agent"); }
   /** Decision 0296: the step under way is cancelled, OpenOx's notice goes and no card asks for the computer. */
-  private giveBack(task: AgentTask & { stop: AbortController }) {
+  private giveBack(task: AgentTask & { stop: AbortController }, to: "person" | "agent" = "person") {
     task.state = { kind: "stopped", by: "person" };
-    this.host.logs.info("computer", `background work gave the computer back conversation=${task.conversation}`);
+    this.host.logs.info("computer", `background work gave the computer back conversation=${task.conversation} to=${to}`);
     clearInterval(this.watching);
     this.task = null;
-    task.stop.abort("person");
+    task.stop.abort(to);
     this.clearGuide();
     this.sync();
     this.agentChanged();
+    // Decision 0308: nobody may take it for a while. What OpenOx unlocked doesn't stand open meanwhile.
+    if (to === "agent") this.relock();
   }
 
   recordAgent(conversation: number, app: AgentApp | null, action: string, label?: ChatLabel) {
     const task = label ?? (this.task?.conversation === conversation ? this.task : this.stoppedChats.get(conversation));
     if (!task) return;
+    if (app && this.task?.conversation === conversation) this.usedApp = app.name;
     this.actions.push({ at: new Date().toISOString(), conversation: task.home ?? conversation, ...labelOf(task), app: app && { name: app.name, bundleID: app.bundleID }, action });
     if (this.actions.length > 50) this.actions.shift();
     this.agentChanged();

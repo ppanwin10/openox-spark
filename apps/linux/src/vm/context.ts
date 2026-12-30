@@ -183,6 +183,7 @@ export interface VMModule {
   noCards?(conversationId: number): boolean;
   /** Decision 0307: what the agent of a chat has to know of the work beside it. */
   besideWork?(conversationId: number): BesideWork | undefined;
+  atScreen?(conversationId: number): string | undefined;
 }
 export type VMRoute = (request: Request, url: URL, parts: string[], owner?: string) => Promise<Response>;
 export type VMFactory = (context: VMContext) => VMModule | Promise<VMModule>;

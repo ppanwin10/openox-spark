@@ -10,8 +10,8 @@ import { blindStop, blindTask, canCheck, grantOf, permittedScope, publicReading,
 import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview, replyStart } from "../notifications";
 import { alwaysOnEnabled, assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, followThroughUntilDoneEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled, terminalProgressEnabled } from "../config";
-import { isDesktopKey } from "../computer";
-import { awayRetryMs, awayTellMs, backgroundAgentEnabled, busyRetryMs, defaultRunLimitMinutes, desktopProgressEnabled, finishedLineWindowMs, lastStepLimitMs, lookLimitMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routineLateMs, routinePatienceMs, routineRetryMs, routineSettingsEnabled, runLimitMsOverride, taskGrantsEnabled, unseenAgainMs, unseenTellMs, watchPreflightEnabled, watchPreflightRequested } from "../config";
+import { isDesktopKey, servingRetryMs } from "../computer";
+import { awayRetryMs, awayTellMs, backgroundAgentEnabled, busyRetryMs, computerOrderEnabled, defaultRunLimitMinutes, desktopProgressEnabled, finishedLineWindowMs, lastStepLimitMs, lookLimitMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routineLateMs, routinePatienceMs, routineRetryMs, routineSettingsEnabled, runLimitMsOverride, taskGrantsEnabled, unseenAgainMs, unseenTellMs, watchPreflightEnabled, watchPreflightRequested } from "../config";
 import { defaultRoutineTimes, parseTime, routineFields, routineId, routineKindOf, routineKinds, routineName, routinePrompt, routineReads, skippedNotice, skippedWhenLate, timeOf, validCity, type RoutineKind, type RoutineLanguage } from "./routines";
 import { askedInTerminal, desktopStatus, FollowThroughRuns, noticeBody, sameAskedStep, terminalCondition, terminalLine, terminalStatus, type AskedStep, type Blocker, type DesktopWatch, type FollowNotice, type TerminalView, type TerminalWatch } from "./follow-through";
 import { happenedNote, isMissing, holdsWords, lastStep, lastStepFailed, lineOf, lookRow, needsFront, titledBy, placeOf, refusal, unreadLine, unseenNote, whyUnseen, wholeComputer, type LookEnd, type Missing, type Sight, type Unseen, type Where } from "./looks";
@@ -194,6 +194,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   const follows = FollowThroughRuns.for(context.paths.state), beside = BesideRuns.for(context.paths.state);
   // Decision 0073: once the step asked for is used, it's gone from the follow-through, so a later final step asks as usual.
   const spend = async (id: string, token: string | undefined) => { await store.spendAsked(id, token); context.logs.info("schedules", `follow-through id=${id} asked step used`); };
+  const unspend = async (id: string, token: string | undefined, asked: AskedStep) => { await store.unspendAsked(id, token, asked); context.logs.info("schedules", `follow-through id=${id} asked step not used after all`); };
   /** Follow-through final steps under way in their chats, by schedule. */
   const finals = new Set<string>(), acting = new Set<string>();
   const samples = new Map<string, { sample: string; count: number; at: number }>();
@@ -231,6 +232,9 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   const tasks = () => store.list().filter(schedule => !ownFollowUp(schedule)), ownWork = () => store.list().filter(ownFollowUp);
   /** Follow-ups whose last look needed the computer itself, so the next one waits for it to be free before asking the model. */
   const needsComputer = new Set<string>();
+  /** Last steps that wait until nobody uses the computer. */
+  const standsBy = new Set<string>();
+  const standBy = (id: string, waits: boolean) => { if (standsBy.has(id) === waits) return; if (waits) standsBy.add(id); else standsBy.delete(id); context.emit({ type: "schedules" }); };
   /** Last steps given back because someone came to the computer (how long until the next try), and those whose chat heard they wait for it. */
   const held = new Map<string, number>();
   const found = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 200);
@@ -619,9 +623,12 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     ...desktopProgressEnabled() && schedule.followThrough?.desktopCheck ? { desktopCheck: schedule.followThrough.desktopCheck } : {},
   });
   const over = (schedule: Schedule) => phaseOf(schedule, Date.now()) === "ended";
+  /** Decision 0308: it is to do or to see something at the computer, and only waits until that is free. */
+  const waitsForComputer = (schedule: Schedule) => computerOrderEnabled() && live(schedule) && !schedule.followThrough?.blocked
+    && (standsBy.has(schedule.id) || beside.list().some(run => run.schedule === schedule.id && follows.get(run.worker)?.aside !== undefined) || schedule.state !== "running" && (needsComputer.has(schedule.id) || schedule.followThrough?.happened !== undefined));
   const row = (schedule: Schedule) => ({ id: schedule.id, name: schedule.name, prompt: schedule.prompt, recurrence: schedule.recurrence, summary: recurrenceSummary(schedule.recurrence), state: schedule.state,
     // Decision 0295: the lists show what is live; the rest is history, with when it ended.
-    phase: phaseOf(schedule, Date.now()), endedAt: over(schedule) ? endOf(schedule) : null,
+    phase: phaseOf(schedule, Date.now()), endedAt: over(schedule) ? endOf(schedule) : null, ...waitsForComputer(schedule) ? { waitsForComputer: true as const } : {},
     condition: schedule.condition, deadline: schedule.deadline,
     nextFireAt: nextCheck(schedule), lastRunAt: schedule.lastRunAt, lastOutcome: lastResult(schedule),
     lastError: schedule.lastOutcome?.kind === "failed" ? schedule.lastOutcome.message : null, conversationId: schedule.lastConversationId ?? schedule.conversationId,
@@ -947,7 +954,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   /** Decision 0307: nobody sees work beside a chat go on and on, so it has only so much time. What it waits for an answer doesn't count, and of any other gap (a computer that slept, or one that wasn't free before it could begin) no more than a moment, as in decision 0100. */
   function allowance(most: number) {
     let left = most, at = Date.now(), worker: number | undefined;
-    const spent = () => { const now = Date.now(); if (worker === undefined || !context.profile().pendingPrompt(worker)) left -= Math.min(Math.max(now - at, 0), 1_000); at = now; return left <= 0; };
+    const spent = () => { const now = Date.now(); if (worker === undefined || !context.profile().pendingPrompt(worker) && follows.get(worker)?.aside === undefined) left -= Math.min(Math.max(now - at, 0), 1_000); at = now; return left <= 0; };
     return { spent, /** The hidden chat it is kept for. */ of: (id: number) => { worker = id; } };
   }
   /** As long as a request of the person's own may work (decision 0100): a command of its may take half an hour. */
@@ -978,7 +985,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       }));
     return { now: mine.flatMap(schedule => {
       const run = working.get(schedule.id), waits = !run && live(schedule) && (finals.has(schedule.id) || schedule.followThrough?.happened !== undefined || schedule.followThrough?.front === true);
-      return run || waits ? [{ name: schedule.name, doing: found(schedule.prompt), ...run ? { since: run.since } : {} }] : [];
+      const screen = run && computerOrderEnabled() ? context.computer?.()?.atScreen(run.worker) : undefined;
+      return run || waits ? [{ name: schedule.name, doing: found(schedule.prompt), ...run ? { since: run.since } : {}, ...screen === undefined ? {} : { screen } }] : [];
     }), past: past.toSorted((a, b) => b.at - a.at).slice(0, besideLimits.all) };
   }
 
@@ -1047,6 +1055,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         { id: schedule.id, followUp: true, audit: { key: `follow:${schedule.id}:${chat}`, conversation: chat }, active: () => { const current = store.get(schedule.id); return !closed && current?.state === "running" && current.token === token; } }), title => { card = title; }, aimed ? lookLimitMs() : undefined);
     } finally {
       runs.delete(conversationId);
+      context.computer?.()?.over(conversationId);
       follows.end(conversationId, run);
       context.relayForget?.(conversationId);
       await profile.remove(conversationId).catch(log);
@@ -1166,7 +1175,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       if ((schedule.followThrough?.asked || schedule.followThrough?.front) && (ownFollowUp(schedule) || context.computer?.()?.readsInBackground)) {
         while (live()) {
           const wait = await computerFree(), barred = !!store.get(schedule.id)?.followThrough?.barred && blockerNow() === "locked";
-          if (!wait && !barred && (apart ? context.computer?.()?.agentConversation === undefined : !chatInUse())) break;
+          if (!wait && !barred && (apart ? context.computer?.()?.free !== false : !chatInUse())) break;
+          standBy(schedule.id, true);
           // It happened in time; doing it may take until they leave, for a day at most.
           await store.followUpdate(schedule.id, { happened }, token);
           await store.extend(schedule.id, token, until);
@@ -1174,6 +1184,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
           if (Date.now() >= until - 60_000) return await inUse();
           await Bun.sleep(Math.max(1_000, Math.min(barred ? 15_000 : wait, 15_000, awayRetryMs())));
         }
+        standBy(schedule.id, false);
       }
       if (!live()) return;
       follow();
@@ -1191,7 +1202,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       if (looked) await store.followUpdate(schedule.id, { found: saw }, token);
       await store.finishing(schedule.id, token, true);
       acting.add(schedule.id);
-      const about = apart ? besideIntent(await profile.brief(chat), false) : "";
+      const brief = apart ? await profile.brief(chat) : undefined, about = apart ? besideIntent(brief, false) : "";
       if (apart) { opened = await openBeside(schedule, live); time.of(opened.id); }
       const place = opened?.id ?? chat;
       await profile.markOutside(place);
@@ -1203,11 +1214,19 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       // One that may have more to do than to say so goes on, and they hear meanwhile that it happened. Beside the chat the time of the other is kept above, without what it waits for them.
       const clock = !looked || only && apart ? undefined : setTimeout(only ? () => { late = true; void profile.stop(place).catch(log); }
         : () => { if (!store.get(schedule.id)?.followThrough?.told) void store.followUpdate(schedule.id, { told: true }, token).then(() => tell(schedule, { kind: "blocked", reason: "busy", ...happenedNote(saw, lastStep.going) })).catch(log); }, lastStepLimitMs());
-      try { result = await context.continueChat!(place, about + finalIntent(schedule, evidence, asked, context.computer?.()?.readsInBackground === true, apart), { title: schedule.name }); }
-      finally { clearTimeout(clock); follows.end(place, run); }
+      // Decision 0308: in line for the computer they hear once what it waits for, and after a day it gives up.
+      let gaveUp = false;
+      const line = setInterval(() => {
+        if (run.aside === undefined) return;
+        if (Date.now() >= until - 60_000) { gaveUp = true; void profile.stop(place).catch(log); }
+        else if (Date.now() - run.aside >= awayTellMs()) void waiting({ kind: "blocked", reason: "inUse", ...happenedNote(saw, lastStep.inUse) }).catch(log);
+      }, 1_000);
+      try { result = await context.continueChat!(place, about + finalIntent(schedule, evidence, asked, context.computer?.()?.readsInBackground === true, apart), { title: schedule.name }); await run.clearing; }
+      finally { clearTimeout(clock); clearInterval(line); if (apart) context.computer?.()?.over(place); follows.end(place, run); }
       // Decision 0296: what was done or on its way at the computer would be done twice by another try, so whatever cut it short, it isn't begun again by itself.
       const begun = run.sent ? "sent" as const : run.acted || run.onItsWay || run.typed !== undefined ? "partly" as const : undefined;
       const cutShort = async (message: string, final = false) => { reached = begun; await fell(message, final || !!begun); };
+      if (gaveUp && mine()) return begun ? await cutShort(stayedInUse, true) : await inUse();
       // One that has finished has, however late.
       if (result.outcome !== "completed" && opened && time.spent() && mine()) return await cutShort("it took too long", true);
       if (!mine()) return;
@@ -1247,6 +1266,21 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       if (result.outcome === "cancelled") { outcome = { kind: "cancelled" }; return; }
       // Only a look was refused, and nothing was left to do at the computer: then it has said what there was to say.
       const needed = !!asked || ownFollowUp(schedule) || run.stepRefused === true;
+      // Decision 0308: what it had typed was taken out as it wrote its last words, so what it says of that isn't so. It is done again; where more had been done before, which another try would do twice, they get what it says, and hear that.
+      if (run.words === "out" && result.outcome === "completed") {
+        if (begun || run.did) {
+          const text = `${quiet(result) ? saw : result.text!.trim()}\n\n${brief?.language === "zh" ? "另外，我输入的文字又清掉了，因为当时电脑要先做别的事。它没有发出去。" : "The text I had typed was taken out again, because the computer was needed for something else. It wasn’t sent."}`;
+          await say(schedule, text);
+          heard = { told: true, said: text }; over = true;
+          outcome = { kind: "succeeded", ...ownFollowUp(schedule) ? { note: found(evidence) } : {} };
+          return;
+        }
+        await store.followUpdate(schedule.id, { happened, ...asked || desktop ? {} : { front: true, found: evidence.slice(0, 1_000) } }, token);
+        await store.extend(schedule.id, token, until);
+        held.set(schedule.id, servingRetryMs);
+        outcome = { kind: "succeeded", note: found(evidence) };
+        return;
+      }
       if (run.inUse !== undefined && !run.sent && !said && needed) {
         if (Date.now() >= until - 60_000) return await inUse();
         // The reply has said what happened, so a last step that turned out to need the computer waits for it without another word.
@@ -1272,7 +1306,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         outcome = { kind: "succeeded" };
         return;
       }
-      if (run.terminal && !run.terminal.sent && result.outcome === "completed") {
+      if (run.terminal && !run.terminal.sent && !run.already && result.outcome === "completed") {
         outcome = { kind: "cancelled" };
         // Decision 0300: that it happened is said, whatever became of the line. One that brought another app forward may well have been sent.
         const unsure = run.sent === true || run.terminal.uncertainInput === true;
@@ -1369,7 +1403,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         if (notifies) await say(schedule, text, `task-${schedule.id}`);
         if (apart) came.set(schedule.id, { told: notifies, said: text });
         return { kind: "succeeded", ...note ? { note } : {} };
-      } finally { follows.end(worker, run); }
+      } finally { context.computer?.()?.over(worker); follows.end(worker, run); }
     } catch (error) {
       if (job.reason) return { kind: "failed", message: job.reason, retryCheck: true };
       if (!closed && orphaned(schedule)) return chatMissing;
@@ -1945,6 +1979,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       beforeFunction: async (call: FunctionCall) => {
         const follow = follows.get(call.conversationId);
         if (follow?.task) return follow.task.before(call);
+        if (follow?.phase === "final" && !call.name.startsWith("ox.computer.") && !call.name.startsWith("ox.user.") && (!reads.has(call.name) || call.name === "ox.service.invoke")) follow.did = true;
         if (follow?.own && follow.phase === "check") {
           if (reads.has(call.name) || call.name === "ox.followUp.finish" || call.name.startsWith("ox.user.")) return keepsPrivate(follow, call);
           throw new OxError("permission_denied", "A look only reads, so nothing was done.", "Say what you found with ox.followUp.finish; the last step is done in the user's chat.");
@@ -2210,7 +2245,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       closed = false;
       // After a reset the numbers of chats begin again.
       gone.clear();
-      follows.spent = spend;
+      Object.assign(follows, { spent: spend, unspent: unspend });
       try {
         await store.load();
         if (taskGrantsEnabled()) { await permissions.load(); unwatchPermissions = watchPermissions(); }
@@ -2243,7 +2278,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     close: async () => {
       closed = true;
       if (active?.job) cancelJob(active.id);
-      if (follows.spent === spend) follows.spent = undefined;
+      if (follows.spent === spend) follows.spent = follows.unspent = undefined;
       unwatch?.();
       unwatchPermissions?.();
       if (timer) clearTimeout(timer);

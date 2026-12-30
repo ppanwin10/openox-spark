@@ -6,7 +6,7 @@ import IOKit.pwr_mgt
 /// each of those events and again when asked, and an event at the moment of OpenOx's own isn't taken for the person's.
 nonisolated struct InputClock {
     private var own = Date.distantPast
-    private var seen = Date.distantPast
+    private(set) var seen = Date.distantPast
 
     /// `last`: when the system last saw an event, whoever made it.
     mutating func saw(_ last: Date) {
@@ -22,6 +22,29 @@ nonisolated struct InputClock {
         saw(last)
         return max(0, now.timeIntervalSince(seen))
     }
+}
+
+/// Decision 0308: when someone last used each app, as far as the one in front every two seconds tells. It stays in memory, and the Host asks about one app at a time.
+nonisolated struct AppUse {
+    private let since: Date
+    private var used: [String: Date] = [:]
+    private var opened: [String: Date] = [:]
+    private var looked = Date.distantPast
+
+    init(since: Date) { self.since = since }
+
+    /// OpenOx brings this app forward: what was pressed before that wasn't meant for it.
+    mutating func opens(_ app: String, now: Date) { opened[app] = now }
+
+    /// `front`: the app in front now; `last`: when someone last pressed or clicked anything.
+    mutating func saw(_ front: String?, last: Date, now: Date) {
+        defer { looked = now }
+        guard let front, last > looked, last > opened[front] ?? .distantPast else { return }
+        used[front] = last
+    }
+
+    /// Seconds since someone used it, or since this began to look.
+    func ago(_ app: String, now: Date) -> TimeInterval { max(0, now.timeIntervalSince(used[app] ?? since)) }
 }
 
 /// Decision 0306: a Mac that OpenOx unlocked: since when it is open, whether it is locked for whoever touches it (`guarded`, which the Host asks for), and whether someone has.
@@ -56,6 +79,7 @@ nonisolated struct OpenMac {
 nonisolated enum PersonInput {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var clock = InputClock()
+    nonisolated(unsafe) private static var apps = AppUse(since: Date())
 
     private static func lastEvent() -> Date {
         Date(timeIntervalSinceNow: -CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!))
@@ -69,6 +93,26 @@ nonisolated enum PersonInput {
     static func idleSeconds() -> TimeInterval {
         let last = lastEvent()
         return lock.withLock { clock.idle(last, now: Date()) }
+    }
+
+    /// Which app someone is using now, if anyone is.
+    static func noteFront() {
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, last = lastEvent(), now = Date()
+        lock.withLock {
+            clock.saw(last)
+            apps.saw(front, last: clock.seen, now: now)
+        }
+    }
+
+    static func willOpen(_ app: String?) {
+        guard let app else { return }
+        noteFront()
+        lock.withLock { apps.opens(app, now: Date()) }
+    }
+
+    static func secondsSince(used app: String) -> TimeInterval {
+        noteFront()
+        return lock.withLock { apps.ago(app, now: Date()) }
     }
 
     /// Someone may be watching or presenting without touching anything: the app in front keeps the display on.

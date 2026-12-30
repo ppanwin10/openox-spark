@@ -52,7 +52,7 @@ export function taskWhen(task: ScheduledTask) {
 /** Shorter time for list rows: the next time it runs, or where a task that isn't live stands. */
 export function taskNext(task: ScheduledTask) {
   if (task.kind === "schedule" && taskPhase(task.schedule) !== "live") return taskPhase(task.schedule) === "paused" ? `${taskStanding(task.schedule)} · ${taskWhen(task)}` : taskPastText(task.schedule);
-  if (task.kind === "schedule" && task.schedule.state === "running") return taskStanding(task.schedule);
+  if (task.kind === "schedule" && (task.schedule.state === "running" || task.schedule.waitsForComputer)) return taskStanding(task.schedule);
   const at = task.kind === "reminder" ? millis(task.todo.dueAt) : millis(task.schedule.nextFireAt);
   if (at === null) return taskWhen(task);
   const zone = zoneOf(task), year = new Date().getFullYear() === new Date(at).getFullYear();

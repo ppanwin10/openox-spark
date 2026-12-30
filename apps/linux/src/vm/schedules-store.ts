@@ -643,6 +643,16 @@ export class ScheduleStore {
     });
   }
 
+  /** Decision 0308: its key was held back before it went out, so the step is still to be done, as long as the same final step has the follow-through. */
+  unspendAsked(id: string, token: string | undefined, asked: AskedStep) {
+    return this.mutate(async schedules => {
+      const schedule = schedules.find(entry => entry.id === id);
+      if (!schedule?.followThrough?.finishing || schedule.followThrough.terminalApproval || !token || schedule.token !== token) return;
+      schedule.followThrough.asked = asked;
+      await this.save(schedules);
+    });
+  }
+
   /** Decision 0073: a new wait in `chat` names `asked`; the chat's other follow-throughs with that step give it up, so resuming, renewing or enabling one
    * later can't do it again without asking. */
   dropAsked(chat: number, asked: AskedStep) {

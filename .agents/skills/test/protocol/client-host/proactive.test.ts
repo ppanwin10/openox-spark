@@ -365,7 +365,7 @@ test("PM-07 a Main chat in use makes the note wait and try again, not fail; it i
     await f.json(`/api/conversations/${main.id}/messages`, "POST", { text: "Tell me a long story" });
     await f.until(() => mainChat(f), value => !!value?.busy);
     await runNow(f);
-    const gaveUp = await f.until(async () => ({ row: await note(f), told: (await notices(f)).filter(item => item.tag === "routine-morning-note") }), value => value.told.length > 0);
+    const gaveUp = await f.until(async () => { const told = (await notices(f)).filter(item => item.tag === "routine-morning-note"); return { row: await note(f), told }; }, value => value.told.length > 0);
     expect(gaveUp.row).toMatchObject({ lastRunAt: null, lastOutcome: null, enabled: true, waiting: false });
     expect(gaveUp.row.nextFireAt).toBeGreaterThan(Date.now());
     expect(gaveUp.row.nextFireAt).toBe(turned.nextFireAt);

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
-import { callTool, newChat, useModel, view, type Model, type Wire } from "./fixtures/held-model";
+import { callTool, newChat, textOf, useModel, view, type Model, type Wire } from "./fixtures/held-model";
 import { lastUser, macApp, parsed, say, sinceUser, turn, words, type Step } from "./fixtures/agent-turns";
 import { desk, finish, looks, ownOf, run, start, writing } from "./fixtures/looks";
 
@@ -14,9 +14,9 @@ const wait = (name: string, zh: boolean): Step => ({ name: "ox_schedule_create",
 const panel = async (page: Awaited<ReturnType<Fixture["open"]>>) => { const close = page.getByTestId("muse-agent-close"); if (await close.waitFor({ timeout: 1_500 }).then(() => false, () => true)) await page.getByTestId("agent-presence-avatar").click(); };
 const isWait = (request: { messages: Wire[] }) => lastUser(request).includes("Follow-through: do this now for the user");
 const go: Step[] = [{ name: "ox_computer_open_app", args: { app: "GitHub Copilot" } }, { name: "ox_computer_observe", args: { screenshot: false } }, { name: "ox_computer_act", args: { action: "type", text: "Go" } }, { name: "ox_computer_act", args: { action: "press", key: "Enter", commits: 'Send "Go" to GitHub Copilot' } }];
-/** The look finds it done; the last step sends Go, which asks. */
+/** The look finds it done; the last step sends Go, which asks. Told that the computer was needed in between, it begins again. */
 const sends = (model: Model, said: string, answers: (text: string) => Response | undefined) => { model.plan = request => {
-  const text = lastUser(request), done = sinceUser(request);
+  const text = lastUser(request), all = sinceUser(request), done = all.slice(all.findLastIndex(message => /in between/.test(textOf(message.content))) + 1);
   if (text.includes("quiet follow-through check")) return done.length ? say("Done.") : callTool("execute", { purpose: "Met", source: 'return await ox.schedule.complete({ purpose: "Condition met" });' });
   if (!isWait(request)) return answers(text);
   return go[done.length] ? callTool(go[done.length]!.name, { purpose: "Send it", ...go[done.length]!.args }) : say(said);
@@ -129,6 +129,55 @@ test("BG-32 while a task works beside the chat, the panel lists it as running an
     }
   }, gates, { browser: true, name: "background-page" });
 }, 90_000);
+
+test("BG-04c a task that only waits for a free computer says so in the panel, not when it looks next or that it runs", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await macApp(f);
+    for (const look of styles) {
+      const chat = await newChat(f), zh = look.phone, waits = zh ? "等电脑空下来" : "Waiting for the computer", saved = async (id: string) => (await f.json<any>("/api/schedules")).schedules.find((task: any) => task.id === id);
+      // Somebody is at the computer as it happens, or a request of theirs is being worked on in another chat.
+      mac.idle = zh ? 600 : 0; mac.draft = ""; mac.app = { name: "Terminal", bundleID: "com.apple.Terminal", pid: 202 };
+      const id = await made(f, model, chat, wait(zh ? "发给 Copilot" : "Tell Copilot", zh), zh), answer = writing("从前有一座山。");
+      sends(model, zh ? "已经发给 Copilot 了。" : "Copilot has your message.", text => text.includes("讲个故事") ? answer.reply : undefined);
+      const plan = model.plan!, slow = writing("");
+      if (zh) model.plan = request => isWait(request) && sinceUser(request).length === 2 ? slow.reply : plan(request);
+      expect((await saved(id)).waitsForComputer).toBeUndefined();
+      await run(f, id);
+      const page = await f.open(look.phone ? f.phone : f.mac, look.width, { ...look.options, hash: `#/c/${chat}` });
+      await page.getByTestId("composer-input").waitFor();
+      await panel(page);
+      const row = page.getByTestId(`muse-task-${id}`), count = page.getByTestId("muse-task-count"), says = async () => (await row.innerText()).replace(/\s+/g, " ").trim();
+      await count.waitFor();
+      if (await count.getAttribute("aria-expanded") === "false") await count.click();
+      await row.waitFor();
+      if (zh) {
+        // It is at work there. Then they ask for something, and it stands aside.
+        expect(await f.until(says, text => text.endsWith("正在运行"))).toEndWith("正在运行");
+        await f.until(async () => mac.did("observe").length, count => count > 1);
+        await f.json(`/api/conversations/${await newChat(f)}/messages`, "POST", { text: "讲个故事。" });
+        await f.until(async () => model.requests.some(request => lastUser(request).includes("讲个故事")), value => value);
+        await Bun.sleep(1_000);
+        slow.send(await callTool("ox_computer_act", { purpose: "Send it", ...go[2]!.args }).arrayBuffer());
+        model.plan = plan;
+      }
+      expect(await f.until(says, text => text.endsWith(waits))).toEndWith(waits);
+      // And goes on saying so: until its next try, and as it tries again.
+      if (!zh) { expect((await saved(id)).state).toBe("active"); await run(f, id); await f.until(async () => (await saved(id)).state, state => state === "running"); }
+      await Bun.sleep(1_500);
+      expect([(await saved(id)).state, (await says()).endsWith(waits)]).toEqual(["running", true]);
+      expect((await saved(id)).waitsForComputer).toBe(true);
+      await shot(page, `background-waits-${look.name}`);
+      if (zh) answer.end(); else mac.idle = 600;
+      await f.until(() => view(f, chat), value => !!value.background);
+      expect(await f.until(async () => (await row.innerText()).includes(waits), value => !value)).toBe(false);
+      expect((await saved(id)).waitsForComputer).toBeUndefined();
+      await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: (await view(f, chat)).background[0].block.kind.promptId, answer: "Approve once" });
+      await f.until(() => saved(id), task => task.phase !== "live");
+      await page.context().close();
+      model.plan = undefined;
+    }
+  }, { ...gates, OPENOX_AWAY_MS: "3000", OPENOX_AWAY_RETRY_MS: "60000" }, { browser: true, name: "background-page" });
+}, 120_000);
 
 test("BG-33 a message of the background is one of the agent's: it can be quoted, reacted to and copied, the quote leads back to it, and the main agent gets both", async () => {
   await fixture(async f => {

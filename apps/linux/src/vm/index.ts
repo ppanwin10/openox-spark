@@ -83,6 +83,7 @@ export async function createVM(context: VMContext, factories: readonly VMFactory
     ...(modules.some(module => module.transientImages) ? { transientImages: (id: number) => modules.flatMap(module => module.transientImages?.(id) ?? []) } : {}),
     ...(modules.some(module => module.hiddenFunctions) ? { hiddenFunctions: (id?: number) => modules.flatMap(module => module.hiddenFunctions?.(id) ?? []) } : {}),
     noCards: id => modules.some(module => module.noCards?.(id) === true),
+    ...modules.some(module => module.atScreen) ? { atScreen: (id: number) => modules.map(module => module.atScreen?.(id)).find(app => app !== undefined) } : {},
     ...modules.some(module => module.besideWork) ? { besideWork: (id: number) => modules.map(module => module.besideWork?.(id)).find(Boolean) } : {},
     skills: async () => (await Promise.all(modules.map(module => module.skills?.() ?? Promise.resolve([])))).flat(),
     disabledSkills: () => new Set(modules.flatMap(module => [...module.disabledSkills?.() ?? []])),

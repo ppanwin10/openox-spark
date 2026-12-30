@@ -92,7 +92,7 @@ export function desktopStatus(watch: DesktopWatch, reply: string): DesktopCheck[
  * `onItsWay`: a step the Mac hasn't answered yet, so it may or may not have happened. `consented`: the person answered its card, so they are there and it needn't wait for them to leave.
  * `unlockAsked`: it showed the card to unlock the Mac. `stepRefused`: what was refused while they used the computer was a step, not a look. `acted`: how far a last step nobody named word for word has come.
  * `sources`: where a look has read something that isn't public: "here" (this computer, its files, chats and connectors) or the site a browser page was on. */
-type Run = { schedule: string; chat: number; phase: "check" | "final"; aimed?: true; where?: Where; titled?: boolean; bundleID?: string; own?: true; looked?: boolean; ending?: { tell: boolean; found: string }; inUse?: number; sent?: true; onItsWay?: "typing" | "sending" | "acting"; consented?: true; unlockAsked?: true; stepRefused?: true; acted?: "typed" | "partway"; sources?: Set<string>; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
+type Run = { schedule: string; chat: number; phase: "check" | "final"; aimed?: true; where?: Where; titled?: boolean; bundleID?: string; own?: true; looked?: boolean; ending?: { tell: boolean; found: string }; inUse?: number; /** Decision 0308: since when it waits in the middle of its work for its turn at the computer. */ aside?: number; /** What became of the words it had typed and not sent as it let go of the computer, until it has heard of it: taken out again, or not certain. */ words?: "out" | "unsure"; /** Until this, its words are being taken out. */ clearing?: Promise<void>; /** It has called something that does more than look, other than at the computer. */ did?: true; /** Exactly what it was to send had just gone out for the person's own request. */ already?: boolean; sent?: true; onItsWay?: "typing" | "sending" | "acting"; consented?: true; unlockAsked?: true; stepRefused?: true; acted?: "typed" | "partway"; sources?: Set<string>; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
   token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean; terminal?: TerminalWatch; desktop?: DesktopWatch; task?: TaskRun };
 type Named = { name: string; bundleID?: string | null };
 // Spaces at either end of a terminal line don't change the command.
@@ -184,6 +184,17 @@ export class FollowThroughRuns {
     else if (into !== undefined && into !== run.into) run.askedDone = true;
     else run.typed += text;
   }
+  /** Decision 0308: what it had typed couldn't be taken out, or didn't stand there any more. */
+  unsureOfWords(conversation: number) { const run = this.runs.get(conversation); if (run) run.words = "unsure"; }
+  /** Decision 0308: what it had typed has been taken out again, so nothing of its step is done. */
+  tookBack(conversation: number) {
+    const run = this.runs.get(conversation);
+    if (run) { run.typed = run.into = undefined; if (run.acted === "typed") run.acted = undefined; run.askedDone = run.sent === true; run.words = "out"; }
+  }
+  /** Decision 0308: whether what it was to send had gone out already. Once it has sent it itself, that no longer matters. */
+  wentAlready(conversation: number, already: boolean) { const run = this.runs.get(conversation); if (run) run.already = already; }
+  /** What it has yet to hear of that; from now on it has. */
+  tellsOfWords(conversation: number) { const run = this.runs.get(conversation), words = run?.words; if (run) run.words = undefined; return words; }
   /** Whether this key sends the text they asked for, right after exactly that was typed there: whatever let it through. */
   askedFor(conversation: number, app: Named, key: string) {
     const run = this.runs.get(conversation);
@@ -203,6 +214,14 @@ export class FollowThroughRuns {
     run.askedDone = true;
     try { await this.spent(run.schedule, run.token); } catch { return false; }
     return true;
+  }
+  /** Decision 0308: gives that use back, where the key was held back before it went out. Set by the schedules module as well. */
+  unspent?: (schedule: string, token: string | undefined, asked: AskedStep) => Promise<void>;
+  async heldBack(conversation: number, asked: boolean) {
+    const run = this.runs.get(conversation);
+    if (!run) return;
+    run.onItsWay = undefined;
+    if (asked && run.asked) try { await this.unspent?.(run.schedule, run.token, run.asked); } catch {}
   }
   /** The Mac answered this run after all: an earlier busy Mac, or a blocker this call checked (the lock, the bridge, the switch, and the
    * permission it needs), no longer holds the follow-through back. */

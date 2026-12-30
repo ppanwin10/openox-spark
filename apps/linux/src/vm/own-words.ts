@@ -25,18 +25,30 @@ const same = ({ value = "", letters }: Field, typed: string) => {
 export class OwnWords {
   /** By the app. */
   private readonly typed = new Map<number, { now: Moment; at: number; fields: Map<string, string[]>; last: string }>();
+  /** Decision 0308: what a chat has typed in an app that doesn't say where the keyboard is, and not sent. */
+  private readonly unseen = new Map<number, { chat: number; text: string }>();
   /** What one chat has typed isn't another one's to send. */
-  private of(pid: number, chat: number) { const typed = this.typed.get(pid); return typed?.now.chat === chat && Date.now() - typed.at < 600_000 ? typed : undefined; }
+  private of(pid: number, chat: number, always = false) { const typed = this.typed.get(pid); return typed?.now.chat === chat && (always || Date.now() - typed.at < 600_000) ? typed : undefined; }
+  /** Decision 0308: the app in which this chat has typed something that hasn't gone out yet, however long ago. What it looks for isn't a message. */
+  unsent(chat: number) {
+    for (const [pid, { now, fields }] of this.typed) if (now.chat === chat && [...fields].some(([where, pieces]) => !where.startsWith("AXSearchField") && !search.test(where) && pieces.some(bare))) return pid;
+    return [...this.unseen].find(([, by]) => by.chat === chat)?.[0];
+  }
+  /** What it has typed last into one box there. */
+  words(chat: number, pid: number) { const typed = this.of(pid, chat), blind = this.unseen.get(pid); return typed?.fields.get(typed.last)?.join("") ?? (blind?.chat === chat ? blind.text : undefined); }
   /** The person has said no: to what stands in this app, or by stopping this chat to all it has typed. */
-  forget(where: { pid: number } | { chat: number }) { for (const [pid, { now }] of this.typed) if ("pid" in where ? pid === where.pid : now.chat === where.chat) this.typed.delete(pid); }
+  forget(where: { pid: number } | { chat: number }) {
+    for (const [pid, { now }] of this.typed) if ("pid" in where ? pid === where.pid : now.chat === where.chat) this.typed.delete(pid);
+    for (const [pid, by] of this.unseen) if ("pid" in where ? pid === where.pid : by.chat === where.chat) this.unseen.delete(pid);
+  }
 
   /** After a step. `focus`: the control that has the keyboard now, which is where the words went. */
   note(pid: number, now: Moment, step: { action: string; key: string; text: string; sent: boolean }, focus: Control | undefined) {
     const before = this.of(pid, now.chat);
-    if (step.sent) { this.typed.delete(pid); return; }
+    if (step.sent) { this.typed.delete(pid); this.unseen.delete(pid); return; }
     if (step.action === "type") {
       this.typed.delete(pid);
-      if (!focus) return;
+      if (!focus) { const blind = this.unseen.get(pid); this.unseen.set(pid, { chat: now.chat, text: `${blind?.chat === now.chat ? blind.text : ""}${step.text}` }); return; }
       const fields = before?.fields ?? new Map<string, string[]>(), last = keyOf(focus);
       fields.set(last, [...fields.get(last) ?? [], step.text]);
       this.typed.set(pid, { now, at: Date.now(), fields, last });
@@ -50,9 +62,9 @@ export class OwnWords {
 
   /** Whether this step sends the assistant's own words and nothing else. `one`: Return sends what the control with the focus holds, which is then the only field. A button may send what any box beside it holds, and another key what any
    * of the window does; `fields` are those.
-   * That someone has used the computer since changes nothing about words that still stand there alone. Undefined where nothing stands there that could be sent. */
-  judge(pid: number, now: Moment, fields: Field[], one: boolean): Judged | undefined {
-    const typed = this.of(pid, now.chat), boxes = one ? fields.slice(0, 1) : fields.filter(field => !search.test(field.label));
+   * That someone has used the computer since changes nothing about words that still stand there alone. Undefined where nothing stands there that could be sent. `always`: not to send them but to take them out, so it doesn't matter when they were typed. */
+  judge(pid: number, now: Moment, fields: Field[], one: boolean, always = false): Judged | undefined {
+    const typed = this.of(pid, now.chat, always), boxes = one ? fields.slice(0, 1) : fields.filter(field => !search.test(field.label));
     const filled = boxes.filter(field => bare(field.value ?? "")), own = [...typed?.fields.values() ?? []].flatMap(endings);
     // It has typed there in this turn, nobody else was at the computer, and nothing of it is to be seen.
     if (!filled.length) return !boxes.length || typed?.now.turn === now.turn && typed.now.epoch === now.epoch && own.some(bare) ? "unreadable" : undefined;

@@ -1,8 +1,8 @@
 import { contentRevision, OxError, windowImageAction, type FunctionCall, type PromptAnswer, type PromptRequest, type TransientImage } from "@openox/agent/linux";
 import { localDeviceID } from "../auth";
 import { holdsWords, isTabName, windowText } from "./looks";
-import { awayMs, awayRetryMs, clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
-import { isDesktopKey, type AgentTask, type ChatLabel, type CommandResult, type Computer } from "../computer";
+import { awayMs, awayRetryMs, clearStatusEnabled, computerOrderEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
+import { isDesktopKey, servingRetryMs, type AgentTask, type ChatLabel, type CommandResult, type Computer } from "../computer";
 import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerHealthEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled, taskGrantsEnabled, terminalProgressEnabled, visibleTerminalEnabled, watchPreflightEnabled, windowViewEnabled, windowViewRequested } from "../config";
 import { existsSync } from "node:fs";
 import { realpath, unlink } from "node:fs/promises";
@@ -19,7 +19,7 @@ import { alsoRuns, calledIn, effectOf, leftBy, partsIn, runsProjectCode, type Re
 import { fromBang, fromHistory, onlyAnswers, risky, weighty } from "./terminal-lines";
 import { shellAt, shells } from "./terminal-place";
 import { isMail } from "./mail-programs";
-import { endings, OwnWords, type Judged, type Moment } from "./own-words";
+import { endings, bare, OwnWords, type Judged, type Moment } from "./own-words";
 import { agentPrograms, boxIn, holds, isMessage, programIn, programName, sendKeys, sendsIn, saysProgram, showsAnother, titleEnd, type Program } from "./terminal-programs";
 import { afterPrompt, afterShell, asksHere, atPrompt, heldLine, isTerminalName, joinsDraft, questionOf, shellLine } from "./terminal-screen";
 import { acceptsImages } from "./web/attach";
@@ -189,6 +189,8 @@ const settingsBrowse = new Set(["AXRow", "AXCell", "AXOutline", "AXList", "AXTab
 const settingsFields = new Set(["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]);
 // Controls an arrow key changes (a slider, a stepper, a choice among buttons).
 const textFields = new Set(["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]);
+/** Keys that only change what is being written, where the keyboard is in a box. */
+const edits = /^(?:ControlOrMeta\+a|Control\+u|Backspace|Delete|(?:Shift|Alt|Option)\+Enter)$/;
 const valueControls = new Set(["AXSlider", "AXIncrementor", "AXStepper", "AXRadioButton", "AXRadioGroup", "AXComboBox", "AXPopUpButton", "AXMenuButton", "AXValueIndicator",
   "AXColorWell", "AXDateField", "AXTimeField"]);
 const settingsKeys = new Set(["Tab", "Shift+Tab", "Escape", "ControlOrMeta+f", "ControlOrMeta+[", "ControlOrMeta+]", "ControlOrMeta+w", "ControlOrMeta+q", "ControlOrMeta+h",
@@ -503,10 +505,10 @@ export const computerUseModule: VMFactory = context => {
     if (need === "screen" ? !state.screen : !state.accessibility) throw problem(need === "screen" ? "no_screen" : "no_accessibility", op);
   };
   /** Decision 0296: background work never asks for the computer: it lets go, and tries again once nobody is using it. */
-  const leave = (call: FunctionCall, wait: number, message: string): never => {
+  const leave = (call: FunctionCall, wait: number, message: string, soon = false): never => {
     // A check only looks, whichever way it tried.
     const run = follows.get(call.conversationId), look = call.name === "ox.computer.observe" || run?.phase === "check", last = run?.phase === "final" && !run.asked, behind = "An app's window can still be read with ox.computer.observe and app.";
-    follows.inUse(call.conversationId, Math.max(wait, awayRetryMs()), look);
+    follows.inUse(call.conversationId, soon ? wait : Math.max(wait, awayRetryMs()), look);
     forget(call.conversationId);
     throw new OxError("unavailable", message, last && run.own ? `${behind} The step isn't tried again: say what happened and what is left, so that the user can tell you to go on.`
       : last && look ? `${behind} If something is left to do at the computer, call ox.computer.open_app for it now, though it will be refused: Ox then does it once nobody is using it. Otherwise only say what happened.`
@@ -517,12 +519,150 @@ export const computerUseModule: VMFactory = context => {
   const whenAway = async (call: FunctionCall, computer: Computer) => {
     const run = follows.get(call.conversationId);
     if (!run || !background(call.conversationId) || !computer.desktop.bridge) return;
+    if (computer.serving) {
+      const typed = computer.agentConversation === call.conversationId && unsent(call.conversationId) !== undefined;
+      // One that has typed something may send it first, if that comes at once.
+      if (!typed || call.name !== "ox.computer.act" || call.args.action === "type") {
+        if (typed) await call.untimed(() => takeOut(call, computer, call.conversationId));
+        await standAside(call, computer);
+      }
+    }
     const idle = await computer.idle();
     if (idle === undefined ? !run.own : idle >= awayMs()) return;
     log(call, "left", null, ` idle=${idle === undefined ? "unknown" : Math.round(idle / 1_000)}`);
     leave(call, awayMs() - (idle ?? 0), `Someone is using ${host}, so nothing was done there.`);
   };
-  const halted = async (call: FunctionCall, task: AgentTask): Promise<Interrupted> => {
+  /** What runs beside the chats, also when the person has let its step go on, or it has a window of its own. */
+  const besideThem = (id: number) => { const run = follows.get(id); return !!run && run.chat !== id; };
+  /** Whether a request of the person's has the computer, or is being worked on and may need it. */
+  const theirTurn = (call: FunctionCall, computer: Computer) => computer.serving || computer.heldFrom(call.conversationId) !== undefined && !besideThem(computer.agentConversation!);
+  /** An empty box would look to it as if its message had gone out, so it hears what became of its words. */
+  const inBetween = (words?: "out" | "unsure") => new OxError("conflict", `${host} was needed for something else in between, so nothing was done just now.${words === "out" ? " The text you had typed was taken out again. It wasn't sent." : words ? " It isn't certain what became of the text you had typed: it may still stand there, or have gone out." : ""}`,
+    `Another app may be in front. Open the one you were using, look, and go on from where you were.${words === "unsure" ? " Don't type the text again before you know which it is." : ""}`);
+  /** Waits in line, as long as it takes, which isn't working time. Whether it had to. */
+  const inLine = async (call: FunctionCall, waits: () => boolean, most = Infinity) => {
+    const run = follows.get(call.conversationId), aside = (since: number | undefined) => { if (run) run.aside = since; context.emit({ type: "schedules" }); };
+    if (!waits()) return false;
+    aside(Date.now());
+    try { await call.untimed(async () => { for (let waited = 0; waited < most && !call.signal.aborted && waits(); waited += 250) await Bun.sleep(250); }); } finally { aside(undefined); }
+    return true;
+  };
+  /** Whether it waits in line: a last step that has something to do. A look only takes a moment and is taken again soon, and one that only has news to tell does so without another look. */
+  const waitsInLine = (run: ReturnType<typeof follows.get>) => run?.phase === "final" && !(run.own && !run.asked);
+  /** Decision 0308: what the person has asked for comes first at the computer. A last step waits for that in the middle of its work, and goes on from there. `cut`: this one was on its way already. */
+  const standAside = async (call: FunctionCall, computer: Computer, cut = false) => {
+    const run = follows.get(call.conversationId);
+    log(call, "left", null, ` for=request${waitsInLine(run) ? " waits=true" : ""}`);
+    if (waitsInLine(run)) {
+      computer.makeRoom(call.conversationId);
+      forget(call.conversationId);
+      await inLine(call, () => theirTurn(call, computer));
+      if (!theirTurn(call, computer)) {
+        const acts = call.name === "ox.computer.act";
+        if (!acts && !cut) return;
+        if (acts && cut) throw new OxError("conflict", `${host} was needed for a request of the user's while this was on its way, so it isn't certain whether it was done.`, "Open the app and look whether it was, before you do anything again.");
+        throw inBetween(follows.tellsOfWords(call.conversationId));
+      }
+    }
+    leave(call, servingRetryMs, `The user's own request comes first at ${host}, so nothing was done there.`, true);
+  };
+  /** What has been typed in the terminals that can't be read, by the app. */
+  const onLines = new Map<number, Typed | undefined>();
+  /** The line in a terminal where a chat has typed something that hasn't gone out yet. */
+  const lineOf = (chat: number) => [inBox, ...onLines.values()].find(typed => typed?.chat === chat && typed.pieces.some(piece => piece.trim()));
+  /** Where a chat has typed something that hasn't gone out yet, however long ago: a line in a terminal, or the box of an app. */
+  const unsent = (chat: number) => lineOf(chat)?.pid ?? ownWords.unsent(chat);
+  type Left = "out" | "other" | "stays" | "unseen";
+  const emptyBox = async (call: FunctionCall, computer: Computer, app: App, holder: number): Promise<Left> => {
+    const field = await keyboardIn(call, computer, app), words = field && ownWords.judge(app.pid, { chat: holder, turn: {}, epoch: computer.personEpoch }, [{ ...field.item, letters: field.letters }], true, true);
+    if (typeof words !== "object") return "other";
+    for (const key of ["ControlOrMeta+a", "Backspace"]) if (!(await computer.command("act", { action: "press", key, pid: app.pid, expects: words })).ok) return "other";
+    return (await keyboardIn(call, computer, app))?.letters === 0 ? "out" : "stays";
+  };
+  /** ⌃U takes out what stands before the cursor, which is all that has been typed there. */
+  const emptyLine = async (call: FunctionCall, computer: Computer, app: App, typed: Typed): Promise<Left> => {
+    const pressed = async (expects?: AgentBox["expects"]) => (await computer.command("act", { action: "press", key: "Control+u", pid: app.pid, ...expects ? { expects } : {} })).ok;
+    const texts = endings(typed.pieces), fresh = typed.fresh && typed.epoch === computer.personEpoch, seen = await frontTerminal(call, computer, app);
+    // Whoever has used the computer since may have left a line of their own there.
+    if (!seen) return typed.epoch === computer.personEpoch && await pressed() ? "unseen" : "other";
+    const box = boxIn(seen.foot), end = titleEnd(seen.title), line = box ? undefined : shellLine(seen.text)?.text;
+    if (box ? !end || !texts.some((text, index) => holds(box, text, fresh && !index)) : line === undefined || !texts.some(text => bare(text) === bare(line))) return "other";
+    if (!await pressed(box ? { box: box.block, end: end! } : undefined)) return "other";
+    // It may not be drawn yet. An empty box can have a hint of the program's in it.
+    for (const wait of [50, 250, 500]) {
+      await Bun.sleep(wait);
+      const now = await frontTerminal(call, computer, app), left = now && (box ? boxIn(now.foot)?.text : shellLine(now.text)?.text);
+      if (left !== undefined && !(bare(left) && texts.some(text => bare(text).startsWith(bare(left))))) return "out";
+    }
+    return "stays";
+  };
+  /** The words of a chat that couldn't be taken out for another one and may still stand there, by the app. */
+  const leftThere = new Map<number, { chat: number; words: string }>();
+  /** Decision 0308: what a chat has typed and not sent is taken out again, if nothing else stands there. The Mac app compares once more at each key. */
+  const takeOut = async (call: FunctionCall, computer: Computer, holder: number) => {
+    const app = front.app, at = unsent(holder), stays = () => { leftThere.set(at!, { chat: holder, words: ownWords.words(holder, at!) ?? "" }); follows.unsureOfWords(holder); };
+    if (at === undefined) return;
+    if (at !== app?.pid) return stays();
+    const typed = lineOf(holder), left = typed ? await emptyLine(call, computer, app, typed) : await emptyBox(call, computer, app, holder);
+    log(call, "room", app, ` words=${left}`);
+    // A Return that was still on its way has been answered by now, and its words count as sent.
+    if (unsent(holder) === undefined) return;
+    // If they stand there all the same, the step counts as begun, and the person hears of it.
+    if (left === "other" || left === "stays") return stays();
+    if (typed) { commandLines.delete(app.pid); onLines.delete(app.pid); }
+    letGo({ chat: holder });
+    follows.tookBack(holder);
+  };
+  /** Decision 0308: while the words of a chat are being taken out, nothing of it reaches the computer: a Return would go into an empty box. */
+  const cleared = async (call: FunctionCall) => { const going = follows.get(call.conversationId)?.clearing; if (going) await call.untimed(() => going); return !!going; };
+  /** Whether the chat that has the computer lets go of it for this one: work beside a chat for the person's request, and, while it only waits on its card, for other such work too. */
+  const givesRoom = (call: FunctionCall, computer: Computer, holder: number) => computerOrderEnabled() && besideThem(holder) && (!besideThem(call.conversationId) || computer.free);
+  /** What runs beside the chats lets go of the computer. What is on its way is finished first, and a message it has typed goes out or is taken out again. */
+  const makeRoom = async (call: FunctionCall, computer: Computer) => {
+    const holder = computer.heldFrom(call.conversationId);
+    if (holder === undefined || !givesRoom(call, computer, holder)) return;
+    let waited = 0;
+    for (; waited < 2_000 && computer.agentConversation === holder && (computer.acting || !computer.asks && unsent(holder) !== undefined); waited += 50) await Bun.sleep(50);
+    // One that has ended meanwhile leaves its text, which is what it was to do.
+    const run = follows.get(holder);
+    if (!run || computer.agentConversation !== holder) return;
+    let over = () => {};
+    run.clearing = new Promise(resolve => { over = resolve; });
+    try {
+      // What had just got past that is on its way by now.
+      for (; waited < 2_300 && computer.acting; waited += 50) await Bun.sleep(50);
+      if (computer.agentConversation !== holder) return;
+      await call.untimed(() => takeOut(call, computer, holder));
+      log(call, "room", null, ` from=${holder}`);
+      computer.makeRoom(holder);
+    } finally { run.clearing = undefined; over(); }
+  };
+  /** Decision 0308: what has gone out of a message box lately, by whom of the two, so that the other doesn't send the same words to the same place. */
+  const went: { app: string; place: string; words: string; at: number; beside: boolean }[] = [], toldOfIt = new Set<string>(), sameWordsMs = 180_000;
+  const placeOf = () => (front.window?.title ?? "").replace(/^\(\d+\)\s*/, "");
+  /** Holds back words that the other of the two has just sent to a window with this title, or to this program in a terminal. Neither says which conversation is open there, so the assistant looks; and the person may want them sent again. */
+  const notTwice = async (call: FunctionCall, computer: Computer, app: App, words: string, program?: Program) => {
+    const beside = besideThem(call.conversationId), place = program ?? placeOf(), other = went.findLast(item => item.app === app.bundleID && item.place === place && item.beside !== beside && item.words === bare(words) && Date.now() - item.at < sameWordsMs), told = `${call.conversationId} ${other?.at}`;
+    if (!other || toldOfIt.has(told)) return;
+    toldOfIt.add(told);
+    if (toldOfIt.size > 200) toldOfIt.delete(toldOfIt.values().next().value!);
+    if (beside) follows.wentAlready(call.conversationId, true);
+    log(call, "commit", app, " twice=true");
+    const ago = Math.max(1, Math.round((Date.now() - other.at) / 1_000));
+    throw new OxError("conflict", `Exactly this went to ${program ? `${programName(program)} in ` : ""}${app.name} already ${ago} s ago, sent ${beside ? "for the user's own request" : "by your work in the background"}. Nothing was sent now, and the text still stands in the box.`,
+      `Look whether it was this conversation: then these words stand in it above the box. If they do, take them out of the box${program ? " with Control+u" : ""} and ${beside ? "count it as done, and end with what the user still needs to know" : "say that it has been sent, unless the user wants it sent again"}. If they don't, do this step once more.`);
+  };
+  /** Decision 0308: what a yes was for that came while the computer was needed for something else: these words in that place (a window, a program in a terminal, or a folder at a shell's prompt), and, for a step that does more than send them, what the
+   * card said and what else the window showed. `at`: when it was asked for. */
+  type Yes = { app: string; place?: string; typed: string; step: string; shown: string; at: number };
+  const letGoOn = new Map<number, Yes>();
+  /** When OpenOx has done something in an app that may open another conversation there. */
+  const moved = new Map<string, number>();
+  /** Whether the conversation that was open in that app may be another one by now. No title says so, and the words are typed anew wherever that is. */
+  const mayBeAnother = async (computer: Computer, { app, at }: Yes) => (moved.get(app) ?? 0) >= at || await computer.usedSince(app, at);
+  /** `cut`: this step was on its way already. */
+  const halted = async (call: FunctionCall, task: AgentTask, cut = true): Promise<Interrupted> => {
+    if (task.stopped.reason === "agent") await standAside(call, context.computer!()!, cut);
     if (task.stopped.reason === "person") leave(call, awayMs(), `Someone came back to ${host}, so OpenOx let go of it at once.`);
     const off = task.stopped.reason === "off";
     if (off) follows.blocked(call.conversationId, "off"); else follows.stopped(call.conversationId);
@@ -543,7 +683,8 @@ export const computerUseModule: VMFactory = context => {
     const reply = action ? approvalAnswer(call, action, "once", request) : call.untimed(() => call.ask(request));
     const prompt = call.profile.pendingPrompt(call.conversationId)?.id;
     if (handBack && prompt && prompt !== before) task.waitingCard = { id: prompt, answer: handBack };
-    const withdraw = () => { if (prompt && prompt !== before) call.profile.cancelPrompt(call.conversationId, prompt); };
+    // Decision 0308: a card of what runs beside the chat stays when that lets go of the computer for the person's request.
+    const withdraw = () => { if (prompt && prompt !== before && task.stopped.reason !== "agent") call.profile.cancelPrompt(call.conversationId, prompt); };
     const deadline = action === windowImageAction ? setTimeout(withdraw, 60_000) : undefined;
     if (task.stopped.aborted) withdraw();
     else task.stopped.addEventListener("abort", withdraw, { once: true });
@@ -727,13 +868,16 @@ export const computerUseModule: VMFactory = context => {
   const begin = async (call: FunctionCall, need: "screen" | "accessibility", op: "observe" | "open_app" | "act"): Promise<{ computer: Computer; task: AgentTask; result?: undefined } | { result: Interrupted }> => {
     await allowed(call, op);
     const computer = context.computer?.(), stopped = computer?.stoppedTask(call.conversationId);
-    if (computer) computer.background ??= background;
+    if (computer) { computer.background ??= background; computer.beside ??= besideThem; }
     if (stopped) return { result: await halted(call, stopped) };
-    if (!computer?.agentEnabled) {
+    const switchedOn: (computer: Computer | null | undefined) => asserts computer is Computer = computer => {
+      if (computer?.agentEnabled) return;
       follows.blocked(call.conversationId, computer ? "off" : "bridge");
       throw new OxError("unavailable", `Computer use is off on ${host}. Nothing was sent.`,
         "Tell the user to turn on \"Let OpenOx use this Mac\" in Settings › Host and connections on that Mac.");
-    }
+    };
+    switchedOn(computer);
+    await cleared(call);
     await whenAway(call, computer);
     // Decision 0058: unlock only when the lock is all that's in the way, and not while a device is in control: it may not know the password.
     // The first time this asks the user, so nothing is claimed while it waits; it waits for a lock already on its way first.
@@ -753,14 +897,23 @@ export const computerUseModule: VMFactory = context => {
       follows.retry(call.conversationId);
       return new OxError("unavailable", `OpenOx is using ${host} in another chat right now. Nothing was done.`, "Tell the user to try again when that chat is done.");
     };
+    // Decision 0308: a last step waits in line, for their request and for other work beside the chats that is at it. A look doesn't, as the next ones wait for it; one that has a window of its own waits for a moment, and only while the computer is held.
+    const run = follows.get(call.conversationId), others = () => { const holder = computer.heldFrom(call.conversationId); return holder !== undefined && !givesRoom(call, computer, holder); };
+    if (computerOrderEnabled() && run && besideThem(call.conversationId) && computer.agentConversation !== call.conversationId && (waitsInLine(run) || run.task)
+      && await inLine(call, () => others() || !run.task && computer.serving, run.task ? 60_000 : undefined)) await whenAway(call, computer);
+    // It may have been switched off while this one waited.
+    switchedOn(computer);
+    const words = follows.tellsOfWords(call.conversationId);
+    if (words) { forget(call.conversationId); throw inBetween(words); }
     // Decision 0306: that chat's card may wait for long, with the Mac locked meanwhile. It isn't unlocked for a step that can't use it.
     const taken = lockOnly() ? computer.heldFrom(call.conversationId) : undefined;
-    if (taken !== undefined && (follows.check(call.conversationId) || !follows.check(taken))) throw occupied();
+    if (taken !== undefined && (follows.check(call.conversationId) || !follows.check(taken)) && !givesRoom(call, computer, taken)) throw occupied();
     if (lockOnly() && !computer.controllers.length && call.name !== "ox.computer.fill" && !approvals.liveSpeech(call)) {
       await unlockFor(call, computer);
       // Whoever unlocked it may be there to use it.
       await whenAway(call, computer);
     }
+    await makeRoom(call, computer);
     // Claimed before looking at the lock again, so OpenOx doesn't lock the Mac again between this look and the task starting.
     const release = computer.claim();
     let task: AgentTask | null, controlled = false;
@@ -917,15 +1070,18 @@ export const computerUseModule: VMFactory = context => {
     }
     return asking;
   };
-  const handOver = async (call: FunctionCall, computer: Computer, task: AgentTask, app: App | null, reason: "secure" | "commit", what: string | undefined) => {
+  /** `words`: what the assistant had typed there, and what has been taken out again since (decision 0308). */
+  const handOver = async (call: FunctionCall, computer: Computer, task: AgentTask, app: App | null, reason: "secure" | "commit", what: string | undefined, words?: string) => {
     const where = app?.name ?? "the app in front", desktop = computer.enabled ? ` or from ${screenPage()}` : "";
     const body = reason === "secure" ? `Fill in ${what ? `"${what}"` : "this field"} yourself on ${host}${desktop}, then choose Done. The assistant never types passwords, codes or card details.`
-      : `${what}: do this step yourself on ${host}${desktop}, then choose Done.`;
+      : `${what}: do this step yourself on ${host}${desktop}, then choose Done.${words ? `\nWhat had been typed there was taken out again. It was: “${plainly(visible(words.replace(/\s*[\r\n]+\s*/g, " ")))}”` : ""}`;
     const answer = await ask(call, task, { kind: "page", title: `Your turn in ${where}`, body, page: "desktop", done: "Done" });
     log(call, "handoff", app, ` reason=${reason} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
-    if (task.stopped.aborted) return halted(call, task);
+    // Decision 0308: they have done it, though the computer has gone to their own request meanwhile.
+    const elsewhere = task.stopped.reason === "agent";
+    if (task.stopped.aborted && !elsewhere) return halted(call, task);
     if (answer.kind !== "answer") throw new OxError("cancelled", `The user cancelled this step. Nothing was sent to ${where}.`, "Stop. Do not repeat it unless the user asks.");
-    const result = { handedOff: true as const, ...front };
+    const result = { handedOff: true as const, ...elsewhere ? { app, window: null } : front };
     forget(call.conversationId);
     computer.recordAgent(call.conversationId, app, "handoff");
     return result;
@@ -940,7 +1096,8 @@ export const computerUseModule: VMFactory = context => {
       // Where nothing longer can be offered, the person may do it themselves.
       options: [covers ? "Approve" : "Approve once", ...grant ? [...one ? [] : ["Approve for this task"], alwaysApproveAnswer] : [], ...handable && !(grant && one) ? ["I'll do it myself"] : [], "Deny"] }, action);
     log(call, reason ? "ask" : "commit", app, `${reason ? ` reason=${reason}` : ""} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
-    if (task.stopped.aborted) { await recordApproval(call, action, "cancelled", "once", undefined, undefined, label); return halted(call, task); }
+    // Decision 0308: their answer counts though the computer has gone to their own request meanwhile.
+    if (task.stopped.aborted && task.stopped.reason !== "agent") { await recordApproval(call, action, "cancelled", "once", undefined, undefined, label); return halted(call, task); }
     if (answer.kind !== "answer") {
       await recordApproval(call, action, "cancelled", "once", undefined, undefined, label);
       throw new OxError("cancelled", `The step was cancelled. Nothing was sent to ${where}.`, "Stop. Do not repeat it unless the user asks.");
@@ -958,8 +1115,10 @@ export const computerUseModule: VMFactory = context => {
     }
     await recordApproval(call, action, answer.text === "Approve once" ? "approved" : "denied", "once", undefined, undefined, label);
     if (answer.text === "Approve once") return "approved" as const;
+    await cleared(call);
     if (handable && answer.text === "I'll do it myself") return "handover" as const;
-    throw new OxError("permission_denied", `The user declined this step. Nothing was sent to ${where}.`, `Stop this step. Do not retry it unless the user asks.${message ? " What you typed still stands in the message box: take it out, unless something of the person's is there too." : ""}`);
+    const gone = follows.get(call.conversationId)?.words === "out";
+    throw new OxError("permission_denied", `The user declined this step. Nothing was sent to ${where}.`, `Stop this step. Do not retry it unless the user asks.${gone ? " What you typed has been taken out of the message box already." : message ? " What you typed still stands in the message box: take it out, unless something of the person's is there too." : ""}`);
   };
   const at = (point: Point, conversation: number) => latest?.conversation !== conversation ? undefined : [...latest.elements.values()]
     .filter(item => point.x >= item.x && point.x <= item.x + item.width && point.y >= item.y && point.y <= item.y + item.height)
@@ -1214,7 +1373,7 @@ export const computerUseModule: VMFactory = context => {
   const asksAgain = new WeakMap<AgentTask, string>();
   /** What an approval is about: what is typed in the front window of an app and which window that is, in a terminal the line or the question there; and with `all`, for a step
    * that does more than send those words, everything else the window shows. A terminal's other text changes by itself. Undefined where this Mac can't say. `answer`: it may answer a question the Host can't read. */
-  const typedIn = async (call: FunctionCall, computer: Computer, app: App, all: boolean, answer: boolean): Promise<{ title?: string; typed: string; shown: string; unread?: true } | undefined> => {
+  const typedIn = async (call: FunctionCall, computer: Computer, app: App, all: boolean, answer: boolean): Promise<{ title?: string; typed: string; shown: string; unread?: true; words?: boolean } | undefined> => {
     if (!computer.readsInBackground) return undefined;
     const result = await call.untimed(() => computer.command("look", { app: app.bundleID, maxElements: 500, ...visibleTerminalEnabled() ? { visibleTerminal: true } : {} }, undefined, call.signal));
     if (!result.ok || !isObject(result.data) || !Array.isArray(result.data.elements)) return undefined;
@@ -1225,7 +1384,7 @@ export const computerUseModule: VMFactory = context => {
       return { title: "", typed: JSON.stringify(held), shown: "", ...answer && !held.length ? { unread: true as const } : {} };
     }
     const fields = items.filter(item => textFields.has(item.role)), rest = items.filter(item => !textFields.has(item.role));
-    return { title: windowOf(result.data.window)?.title.replace(/^\(\d+\)\s*/, ""), typed: JSON.stringify(fields.map(item => item.value ?? "")), shown: all ? rest.map(item => `${item.role} ${item.label} ${item.value ?? ""}`).join("\n") : "" };
+    return { title: windowOf(result.data.window)?.title.replace(/^\(\d+\)\s*/, ""), typed: JSON.stringify(fields.map(item => item.value ?? "")), words: fields.some(item => item.value?.trim()), shown: all ? rest.map(item => `${item.role} ${item.label} ${item.value ?? ""}`).join("\n") : "" };
   };
   /** What Terminal's front window shows at this moment, for the Host's own checks before Return; undefined where this Mac can't say. */
   const shownNow = async (call: FunctionCall, computer: Computer, app: App) => (await frontTerminal(call, computer, app))?.text;
@@ -1493,12 +1652,10 @@ export const computerUseModule: VMFactory = context => {
     let seen: Awaited<ReturnType<typeof look>>;
     try { seen = await look(call, computer, task, false); }
     finally {
-      if (back && !task.stopped.aborted) {
-        await show("ControlOrMeta+Shift+[").catch(() => {});
-        // What it saw stands; its controls are out of reach again.
-        latest?.elements.clear();
-        front = { app, window: null };
-      }
+      const returned = back && !task.stopped.aborted && await show("ControlOrMeta+Shift+[").catch(() => false);
+      // What it saw stands; its controls are out of reach again.
+      if (back && !task.stopped.aborted) { latest?.elements.clear(); front = { app, window: null }; }
+      if (!returned) moved.set(app!.bundleID, Date.now());
     }
     return seen === "stopped" ? halted(call, task) : seen;
   };
@@ -1656,7 +1813,9 @@ export const computerUseModule: VMFactory = context => {
       const talksThere = messageGrantsEnabled() && !planned && !terminal?.scope && isTerminal(checked), tabs = action === "press" ? key === "Tab" || controlOf(key) === "i" : action === "type" && typed.includes("\t");
       const program = talksThere && tabs ? await tabbed(call, computer, checked) : undefined;
       const agent = talksThere && checked.bundleID === "com.apple.Terminal" && terminalStep(action, key, typed, judged, program) === "run" && ["press", "type"].includes(action) ? await inAgent(call, computer, task, checked, action, key, typed) : undefined;
-      const box = computer.checksDrafts && !asking && !follow && apps.length === 1 && approvals.policy("ox.computer.terminal", "ask") !== "block" ? agent?.box : undefined;
+      // Decision 0308: where what runs beside the chats asks for such a message, the card shows its words as well. The one step they have asked for word by word needs none, nor does the task of someone who always lets commands run there.
+      const asksBeside = computerOrderEnabled() && besideThem(call.conversationId) && !follow?.asked && (follow?.own === true || approvals.policy("ox.computer.terminal", "ask") === "ask");
+      const box = computer.checksDrafts && !asking && (!follow || asksBeside) && apps.length === 1 && approvals.policy("ox.computer.terminal", "ask") !== "block" ? agent?.box : undefined;
       const screens = !trusted || !isTerminal(checked) || latest?.conversation !== call.conversationId ? []
         : [...latest.elements.values()].flatMap(item => item.terminalText && item.terminalText !== "unavailable" && item.value ? [item.value.trimEnd().split("\n").slice(-14)] : []);
       const asks = screens.find(asksHere), onLine = trusted && isTerminal(checked) ? lineFor(computer, checked) : unknownLine;
@@ -1718,6 +1877,19 @@ export const computerUseModule: VMFactory = context => {
         return new OxError("conflict", `What stands in the message box of ${to?.app ?? checked.name}, or who is using ${host}, changed just before it was sent. Nothing was sent.`,
           "Look at it again. If the box holds only what you have typed, send it. If it holds words of the person's, leave them there and say so.");
       };
+      /** Undefined where it can't be told, and then it is asked again. */
+      const yesFor = async (lines: readonly string[], seen: Awaited<ReturnType<typeof typedIn>>): Promise<Yes | undefined> => {
+        const asked = { app: checked.bundleID, step: committing && words ? "" : lines.join("\n"), at: Date.now() };
+        if (box) return { ...asked, place: box.program, typed: bare(box.text), shown: "" };
+        // Words that no box shows can't be compared.
+        if (!isTerminal(checked)) return seen && (asked.step || seen.words) ? { ...asked, place: seen.title, typed: seen.typed, shown: seen.shown } : undefined;
+        const line = shellLine(await shownNow(call, computer, checked) ?? ""), at = line?.text.trim() ? await shellAt(checked.pid, line.prompt) : undefined;
+        return at && { ...asked, place: at.folder, typed: line!.text.trim(), shown: "" };
+      };
+      /** Whether it is still for the same thing. Words alone don't say where they are going; for all else the window or the folder has to be as it was. */
+      const lasts = async (given: Yes) => given.step !== "" || !await mayBeAnother(computer, given);
+      const holdsFor = async (given: Yes, now: Yes) => given.app === now.app && given.place === now.place && given.typed === now.typed && given.step === now.step && given.shown === now.shown && await lasts(given);
+      let usedYes: Yes | undefined;
       const decide = async (kind: Category | undefined, trash: boolean) => {
         const commit = committing && !trash, step = stepLine(action, judged, key, typed, trash);
         // Decision 0093: with the gate, the card says what the step does in plain words (a command: what the Host knows is on its line).
@@ -1732,12 +1904,28 @@ export const computerUseModule: VMFactory = context => {
         // What only stops something doesn't depend on that.
         const read = () => typedIn(call, computer, checked, !words, answering || onlyAnswers(`${line.text}${typed}`));
         // For the box of an agent's program that is compared as a whole, below.
-        const person = computer.personEpoch, before = trash || stops || box ? undefined : await read();
-        let decision: Awaited<ReturnType<typeof confirm>> | undefined;
+        const person = computer.personEpoch, before = trash || stops || box ? undefined : await read(), yes = computerOrderEnabled() && besideThem(call.conversationId) && !trash ? await yesFor(lines, before) : undefined, given = letGoOn.get(call.conversationId);
+        letGoOn.delete(call.conversationId);
+        if (yes && given && await holdsFor(given, yes)) {
+          usedYes = given;
+          await recordApproval(call, commit ? "ox.computer.act" : `ox.computer.${kind ?? "app"}`, "allowedByPolicy", "once", undefined, undefined, to && messageWords(to).title);
+          return undefined;
+        }
+        let decision: Awaited<ReturnType<typeof confirm>> | undefined, gone = false;
         try { decision = await confirm(call, task, where, lines, commit ? "ox.computer.act" : kind ? `ox.computer.${kind}` : "ox.computer.app", commit ? undefined : kind ?? "app", commit, trash || effect ? undefined : grant, plain, trash ? undefined : to, quoted && quoted.length > 160 ? said : undefined); }
-        finally { if (decision !== "approved") letGo({ pid: checked.pid }); }
-        if (decision === "handover") return handOver(call, computer, task, where, "commit", commits || step);
+        // After a No, or where the person does it themselves, the background needs no other word of that.
+        finally { if (decision !== "approved") { letGo({ pid: checked.pid }); gone = follows.tellsOfWords(call.conversationId) === "out"; } }
+        if (decision === "handover") return handOver(call, computer, task, where, "commit", commits || step, gone ? going : undefined);
         if (decision !== "approved") return decision;
+        await cleared(call);
+        if (task.stopped.reason === "agent") {
+          forget(call.conversationId);
+          const left = follows.tellsOfWords(call.conversationId), keeps = !!yes && await lasts(yes);
+          if (keeps) letGoOn.set(call.conversationId, yes);
+          throw new OxError("conflict", `Approved. But ${host} was needed for something else while the card waited, so it isn't done yet.${left === "out" ? ` The text was taken out of ${checked.name} again.` : left ? ` The text may still stand in ${checked.name}.` : ""}`,
+            `Do it once more: open ${checked.name}, look whether the same thing is in front, ${left === "unsure" ? "type the text only if it doesn't stand there any more," : left ? "type exactly the same text" : "bring it back to where it was"} and do the same step.${keeps ? " It isn't asked again." : ""}`);
+        }
+        usedYes = yes;
         const reopened = await reopen(call, computer);
         ready(computer, "accessibility", call);
         // Whoever answers at the Mac itself has used it as well, so that alone doesn't count here.
@@ -1789,6 +1977,16 @@ export const computerUseModule: VMFactory = context => {
         if (action === "type") await follows.spent(follow.schedule, follow.token);
         await approvals.current();
       }
+      // Decision 0308: words that couldn't be taken out for this one's sake would go with its own, as long as that work goes on. What stands there once it is over has been told, or is what it was to do.
+      const left = action === "type" && !isTerminal(checked) ? leftThere.get(checked.pid) : undefined;
+      if (left && left.chat !== call.conversationId) {
+        leftThere.delete(checked.pid);
+        if (follows.get(left.chat) && (element ? element.value?.trim() !== "" : point || (await keyboardIn(call, computer, checked))?.letters !== 0))
+          throw new OxError("conflict", `Text from your work in the background may still stand in ${checked.name}: “${left.words}”. Nothing was typed.`, "Look first. If exactly that stands in the box you want to use, take it out, then type yours. Leave anything else there.");
+      }
+      const dictated = follow?.asked && action === "press" && key === follow.asked.key ? isTerminal(checked) ? !!agent?.text && bare(agent.text) === bare(follow.asked.text) : follows.askedFor(call.conversationId, checked, key) : false;
+      const going = !computerOrderEnabled() || !committing && !dictated ? undefined : !isTerminal(checked) ? ownWords.words(call.conversationId, checked.pid) : agent?.program && agent.own ? agent.text : undefined;
+      if (going) await notTwice(call, computer, checked, going, isTerminal(checked) ? agent?.program : undefined);
       const asked = action === "press" && found?.kind === "terminal" && apps.length === 1 && !committing && !asking &&
         (!!terminal?.scope || !unsure && !commands.some(risky) && await follows.askedStep(call.conversationId, checked, key));
       if (asked && follow?.asked && action === "press") {
@@ -1816,6 +2014,12 @@ export const computerUseModule: VMFactory = context => {
         if (screens.some(rows => afterShell(rows.at(-1)!)?.trim())) throw new OxError("conflict", "There is already text on that line, so nothing was typed.", "Say so, and leave it to the user.");
         follow.onItsWay = "typing";
       }
+      // Decision 0308: the message they asked for word by word goes without a card, so beside the chats it isn't added to words that stand in its box already, unless they are its own.
+      if (computerOrderEnabled() && besideThem(call.conversationId) && action === "type" && typed.trim() === follow?.asked?.text.trim() && !isTerminal(checked) && !point) {
+        const holds = element ? { item: element, letters: undefined } : await keyboardIn(call, computer, checked), field = holds && textFields.has(holds.item.role) ? { ...holds.item, ...holds.letters === undefined ? {} : { letters: holds.letters } } : undefined;
+        if (field && (field.value ?? "").trim() && typeof ownWords.judge(checked.pid, { chat: call.conversationId, turn: task, epoch: computer.personEpoch }, [field], true) !== "object")
+          throw new OxError("conflict", `There are words in that box of ${checked.name} already, so nothing was typed.`, "They may be the user's. Leave them there, end now, and say so.");
+      }
       // Waiting for the person's answer can take long.
       if (cardAnswered) await fits();
       const partly = follow?.phase === "final" && !follow.asked && action !== "scroll", there = shell?.tty ? await shells.groups(shell.tty).catch(() => undefined) : undefined, began = Date.now();
@@ -1823,6 +2027,16 @@ export const computerUseModule: VMFactory = context => {
       // Of long words the box may show only the end. Then it has to have been empty before them.
       const inTerminal = messageGrantsEnabled() && checked.bundleID === "com.apple.Terminal", moment = { chat: call.conversationId, turn: task, epoch: computer.personEpoch };
       const empty = inTerminal && action === "type" && !element && !point && boxIn((await frontTerminal(call, computer, checked))?.foot ?? "")?.text.trim() === "";
+      const goingTo = placeOf();
+      // Held back before its key went out, nothing of it has happened, and it goes on later with what allowed it.
+      if (await cleared(call) || task.stopped.aborted) {
+        if (usedYes) letGoOn.set(call.conversationId, usedYes);
+        await follows.heldBack(call.conversationId, asked);
+        return halted(call, task, false);
+      }
+      // What is only written in the box that is open leads to no other conversation. A message may begin a new one, and a click in a terminal choose another. Noted before it goes, as its answer may never come.
+      const atBox = !element && !point || !isTerminal(checked) && textFields.has(subject?.role ?? ""), writes = ["click", "type"].includes(action) || edits.test(key) && (isTerminal(checked) || textFields.has(judged?.role ?? ""));
+      if (action !== "scroll" && !(atBox && writes)) moved.set(checked.bundleID, Date.now());
       let result = await perform(trash), trashed = trash || found?.kind === "trash";
       if (follow && result !== "stopped") follow.onItsWay = undefined;
       if (partly && result !== "stopped" && result.ok) follow.acted = action === "type" && follow.acted !== "partway" ? "typed" : "partway";
@@ -1900,6 +2114,7 @@ export const computerUseModule: VMFactory = context => {
         if (doubtful || shell.reading.own) for (const { at } of projects) if (at) brought.settle(at);
       }
       if (inTerminal) noteBox(checked, moment, action, typed, !!(element || point), empty);
+      else if (computerOrderEnabled() && isTerminal(checked)) onLines.set(checked.pid, action === "type" && !element && !point ? { ...moment, pid: checked.pid, at: Date.now(), pieces: [...onLines.get(checked.pid)?.chat === call.conversationId ? onLines.get(checked.pid)!.pieces : [], typed], fresh: false } : undefined);
       if (box) commandLines.delete(checked.pid);
       if (trusted) {
         if (isTerminal(checked) && !box) remember(computer, checked, action, key, typed, action === "type" && !!(element || point));
@@ -1920,6 +2135,8 @@ export const computerUseModule: VMFactory = context => {
         checked.bundleID === "com.apple.Terminal" && sameApp(checked, next)) terminal.sent = true;
       // Typing at a point clicks there first, so only typing into the focus or a named element counts as typing for the step asked for (decision 0073).
       if (action === "type" && !point) follows.typed(call.conversationId, checked, typed, element?.id); else follows.otherAction(call.conversationId, checked);
+      if (going) follows.wentAlready(call.conversationId, false);
+      if (going && next && sameApp(next, checked)) { went.push({ app: checked.bundleID, place: isTerminal(checked) ? agent!.program! : goingTo, words: bare(going), at: Date.now(), beside: besideThem(call.conversationId) }); if (went.length > 50) went.shift(); }
       // What they asked for has gone out, in a program at the prompt or in a message box.
       if (follow && (asked || follows.askedFor(call.conversationId, checked, action === "press" ? key : ""))) follow.sent = true;
       computer.recordAgent(call.conversationId, checked, action);
@@ -2134,6 +2351,7 @@ export const computerUseModule: VMFactory = context => {
 
   return {
     handlers: Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [name, oneAtATime(handsOff(handler))])),
+    ...computerOrderEnabled() ? { atScreen: (id: number) => context.computer?.()?.atScreen(id) } : {},
     hiddenFunctions: id => {
       if (!context.computer?.()?.agentEnabled) return Object.keys(handlers);
       if (!handlers["ox.computer.plan"]) return [];

@@ -69,7 +69,7 @@ test("NP-02 a finished chat is sealed with the phone's key and sent to the sende
       expect(Object.keys(sent).sort()).toEqual(["environment", "sealed", "thread", "token"]);
       expect(parsePushRelayRequest(sent)).toBeDefined();
       expect(sent).toMatchObject({ token, environment: "development", thread: createHash("sha256").update(`conversation-${id}`).digest("hex").slice(0, 32) });
-      expect(JSON.stringify(sent)).not.toContain("42");
+      for (const text of [JSON.stringify(sent), Buffer.from(sent.sealed, "base64").toString("latin1")]) expect(text).not.toContain("The answer");
       const message = open(key, sent.sealed);
       expect(message).toMatchObject({ kind: "completed", conversation: `conversation-${id}` });
       expect(message.body).toContain("The answer is 42");

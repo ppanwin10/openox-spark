@@ -20,7 +20,15 @@ import Foundation
         let titles = ["ann — zsh", "Export — 80×24", "export"]
         let picks = [DesktopOutline.pick("export", from: titles), DesktopOutline.pick("Export — 80", from: titles), DesktopOutline.pick(" ZSH ", from: titles), DesktopOutline.pick(nil, from: titles),
                      DesktopOutline.pick("missing", from: titles), DesktopOutline.pick("", from: [])]
-        let result: [String: Any] = ["idle": idle, "picks": picks.map { $0 ?? -1 }]
+        // Decision 0308: when they last used which app. Every two seconds the one in front is looked at. OpenOx opens Copilot at 11, right after they pressed a key in OpenOx's own window.
+        var apps = AppUse(since: at(0))
+        for (now, front, last) in [(2.0, "openox", 1.0), (4, "openox", 1), (6, "copilot", 5), (8, "openox", 7.5), (10, "messages", 7.5)] { apps.saw(front, last: at(last), now: at(now)) }
+        let before = ["copilot", "openox", "messages", "mail"].map { apps.ago($0, now: at(10)) }
+        apps.opens("copilot", now: at(11))
+        apps.saw("copilot", last: at(10.8), now: at(12))
+        let opened = apps.ago("copilot", now: at(12))
+        apps.saw("copilot", last: at(13), now: at(14))
+        let result: [String: Any] = ["idle": idle, "picks": picks.map { $0 ?? -1 }, "apps": before + [opened, apps.ago("copilot", now: at(14))]]
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result))
     }
 }

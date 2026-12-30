@@ -666,6 +666,12 @@ test.if(process.platform === "darwin")("BGT-12 the Mac's own views show the same
       model.plan = request => lastUser(request).includes("quiet look at") ? Response.json({ error: { message: "bad request", type: "invalid_request_error" } }, { status: 400 }) : undefined;
       await looks(2); await looks(3);
       model.plan = undefined;
+      // What this one waits for has happened, and somebody is at the computer.
+      await f.restart(async () => {
+        const saved = JSON.parse(await readFile(savedPath(f), "utf8")), row = saved.schedules.find((task: { id: string }) => task.id === waiting);
+        row.followThrough.happened = Date.now(); row.nextFireAt = Date.now() + hour;
+        await writeFile(savedPath(f), JSON.stringify(saved), { mode: 0o600 });
+      });
       await writeFile(join(work, "launch.json"), JSON.stringify({ dataDirectory: join(work, "data"), port: Number(new URL(f.origin).port), name: "This Mac", environment: {} }));
       const review = [JSON.stringify("Review new reports"), JSON.stringify("Add a to-do each time a report is ready."), "Each new match:", JSON.stringify("A new weekly report is on screen"), "every 600 seconds", "Ends (UTC):", "2026-12-28T04:00:00Z",
         "Run the selected model and save results in this task:", JSON.stringify("deepseek / deepseek-flash"), "App and window:", JSON.stringify("Numbers (com.apple.iWork.Numbers) · Weekly review"), "Read visible text in this window", "Add local to-dos without reminders",
