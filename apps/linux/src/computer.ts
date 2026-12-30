@@ -4,7 +4,9 @@ import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { awayMs, computerOrderEnabled, lockRetryMs, lockUnusedMs, lockWaitMs, nativeAppsEnabled, nativeWatchGuideEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled, webWatchTalkEnabled } from "./config";
-import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
+import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, unlockRecordEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
+import type { UnlockedFor, UnlockEnd } from "./unlocks";
+import type { Theirs } from "./vm/looks";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
 
@@ -206,6 +208,8 @@ export class Computer {
   private guards = false;
   /** Decision 0306: the chat it was last unlocked for or used by, for what the person has to hear about it. */
   private openedFor?: number;
+  /** Someone has touched it since, for the record (decision 0309). */
+  private touched = false;
   /** Decision 0306: it has to be locked whatever the agent is doing there: someone touched it, or a device took control. */
   private mustLock = false;
   /** Decision 0306: after a lock that failed: when it is tried again, and whether the person has heard of it. */
@@ -262,8 +266,8 @@ export class Computer {
   private unlocking?: Promise<UnlockOutcome>;
   private phoneUnlocking = false;
   private confirmedUnlocked = false;
-  unlock(chat?: number, asked = false) {
-    this.unlocking ??= this.atLockScreen(() => this.unlockOnce("agent", chat, asked)).finally(() => { this.unlocking = undefined; });
+  unlock(chat?: number, asked = false, what?: UnlockedFor) {
+    this.unlocking ??= this.atLockScreen(() => this.unlockOnce("agent", chat, asked, what)).finally(() => { this.unlocking = undefined; });
     return this.unlocking;
   }
   /** Decision 0059: the saved password and a device's are typed at the lock screen one at a time, so their keys never mix. */
@@ -273,7 +277,7 @@ export class Computer {
     this.typing = next.catch(() => {});
     return next;
   }
-  private async unlockOnce(owner: "agent" | "person", chat?: number, asked = false): Promise<UnlockOutcome> {
+  private async unlockOnce(owner: "agent" | "person", chat?: number, asked = false, what?: UnlockedFor): Promise<UnlockOutcome> {
     if (!this.state.locked) return "already";
     // Decision 0070: with the app shell, the Mac app waits for the lock screen, clears its field and tries twice, which can take longer.
     // Decision 0306: `guarded`: the Mac app locks it for whoever touches it. One the person asked for is theirs.
@@ -293,6 +297,7 @@ export class Computer {
     this.leaveLock();
     this.unlockedByOx = true;
     this.openedFor = chat;
+    if (what) this.host.unlocks?.begin(what);
     if (this.task) this.task.usedAt = Date.now();
     this.host.logs.info("computer", "unlocked by OpenOx");
     // A device took control while the Mac app typed: it may not know the password, so the Mac locks again at once, as when control is taken later.
@@ -355,9 +360,11 @@ export class Computer {
   }
 
   /** Decision 0059: the person asked for the Mac unlocked, so it's theirs: OpenOx doesn't lock it again, nor when they take control from a device. */
-  keepUnlocked() {
+  keepUnlocked(what: UnlockedFor) {
     if (!this.unlockedByOx) return;
-    this.leaveLock();
+    this.usedFor(what);
+    this.leaveLock("kept");
+    this.workedAt = Date.now();
     // Nor does the Mac app when they touch it (decision 0306).
     if (this.guards) void this.command("unlock_keep", {}, 5_000);
     this.host.logs.info("computer", "unlocked for the person: no relock");
@@ -373,12 +380,18 @@ export class Computer {
   claim() {
     this.claims++;
     clearTimeout(this.relockTimer);
+    // Nor is it left open for one that never comes to use it.
+    const late = setTimeout(() => { if (!this.task) void this.lockNow(true); }, lockUnusedMs());
+    late.unref?.();
     let released = false;
-    return () => {
-      if (released) return;
+    /** `wait`: how long it may still stand open. Once released it can be shut sooner. */
+    return (wait?: number) => {
+      if (!released) this.claims--;
+      else if (wait === undefined) return;
       released = true;
-      this.claims--;
-      this.relock();
+      clearTimeout(late);
+      // Work beside a chat that has it and only waits on its card doesn't use it.
+      if (wait === 0 && this.free && !this.claims) void this.lockNow(true); else this.relock(wait);
     };
   }
   /** Waits for a lock on its way, so a step sees the Mac as it will be. */
@@ -393,9 +406,10 @@ export class Computer {
     this.relockTimer.unref?.();
   }
   /** Nothing of OpenOx's is left to lock: it is locked, or someone else's now. */
-  private leaveLock() {
+  private leaveLock(how?: UnlockEnd) {
     clearTimeout(this.relockTimer);
-    this.unlockedByOx = this.mustLock = this.saidOpen = false;
+    if (how) this.host.unlocks?.end(how === "locked" && this.touched ? "touched" : how);
+    this.unlockedByOx = this.mustLock = this.saidOpen = this.touched = false;
     this.relockTries = this.relockAt = 0;
   }
   /** Decision 0306: while a task goes on, what OpenOx unlocked isn't left open for nothing: a card may wait for hours, and the agent may be busy elsewhere. The next step there unlocks it again.
@@ -420,12 +434,12 @@ export class Computer {
     // The Mac app's status follows its reply.
     if (result.ok) for (let tries = 0; tries < 50 && !this.state.locked; tries++) await Bun.sleep(100);
     if (!this.unlockedByOx) return;
-    if (result.ok || this.state.locked) return this.leaveLock();
-    if (result.error === "in_use") { this.leaveLock(); this.host.logs.info("computer", "no relock: someone is using the Mac"); return; }
+    if (result.ok || this.state.locked) return this.leaveLock("locked");
+    if (result.error === "in_use") { this.leaveLock("theirs"); this.host.logs.info("computer", "no relock: someone is using the Mac"); return; }
     this.host.logs.warning("computer", `relock error=${result.error}`);
     // Decision 0306: once more after a second, after ten, and then every minute until it is locked. Failed for the third time, the person hears of it; a Mac app that is gone may only be starting again, so it gets that minute.
     const wait = ([1, 10][this.relockTries++] ?? 60) * lockRetryMs();
-    if (!this.saidOpen && this.relockTries >= (result.error === "bridge" ? 4 : 3) && this.openedFor !== undefined) { this.saidOpen = true; this.warn?.(this.openedFor, "stillOpen"); }
+    if (!this.saidOpen && this.relockTries >= (result.error === "bridge" ? 4 : 3) && this.openedFor !== undefined) { this.saidOpen = true; this.host.unlocks?.end("open"); this.warn?.(this.openedFor, "stillOpen"); }
     this.relockAt = Date.now() + wait;
     this.relock(wait);
   }
@@ -459,6 +473,27 @@ export class Computer {
   get agentEnabled() { return computerUseEnabled() && this.host.settings.computerUse === true; }
 
   get agentTask(): AgentTask | null { return this.task; }
+  /** Decision 0309: whether work beside the chats may unlock this Mac by itself. */
+  get unlocksAlone() { return !unlockRecordEnabled() || this.host.settings.unlockAlone !== false; }
+  /** A device shows this Mac's lock screen, so the person may be about to use it. */
+  get lockWatched() { return unlockRecordEnabled() && this.state.locked && [...this.viewers.values()].some(viewer => !viewer.preview); }
+  /** What was used there while OpenOx had it open, and for what. `what`: only if that is what it is open for. */
+  usedOpen(app: AgentApp | null, window?: string, what?: UnlockedFor) { if (this.unlockedByOx && app) this.host.unlocks?.saw(app.name, window, what); }
+  /** When something other than a look last had the computer. */
+  workedAt = 0;
+  /** OpenOx has it open, and nobody has touched it since. */
+  get standsOpen() { return this.unlockedByOx && !this.mustLock; }
+  /** OpenOx has it open, or is about to. */
+  get openByOx() { return this.unlockedByOx || !!this.unlocking; }
+  chatMoved(from: number, to: number) { this.host.unlocks?.moved(from, to); }
+  /** The record as the person reads it: a chat goes by the name it has now, and one they have deleted by none. */
+  private async unlockRecord() {
+    const names = new Map<number, Promise<string | undefined>>(), nameOf = (chat: number) => { const known = names.get(chat) ?? this.host.profile.summary(chat).then(found => found.title, () => undefined); names.set(chat, known); return known; };
+    return await Promise.all(this.host.unlocks!.list().map(async ({ chat, ...entry }) => { if (chat === undefined) return entry; const name = await nameOf(chat); return name === undefined ? { ...entry, gone: true } : { ...entry, name }; }));
+  }
+  usedFor(what: UnlockedFor) { if (this.unlockedByOx) this.host.unlocks?.goesOn(what); }
+  /** The person unlocked it from a device of theirs. */
+  private unlockedFrom(device: DeviceInfo) { this.host.unlocks?.begin({ for: "device", name: device.name }); this.host.unlocks?.end("kept"); }
   guideFrame() {
     const epoch = this.planEpoch;
     if (!talkGuideEnabled() || epoch === undefined || ![...this.viewers.values()].some(viewer => !viewer.preview && !viewer.control)) return;
@@ -613,8 +648,8 @@ export class Computer {
     if (this.controllers.length) return 0;
     if (!this.readsInBackground) return undefined;
     const result = await this.command("idle", {}, 3_000), data = result.ok && isObject(result.data) ? result.data : {};
-    // Someone watching something, or presenting, touches nothing.
-    return data.watching === true ? 0 : finite(data.seconds) && data.seconds >= 0 ? Math.min(data.seconds * 1_000, Date.now() - this.controlledAt) : undefined;
+    // Someone watching something, or presenting, touches nothing. Nobody watches a Mac that is locked, or that OpenOx has opened.
+    return data.watching === true && !(unlockRecordEnabled() && (this.state.locked || this.unlockedByOx)) ? 0 : finite(data.seconds) && data.seconds >= 0 ? Math.min(data.seconds * 1_000, Date.now() - this.controlledAt) : undefined;
   }
   /** Decision 0308: whether anyone has used this app at the computer since then. An older Mac app only says when they used the computer, and a device in control may have been anywhere. */
   async usedSince(app: string, since: number) {
@@ -629,11 +664,14 @@ export class Computer {
     if (this.task && !this.running(this.task.conversation)) this.endAgent();
     if (this.task && !this.free && !this.background?.(this.task.conversation)) return awayMs();
     if (this.serving) return servingRetryMs;
+    if (this.lockWatched) return awayMs();
     const idle = await this.idle();
     return idle === undefined ? awayMs() : Math.max(0, awayMs() - idle);
   }
   /** Decision 0308: a request of the person's is being worked on, which comes before what runs beside it. */
   get serving() { return computerOrderEnabled() && this.host.profile.servingPerson().length > 0; }
+  /** Decision 0309: what of the person's own keeps work beside the chats from the computer, if anything does. */
+  get theirs(): Theirs | undefined { return this.serving ? "works" : computerOrderEnabled() && this.asks && !this.beside?.(this.task!.conversation) ? "asks" : undefined; }
   /** Work that runs beside the chats, whether or not the person has let a step of its go on. */
   beside?: (conversation: number) => boolean;
   /** Whoever has the computer waits for the person's answer, on a card about the computer or about anything else. */
@@ -704,9 +742,9 @@ export class Computer {
     const locks = by === "local" && this.unlockedByOx && this.guards, first = locks && !this.mustLock, task = this.task;
     if (locks) {
       this.host.logs.info("computer", "locking: someone touched a Mac OpenOx unlocked");
-      this.mustLock = true;
+      this.mustLock = this.touched = true;
       void this.lockNow(true);
-    } else if (by === "local" && this.unlockedByOx) { this.leaveLock(); this.host.logs.info("computer", "no relock: someone is using the Mac"); }
+    } else if (by === "local" && this.unlockedByOx) { this.leaveLock("theirs"); this.host.logs.info("computer", "no relock: someone is using the Mac"); }
     // While its card waits nothing is done at the computer, and the card is for them to answer.
     const gives = !!task && !task.asking && this.background?.(task.conversation) === true;
     const pauses = !!task && !gives && task.state.kind === "working" && !task.asking && (locks || Date.now() >= task.quietUntil);
@@ -733,7 +771,7 @@ export class Computer {
   private agentStatus(device: DeviceInfo) {
     return { name: this.host.hostID, enabled: this.agentEnabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
       local: device.id === localDeviceID, task: this.task && { conversation: this.task.home ?? this.task.conversation, ...labelOf(this.task), state: this.task.state.kind, ...waitingOf(this.task) }, actions: [...this.actions].reverse(),
-      ...macUnlockEnabled() ? { unlock: { saved: this.state.unlockSaved, choice: this.state.unlockSaved ? "saved" : this.host.settings.macUnlock ?? null } } : {},
+      ...macUnlockEnabled() ? { unlock: { saved: this.state.unlockSaved, choice: this.state.unlockSaved ? "saved" : this.host.settings.macUnlock ?? null, ...this.host.unlocks ? { alone: this.unlocksAlone, last: this.host.unlocks.list()[0] ?? null } : {} } } : {},
       ...this.readsPlaces ? { terminalTabs: this.terminalTabs } : {} };
   }
 
@@ -786,6 +824,7 @@ export class Computer {
     this.checkedEpoch++;
     this.clearGuide(false);
     this.bridge = null;
+    this.host.unlocks?.away();
     this.confirmedUnlocked = false;
     this.state = { display: null, displays: [], screen: false, accessibility: false, locked: false, unlockSaved: false };
     this.frameSizes.clear();
@@ -839,7 +878,8 @@ export class Computer {
         }
       }
       // Locked again, by the person or by OpenOx: nothing of OpenOx's is left to lock.
-      if (this.state.locked) this.leaveLock();
+      if (value.type === "hello") this.host.unlocks?.back(!this.state.locked && (value.opened ?? this.unlockedByOx) === true);
+      if (this.state.locked) this.leaveLock("locked");
       // Decision 0306: the Mac app is back and finds it open. Only the app knows by whom: it, or this Host, may have ended in between. OpenOx's is locked now, unless the agent is using it.
       else if (value.type === "hello" && (this.unlockedByOx || value.opened === true)) {
         if (value.opened === false) this.leaveLock();
@@ -1080,12 +1120,19 @@ export class Computer {
       return json(this.agentStatus(device));
     }
     if (sub === "unlock" && request.method === "PUT" && macUnlockEnabled()) {
-      const body = await payload<{ choice?: unknown }>(request);
+      const body = await payload<{ choice?: unknown; alone?: unknown }>(request);
+      if (typeof body.alone === "boolean" && unlockRecordEnabled()) {
+        await this.host.updateSettings({ unlockAlone: body.alone ? undefined : false });
+        this.sync();
+        this.host.logs.info("computer", `unlock by itself ${body.alone ? "on" : "off"}`);
+        return json(this.agentStatus(device));
+      }
       if (body.choice !== "manual" && body.choice !== null) throw new HTTPError(400, "Send choice manual, or null to be asked again.");
       await this.host.updateSettings({ macUnlock: body.choice === "manual" ? "manual" : undefined });
       this.host.logs.info("computer", `unlock choice ${body.choice ?? "unset"}`);
       return json(this.agentStatus(device));
     }
+    if (sub === "unlocks" && request.method === "GET" && this.host.unlocks) return json({ unlocks: await this.unlockRecord() });
     if (sub === "apps" && request.method === "GET") return json(this.appPolicy);
     if (sub === "apps" && request.method === "PUT") {
       if (!local) throw new HTTPError(403, "Change which apps the assistant may use at the Host computer.");
@@ -1135,6 +1182,7 @@ export class Computer {
     if (outcome === "limited") throw new HTTPError(429, `Too many wrong passwords. Try again in ${this.passwordWait()} min.`);
     if (outcome === "failed") throw new HTTPError(503, "The Mac didn't unlock. Try again, or unlock it at the Mac.");
     if (outcome === "unavailable") throw new HTTPError(503, "The OpenOx app on the Mac couldn't type the password. Check that it's open and allowed Accessibility.");
+    if (outcome === "unlocked") this.unlockedFrom(device);
     return json({ unlocked: true, ...outcome === "already" ? { already: true } : {} });
   }
 
@@ -1156,6 +1204,7 @@ export class Computer {
       this.broadcast();
       try {
         const result = await this.unlockOnce("person");
+        if (result === "unlocked") this.unlockedFrom(device);
         if (result !== "unlocked" || !viewer.control || !this.enabled || !this.viewers.has(viewer.id)) throw stale();
         this.host.logs.info("computer", `unlock confirmed from control device=${device.id}`);
         return json({ unlocked: true });
@@ -1511,7 +1560,7 @@ export class Computer {
     const enabled = JSON.stringify({ type: "enabled", on: this.enabled });
     const agent = computerUseEnabled() ? JSON.stringify(this.task ? { type: "agent", on: true, ...labelOf(this.task), ...this.background?.(this.task.conversation) ? { background: true } : {} } : { type: "agent", on: false }) : "";
     // Decision 0058: with a saved password the display may sleep while a follow-through waits, so the person's own auto-lock applies; OpenOx unlocks it when needed.
-    const awake = followThroughEnabled() ? JSON.stringify({ type: "awake", on: this.awake, ...macUnlockEnabled() && this.state.unlockSaved ? { displaySleep: true } : {} }) : "";
+    const awake = followThroughEnabled() ? JSON.stringify({ type: "awake", on: this.awake, ...macUnlockEnabled() && this.state.unlockSaved && this.unlocksAlone ? { displaySleep: true } : {} }) : "";
     const keepAwake = appShellEnabled() ? JSON.stringify({ type: "keep-awake", on: this.keepAwakeOnPower }) : "";
     for (const [key, value] of [["enabled", enabled], ["capture", capture], ["sessions", sessions], ["agent", agent], ["awake", awake], ["keepAwake", keepAwake]] as const) {
       if (value && this.sent[key] !== value) { this.sent[key] = value; this.bridge.send(value); }

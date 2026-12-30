@@ -66,7 +66,7 @@ const apps = [terminal, { name: "Messages", bundleID: "com.apple.MobileSMS", pid
  * in another app's window, in order. `before`: what has scrolled away. `slow`: its app doesn't answer in time. `cut`: only the start and the end of it could be read. `asleep`: other windows have covered it for so long that nothing in it can be read until it is shown. */
 export type Place = { app: string; title: string; text?: string; before?: string; rows?: string[]; says?: string[]; tab?: boolean; desk?: boolean; slow?: boolean; cut?: boolean; asleep?: boolean };
 /** `text`: what Terminal shows. `draft`: what is typed in another app's message field, `shows`: what else its window says. `hold`: a command it never answers. `before`: what happens as each command arrives. `did`: the commands of these kinds so far. */
-type Mac = { /** Its message box keeps what stands there, whatever key deletes it. */ sticks?: boolean; places?: Place[]; tabs: "allowed" | "ask" | "denied"; app: typeof terminal; button: string; saved: boolean; idle: number; /** How many seconds ago the person last used which app; undefined for a Mac app that doesn't tell them apart. */ used?: Record<string, number>; text: string; draft: string; /** What stands in a second message box beside the same button. */ other: string; /** What stands in a box of the same window that has nothing to do with the button, such as a document that is open beside the chat. */ apart: string; /** How many files or pictures stand beside the message box, each with a button to remove it. */ attached: number; /** The keyboard is on something of this kind and not in the message box. */ on: string; /** An app whose message box can't be read. */ mute: boolean; /** A window too large to find all of its boxes. */ vast: boolean; shows: string[]; /** The title of the other apps' windows. */ title: string; window: string; readable: boolean; hold: string; before?: () => void; commands: Command[];
+type Mac = { /** Its message box keeps what stands there, whatever key deletes it. */ sticks?: boolean; /** An app keeps the display on for a film or a call, as macOS tells while that app is in front, or behind the lock screen as well. */ film?: "in front" | "always"; /** How many looks after an unlock find its windows not back yet. */ waking?: number; /** What an app is called in the language of this Mac. */ called?: Record<string, string>; places?: Place[]; tabs: "allowed" | "ask" | "denied"; app: typeof terminal; button: string; saved: boolean; idle: number; /** How many seconds ago the person last used which app; undefined for a Mac app that doesn't tell them apart. */ used?: Record<string, number>; text: string; draft: string; /** What stands in a second message box beside the same button. */ other: string; /** What stands in a box of the same window that has nothing to do with the button, such as a document that is open beside the chat. */ apart: string; /** How many files or pictures stand beside the message box, each with a button to remove it. */ attached: number; /** The keyboard is on something of this kind and not in the message box. */ on: string; /** An app whose message box can't be read. */ mute: boolean; /** A window too large to find all of its boxes. */ vast: boolean; shows: string[]; /** The title of the other apps' windows. */ title: string; window: string; readable: boolean; hold: string; before?: () => void; commands: Command[];
   messages: { type: string; on?: boolean; background?: boolean; id?: string }[]; send(value: unknown): void; status(locked: boolean, saved?: boolean): void; did(...ops: string[]): Command[];
   /** Decision 0306: whether it is locked; `stuck`: it doesn't lock when told to; `deaf`: it still does what comes between a touch and the lock; `touch`: someone moves its mouse or presses a key; `leave`: the Mac app goes away. */ readonly locked: boolean; stuck: boolean; deaf: boolean; touch(): void; leave(): Promise<void> };
 /** The Mac app's side of the bridge, with Terminal and two apps to write messages in. `idle` is how many seconds nobody has used the Mac. `places`: what is open, for a Mac app that tells its windows and tabs apart (decision 0300);
@@ -104,6 +104,7 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
   /** What the Mac app answers when it is asked for one place (`place`) or, by the assistant, for a window it names. */
   const lookAt = (command: Command): Reply => {
     const app = apps.find(item => [item.name, item.bundleID].includes(command.app!) && mac.places!.some(place => place.app === item.name)), titles = (list: Place[]) => list.map(place => place.title).join("; ");
+    if (!isLocked && mac.waking) { mac.waking--; return { ok: false, error: "elsewhere" }; }
     if (!app) return { ok: false, error: "not_running", message: [...new Set(mac.places!.map(place => place.app))].join("; ") };
     const own = mac.places!.filter(place => place.app === app.name), scripted = app === terminal && mac.tabs === "allowed", words = command.named ?? command.window;
     const open = own.filter(place => scripted || !isLocked && !place.tab && !place.desk), titled = words ? open.filter(place => has(place.title, words)) : open;
@@ -132,10 +133,10 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     const drafts = expects.drafts!.map(bare), filled = mac.mute ? [] : [mac.draft, mac.other].map(bare).filter(Boolean);
     return mac.app !== terminal && !mac.attached && (action === "press" && !expects.boxes ? !mac.mute && bare(mac.draft) === drafts[0] : expects.boxes === "boxes-1" && filled.includes(drafts[0]!) && filled.every(text => drafts.includes(text))); };
   const answer = (command: Command): Reply => {
-    if (command.op === "idle") return { ok: true, data: { seconds: mac.idle, ...command.app && mac.used ? { app: mac.used[command.app] ?? 86_400 } : {} } };
-    if (options.guards && !["unlock", "lock", "unlock_keep"].includes(command.op)) { if (!mac.deaf && (halted === command.id || touched && opened === "guarded")) return { ok: false, error: "stopped" }; if (isLocked) return { ok: false, error: "locked" }; }
+    if (command.op === "idle") return { ok: true, data: { seconds: mac.idle, ...mac.film === "always" || mac.film && !isLocked ? { watching: true } : {}, ...command.app && mac.used ? { app: mac.used[command.app] ?? 86_400 } : {} } };
+    if (options.guards && !["unlock", "unlock_with", "lock", "unlock_keep"].includes(command.op)) { if (!mac.deaf && (halted === command.id || touched && opened === "guarded")) return { ok: false, error: "stopped" }; if (isLocked) return { ok: false, error: "locked" }; }
     if (mac.places && command.op === "look") return lookAt(command);
-    if (mac.places && command.op === "observe") { const place = shown(); return { ok: true, data: { app: mac.app, window: { title: place ? windowTitle(place) : "" }, display: { width: 1440, height: 900 }, elements: place ? [...bar(place), ...contents(place, 500)] : [], truncated: false } }; }
+    if (mac.places && command.op === "observe") { const place = shown(); return { ok: true, data: { app: mac.app, window: { title: place ? windowTitle(place) : "" }, display: { width: 1440, height: 900 }, elements: place ? [...bar(place), ...contents(place, 500).filter(item => item.role !== "AXRow")] : [], truncated: false } }; }
     if (mac.places && command.op === "act" && mac.app === terminal) {
       const tabs = mac.places.filter(place => place.app === "Terminal" && !place.desk), at = tabs.findIndex(place => !place.tab), step = /^ControlOrMeta\+Shift\+([[\]])$/.exec(command.key ?? "")?.[1];
       if (step) tabs.forEach((place, index) => { place.tab = index !== (at + (step === "]" ? 1 : tabs.length - 1)) % tabs.length; });
@@ -158,6 +159,8 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     if (command.op === "observe") return { ok: true, data: { app: mac.app, window: { title: mac.window }, display: { width: 1440, height: 900 }, elements: area(500), truncated: false } };
     // As the Mac app does, the lock's new state follows its answer.
     if (command.op === "lock" && !isLocked && (mac.stuck || touched && opened !== "guarded")) return { ok: false, error: mac.stuck ? "not_locked" : "in_use" };
+    // Typed on a device of theirs: it is theirs from then on.
+    if (command.op === "unlock_with") { opened = undefined; openings++; isLocked = false; setTimeout(() => { if (!isLocked) mac.status(false); }, 10); return { ok: true }; }
     if (command.op === "unlock") { opened = command.guarded ? "guarded" : "plain"; openings++; touched = false; }
     if (command.op === "lock" && options.guards && !isLocked) { locksLater(() => mac.send({ type: "result", id: command.id, ok: true })); return undefined; }
     // The person asked for it, so it is theirs.
@@ -179,6 +182,7 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     const message = JSON.parse(String(event.data));
     mac.messages.push(message);
     if (message.type !== "command") return;
+    if (mac.called?.[message.app]) message.app = mac.called[message.app];
     // Refused at the moment of the key, nothing of it happens.
     if (message.op === "act" && !stands(message)) { mac.send({ type: "result", id: message.id, ok: false, error: "draft_changed" }); return; }
     mac.commands.push(message);
@@ -192,3 +196,5 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
   await f.until(async () => f.host.computer!.desktop, state => state.bridge && state.locked === (options.locked === true));
   return mac;
 }
+/** The Mac app does this one at once, and says so only after a while. */
+export const slowly = (mac: Awaited<ReturnType<typeof macApp>>, id: string, milliseconds: number) => { const tell = mac.send; mac.send = value => { if ((value as { id?: string }).id !== id) return tell(value); mac.send = tell; setTimeout(() => tell(value), milliseconds); }; };

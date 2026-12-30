@@ -12,7 +12,8 @@ export const lookWhere = Type.Object({
   other: Type.Optional(Type.String({ minLength: 1, maxLength: 400, description: "Anything else: a file or folder, one of Ox's lists, a connected service." })),
 }, { ...strict, description: lookWhereNote });
 const seenText = { sees: Type.Optional(Type.String({ description: "The window or tab Ox found and will look at." })),
-  cannotSee: Type.Optional(Type.String({ description: "Why Ox can't see it at the moment and what would help. Tell the user in a sentence if they count on it." })) };
+  cannotSee: Type.Optional(Type.String({ description: "Why Ox can't see it at the moment and what would help. Tell the user in a sentence if they count on it." })),
+  whileLocked: Type.Optional(Type.String({ description: "How Ox looks while the Mac is locked." })) };
 export const lookResults = Type.Union([Type.Literal("met"), Type.Literal("not_met"), Type.Literal("unknown")], { description: "What the last look came to. unknown: nobody could see it, so don't say that it isn't done." });
 const followUp = Type.Object({
   id: Type.String(), name: Type.String(), lookFor: Type.String(), state: Type.Union([Type.Literal("watching"), Type.Literal("ended")]),

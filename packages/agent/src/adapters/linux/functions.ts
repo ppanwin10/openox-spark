@@ -118,7 +118,7 @@ export function directToolGuidance(names: readonly string[]) {
 const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.service.create"];
 const scheduleCreate = contracts["ox.schedule.create"];
 const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema, terminalCheck: terminalCheckSchema, desktopCheck: desktopCheckSchema,
-  request: { type: "string" }, lastResult: { type: "string" }, sees: { type: "string" }, cannotSee: { type: "string" }, lastSeen: { type: "string" },
+  request: { type: "string" }, lastResult: { type: "string" }, sees: { type: "string" }, cannotSee: { type: "string" }, whileLocked: { type: "string" }, lastSeen: { type: "string" },
   lastOutcome: { type: "string", enum: ["met", "not_met", "unknown", "succeeded", "cancelled", "failed"], description: "For a wait: met, not_met, or unknown when nobody could see it (see cannotSee and lastSeen). For other work: how its last run went." }, taskOperations: { type: "array", items: { type: "string", enum: taskOperations } }, revoked: { type: "boolean" } };
 const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...computerHealthContracts, ...fileContracts, ...searchContracts, ...phoneContracts, ...codingContracts, ...recallContracts, ...childrenContracts,
   ...settingsContracts, ...followUpContracts,

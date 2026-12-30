@@ -11,8 +11,10 @@ const reasons = ["locked", "bridge", "screen", "accessibility", "off", "old", "r
 /** Why nobody saw it. `old`: the Mac app can't read behind the person's work. `refused`: the person keeps the app from the assistant. `closed`: the app isn't open. `gone`: nothing there has that name. `hidden`: a tab that isn't shown.
  * `elsewhere`: a window on another desktop. `covered`: one that other windows have covered for so long that its app put it to sleep. `several`: more than one fits. `inUse`: it takes the computer itself, and someone is using it. `unread`: nothing was read, or not this place. `unclear`: what is there doesn't show it. `failed`: the look itself went wrong. */
 export type Unseen = typeof reasons[number];
+/** Decision 0309: a request of the person's own is being worked on, or has the computer and waits for their answer. */
+export type Theirs = "works" | "asks";
 /** `again`: how long until it can be tried again, where that is known. `from`: where what it saw came from, if that isn't public. */
-export type LookEnd = { result: Verdict; why?: Unseen; saw?: string; again?: number; from?: string[] };
+export type LookEnd = { result: Verdict; why?: Unseen; /** Of "inUse": it was a request of the person's own that had the computer. */ theirs?: Theirs; saw?: string; again?: number; from?: string[] };
 /** `cut`: what stands between the start and the end of a long window is missing. */
 export type Sight = { app: { name: string; bundleID: string; pid: number }; title: string; text: string; cut?: true };
 /** `there`: what is there instead. */
@@ -64,7 +66,7 @@ export const lookAgain = (times: number): number | undefined => [60_000, 4 * 60_
 /** What bringing the app forward can solve, once nobody is using the computer. A place with another name may be on another desktop. */
 export const needsFront = (why: Unseen) => why === "hidden" || why === "elsewhere" || why === "covered" || why === "gone" || why === "locked";
 /** What keeps the whole computer from being read, so it holds up everything that is followed there. */
-export const wholeComputer = (why: Unseen) => ["locked", "bridge", "screen", "accessibility", "off", "old"].includes(why);
+export const wholeComputer = (why: Unseen) => ["locked", "bridge", "screen", "accessibility", "off", "old", "inUse"].includes(why);
 
 const clock = (at: number, language: "en" | "zh-Hans", now = Date.now()) => {
   const zone = hostTimeZone(), day = (value: number) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, dateStyle: "short" }).format(value);
@@ -85,8 +87,11 @@ function faultOf(message: string): [en: string, zh: string] {
   const said = oneLine(typeof words === "string" ? message.slice(0, at) + words : message).replace(/[.。]$/, "");
   return [said, said];
 }
+/** Decision 0309: a look that let a request of theirs go first says so, and not that somebody was there. */
+type Said = Unseen | Theirs;
+export const saidWhy = ({ why, theirs }: { why: Unseen; theirs?: Theirs }): Said => why === "inUse" && (theirs === "works" || theirs === "asks") ? theirs : why;
 type Unreadable = { it: string; inApp: string; app: string; host: string; said: string };
-function whyEnglish(why: Unseen, { it, inApp, app, host, said }: Unreadable) {
+function whyEnglish(why: Said, { it, inApp, app, host, said }: Unreadable) {
   switch (why) {
     case "hidden": return `${it} is in a tab of ${app} that isn’t shown, so I can’t see it until nobody is using ${host}.`;
     case "elsewhere": return `I can’t see ${inApp} right now: it seems to be on another desktop of ${host}, and I only go there when nobody is using it.`;
@@ -101,12 +106,14 @@ function whyEnglish(why: Unseen, { it, inApp, app, host, said }: Unreadable) {
     case "gone": return `I can’t find ${inApp} any more. It may have been closed or renamed.`;
     case "several": return `There is more than one ${inApp}, so I can’t tell which to look at.`;
     case "inUse": return `To see ${inApp} I’d have to bring it to the front, and someone is using ${host}. I’ll look as soon as nobody is.`;
+    case "works": return `I’m busy with something else you asked for, and will look at ${inApp} right after that.`;
+    case "asks": return `I can’t look at ${inApp} yet: something else you asked for has the computer and waits for your answer. I’ll look right after that.`;
     case "unread": return `I couldn’t read ${inApp}.`;
     case "unclear": return `I can see ${inApp}, but can’t tell whether it has happened${said ? `: ${said}` : "."}`;
     case "failed": return `I couldn’t look at ${inApp}${said ? `: ${faultOf(said)[0]}` : ""}.`;
   }
 }
-function whyChinese(why: Unseen, { it, inApp, app, host, said }: Unreadable) {
+function whyChinese(why: Said, { it, inApp, app, host, said }: Unreadable) {
   switch (why) {
     case "hidden": return `${it}在${app}的后台标签里，我现在看不到，要等没人用${host}时才会切过去看。`;
     case "elsewhere": return `现在看不到${inApp}：它好像在${host}的另一个桌面上，没人用电脑的时候我才会过去看。`;
@@ -121,6 +128,8 @@ function whyChinese(why: Unseen, { it, inApp, app, host, said }: Unreadable) {
     case "gone": return `我在${app}里找不到${it}了，可能已经关掉或改了名字。`;
     case "several": return `${app}里不止一个${it}，我分不清该看哪一个。`;
     case "inUse": return `要看${inApp}得把它切到前面，可${host}一直有人在用。没人用的时候我会马上看。`;
+    case "works": return `我正在忙你交代的另一件事，做完马上去看${inApp}。`;
+    case "asks": return `我还没法看${inApp}：你交代的另一件事占着电脑，在等你回答。你回答后我马上去看。`;
     case "unread": return `我没能读到${inApp}。`;
     case "unclear": return `我看得到${inApp}，但判断不出有没有等到${said ? `：${said}` : "。"}`;
     case "failed": return `这几次都没看成${inApp}${said ? `：${faultOf(said)[1]}` : ""}。`;
@@ -129,7 +138,7 @@ function whyChinese(why: Unseen, { it, inApp, app, host, said }: Unreadable) {
 /** In Chinese a space stands only between a Latin letter or digit and a Chinese one. */
 const spaced = (text: string) => `${/^[\x21-\x7e]/.test(text) ? " " : ""}${text}${/[\x21-\x7e]$/.test(text) ? " " : ""}`;
 /** Why something can't be seen, in one sentence. */
-export function whyUnseen(where: Where | undefined, why: Unseen, host: string, detail: string | undefined, language: "en" | "zh-Hans") {
+export function whyUnseen(where: Where | undefined, why: Said, host: string, detail: string | undefined, language: "en" | "zh-Hans") {
   const app = where?.app ?? "", said = detail ? oneLine(detail) : "", name = where?.named ?? (where?.other && oneLine(where.other, 80));
   if (language === "en") { const it = name ? `“${name}”` : app || where?.page || "what I’m waiting for"; return whyEnglish(why, { it, inApp: where?.named ? `${it} in ${app}` : it, app, host, said }); }
   const it = name ? `「${name}」` : spaced(app || where?.page || "要等的内容");
@@ -138,11 +147,17 @@ export function whyUnseen(where: Where | undefined, why: Unseen, host: string, d
 const ended = (text: string, zh: boolean) => /[.!?。！？…]$/u.test(text) ? text : `${text}${zh ? "。" : "."}`;
 /** One sentence after the other. A Latin full stop keeps the space after it, also before Chinese. */
 const sentences = (parts: string[], zh: boolean) => parts.map((part, at) => at < parts.length - 1 && (!zh || /[.!?]$/.test(part)) ? `${part} ` : part).join("");
+/** Decision 0309: what would let it look on a locked Mac: a saved password, or the switch for that. */
+export type LockHelp = "password" | "switch";
+export const lockHelp: Record<LockHelp, [en: string, zh: string]> = {
+  password: ["To let me look while it’s locked, save your Mac password in Settings › Host and connections.", "想让我锁屏时也能看，可以在“设置 › 主机与连接”里保存 Mac 密码。"],
+  switch: ["To let me look while it’s locked, turn on “Unlock by itself for a look” in Settings › Host and connections.", "想让我锁屏时也能看，可以在“设置 › 主机与连接”里打开“锁屏时自己解锁查看”。"],
+};
 /** What the chat hears once nobody has seen it for a while: what can't be seen and why, what was seen last, and what comes next. The time stays open (`{time}`, at `seenAt`), so that each device writes it in its own time zone. */
-export function unseenNote(where: Where | undefined, why: Unseen, host: string, detail: string | undefined, last: { at: number; text: string } | undefined) {
+export function unseenNote(where: Where | undefined, why: Said, host: string, detail: string | undefined, last: { at: number; text: string } | undefined, help?: LockHelp) {
   const say = (language: "en" | "zh-Hans") => {
     // Some of these say themselves when it looks again.
-    const zh = language === "zh-Hans", next = ["locked", "bridge", "inUse"].includes(why) ? "" : why !== "hidden" ? zh ? "我会继续试。" : "I’ll keep trying."
+    const zh = language === "zh-Hans", next = why === "locked" && help ? lockHelp[help][zh ? 1 : 0] : ["locked", "bridge", "inUse", "works", "asks"].includes(why) ? "" : why !== "hidden" ? zh ? "我会继续试。" : "I’ll keep trying."
       : zh ? `允许 OpenOx 读取${spaced(where?.app ?? "")}的标签后，我随时都能看（在${spaced(host)}上的“设置 › 主机与连接”里打开）。` : `Let OpenOx read ${where?.app}’s tabs and I can always look (on ${host}: Settings › Host and connections).`;
     return sentences([whyUnseen(where, why, host, detail, language), last && (zh ? `上次看到是 {time}：${oneLine(last.text)}` : `Last seen {time}: ${oneLine(last.text)}`), next].flatMap(part => part ? [ended(part, zh)] : []), zh);
   };
@@ -166,20 +181,20 @@ export const happenedNote = (saw: string, [rest, restZh]: readonly [en: string, 
 export const notedText = (note: { summary: string; summaryZh: string; seenAt?: number }, language: "en" | "zh-Hans") => (language === "zh-Hans" ? note.summaryZh : note.summary).replace("{time}", note.seenAt === undefined ? "" : clock(note.seenAt, language));
 
 /** What stands in the record for a look that saw nothing, in both languages so that every device shows the same. */
-const unreadLines: Record<Unseen, [en: string, zh: string]> = {
+const unreadLines: Record<Said, [en: string, zh: string]> = {
   locked: ["The computer was locked.", "电脑锁着。"], bridge: ["OpenOx wasn’t open on the computer.", "电脑上没有打开 OpenOx。"], screen: ["Screen Recording is off for OpenOx.", "OpenOx 没有“屏幕录制”权限。"],
   accessibility: ["Accessibility is off for OpenOx.", "OpenOx 没有“辅助功能”权限。"], off: ["Computer use is off.", "没有允许 OpenOx 使用这台电脑。"], old: ["OpenOx on the computer is too old to look in the background.", "电脑上的 OpenOx 版本太旧，不能在后台看。"],
   refused: ["The assistant may not read this app.", "没有允许助手看这个应用。"], closed: ["The app isn’t open.", "应用没有打开。"], gone: ["It isn’t there, or has another name.", "找不到，可能关掉了或改了名字。"], hidden: ["It’s in a tab that isn’t shown.", "它在后台标签里。"],
-  elsewhere: ["It seems to be on another desktop.", "它好像在另一个桌面上。"], covered: ["Other windows had covered it for too long.", "它被别的窗口挡住太久，读不到。"], several: ["More than one thing there has that name.", "那里不止一个叫这个名字。"], inUse: ["Someone was using the computer.", "有人在用电脑。"], unread: ["Nothing could be read.", "没读到内容。"],
+  elsewhere: ["It seems to be on another desktop.", "它好像在另一个桌面上。"], covered: ["Other windows had covered it for too long.", "它被别的窗口挡住太久，读不到。"], several: ["More than one thing there has that name.", "那里不止一个叫这个名字。"], inUse: ["Someone was using the computer.", "有人在用电脑。"], works: ["Ox was busy with something you had asked for.", "当时在忙你交代的事。"], asks: ["Something you had asked for was waiting for your answer.", "你交代的事当时在等你回答。"], unread: ["Nothing could be read.", "没读到内容。"],
   unclear: ["What is there doesn’t show it.", "看到的内容说明不了。"], failed: ["The look failed.", "没看成。"],
 };
 export const unreadLine = (why: Unseen) => unreadLines[why][0].replace(/’/g, "'");
 /** A look as the clients get it. The whole of what was said is in the chat; the history has how it begins. */
-export function lookRow<T extends { why?: Unseen; note?: string; said?: string }>(look: T) {
+export function lookRow<T extends { why?: Unseen; theirs?: Theirs; note?: string; said?: string }>(look: T) {
   const plain = look.said && replyStart(look.said, 600);
   const run = plain ? { ...look, said: plain, ...look.note && look.said!.startsWith(look.note.slice(0, 400)) ? { note: plain } : {} } : look;
   if (!run.why) return run;
-  const [because, becauseZh] = unreadLines[run.why];
+  const [because, becauseZh] = unreadLines[saidWhy({ why: run.why, theirs: run.theirs })];
   if (run.why !== "failed" || !run.note) return { ...run, because, becauseZh };
   const [en, zh] = faultOf(run.note);
   return { ...run, note: undefined, because: `${because.slice(0, -1)}: ${en}.`, becauseZh: `${becauseZh.slice(0, -1)}：${zh}。` };

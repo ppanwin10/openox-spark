@@ -292,6 +292,8 @@ export class DataControls {
     this.host.active = null;
     // Decision 0090: the usage counts are Host data outside the Profile's content (so no inventory depends on them); Reset clears them once it is complete.
     await this.host.usage?.clear();
+    // Decision 0309: nor does the record of unlocks outlast it, one from before its gate was switched off included.
+    await (this.host.unlocks?.clear() ?? rm(join(this.host.paths.data, "unlocks.json"), { force: true }));
     await this.host.health?.forget();
     // Decision 0098: the messages waiting for chats are gone with the chats.
     this.host.queue.clear();

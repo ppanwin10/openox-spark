@@ -232,7 +232,7 @@ test.if(process.platform === "darwin")("NXC-03/04 real Swift screen client decod
 
 test("NQU-01–04: only the controlling paired phone can request a saved unlock for the current lock", async () => {
   const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_COMPUTER_USE",
-    "OPENOX_MAC_UNLOCK", "OPENOX_NATIVE_APPS", "OPENOX_COMPUTER_PAGE", "OPENOX_MUSE_APP_SHELL", "OPENOX_QUICK_UNLOCK"];
+    "OPENOX_MAC_UNLOCK", "OPENOX_NATIVE_APPS", "OPENOX_COMPUTER_PAGE", "OPENOX_MUSE_APP_SHELL", "OPENOX_QUICK_UNLOCK", "OPENOX_FOLLOW_THROUGH"];
   const prior = new Map(keys.map(key => [key, process.env[key]]));
   for (const key of keys) process.env[key] = "1";
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
@@ -300,6 +300,21 @@ test("NQU-01–04: only the controlling paired phone can request a saved unlock 
         expect(commands()).toHaveLength(1);
         expect(link.messages.filter(message => message.op === "lock" || message.op === "unlock_with" ||
           message.type === "input" && message.event.type !== "modifiers")).toEqual([]);
+        // Decision 0309: it is on record as theirs, also where the phone was gone before the Mac had answered.
+        const unlocks = async () => (await (await api("/api/computer/agent/unlocks", mac)).json()).unlocks.map((row: Record<string, unknown>) => ({ ...row, at: typeof row.at }));
+        const entry = { at: "string", for: "device", name: "QA phone", saw: [], end: "kept" };
+        expect(await unlocks()).toEqual([entry]);
+        change(true, true);
+        await action.waitFor({ timeout: 5_000 });
+        const from = link.messages.length;
+        await action.tap();
+        await link.next(message => message.type === "command" && message.op === "unlock" && link.messages.indexOf(message) >= from);
+        await page.goto("about:blank");
+        await Bun.sleep(300);
+        link.send({ type: "result", id: link.messages.findLast(message => message.op === "unlock")!.id, ok: true });
+        change(false, true);
+        await Bun.sleep(300);
+        expect(await unlocks()).toEqual([entry, entry]);
       } finally {
         clearInterval(timer);
         await context.close();

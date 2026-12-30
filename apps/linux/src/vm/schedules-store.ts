@@ -7,7 +7,7 @@ import { nextOccurrence, validRecurrence, validTimeZone, type Recurrence } from 
 import { contentState, resetSource, syncContentState } from "./content-state";
 import { desktopProgressEnabled, taskGrantsEnabled, watchPreflightEnabled } from "../config";
 import { askedInTerminal, sameAskedStep, terminalCondition, terminalLine, type AskedStep, type Blocker, type DesktopTarget } from "./follow-through";
-import { isUnseen, lookAgain, validWhere, type LookEnd, type Unseen, type Verdict, type Where } from "./looks";
+import { isUnseen, lookAgain, validWhere, type LookEnd, type Theirs, type Unseen, type Verdict, type Where } from "./looks";
 import { canCheck, lockedNote, taskBinding, validTaskGrant, type TaskGrant, type TaskScope } from "./task-authorization";
 
 export type ScheduleState = "active" | "running" | "paused" | "completed" | "expired";
@@ -26,7 +26,7 @@ export type FollowThrough = { computer: boolean; blocked: Blocker | null; finish
   happened?: number; told?: true; front?: true; found?: string; barred?: true;
   /** Decision 0300: the one place it is looked for. `quiet`: the person doesn't know of it, so they aren't told either when it can't be seen. `unseen`: since when nobody has seen it, and why (`told`: the chat has heard it, `unseenTold`: when it
    * last did, about `unseenWhy`). `seen`: what was seen last, and `from` where, if that isn't public. `titled`: the place was found by its title. */
-  where?: Where; titled?: true; quiet?: true; unseen?: { since: number; why: Unseen; told?: true } | null; unseenTold?: number; unseenWhy?: Unseen; seen?: { at: number; text: string; from?: string[] } };
+  where?: Where; titled?: true; quiet?: true; unseen?: { since: number; why: Unseen; theirs?: Theirs; told?: true } | null; unseenTold?: number; unseenWhy?: Unseen; seen?: { at: number; text: string; from?: string[] } };
 export const askedFor = (follow?: FollowThrough): AskedStep | undefined => follow?.terminalApproval?.text
   ? { app: "com.apple.Terminal", text: follow.terminalApproval.text, key: "Enter" } : follow?.asked;
 export interface Schedule {
@@ -51,7 +51,7 @@ export interface Schedule {
 export type SchedulePhase = "live" | "paused" | "ended";
 /** `asleepAt`: decision 0080, the time the run fell due while the Mac slept (it ran when the Mac woke). */
 /** Decision 0300: `result`: what a look came to, with `why` nobody saw it. Looks in a row that saw nothing for the same reason are one entry: `times` of them, the first at `since`. An earlier version, which knows only `outcome`, sees one that didn't count. */
-export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number; note?: string; result?: Verdict; why?: Unseen; since?: number; times?: number } & Heard;
+export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number; note?: string; result?: Verdict; why?: Unseen; theirs?: Theirs; since?: number; times?: number } & Heard;
 /** Decision 0307: what came of work beside a chat, for the agent of that chat: whether the person was told, and what was said (or would have been). */
 export type Heard = { told?: boolean; said?: string };
 /** How often in a row nobody saw it, up to now. */
@@ -581,9 +581,9 @@ export class ScheduleStore {
       if (!schedule) return;
       if (schedule.authorization && (schedule.token !== token || schedule.state !== "running")) return;
       const note = look ? look.saw : (schedule.authorization || ownFollowUp(schedule)) && (outcome.kind === "failed" ? outcome.message : outcome.kind === "succeeded" ? outcome.note : undefined);
-      const before = schedule.runs ?? [], same = look?.result === "unknown" && before[0]?.result === "unknown" && before[0].why === look.why ? before[0] : undefined;
+      const before = schedule.runs ?? [], same = look?.result === "unknown" && before[0]?.result === "unknown" && before[0].why === look.why && before[0].theirs === look.theirs ? before[0] : undefined;
       Object.assign(schedule, { lastRunAt: at, lastOutcome: bounded(outcome), lastConversationId: conversationId,
-        runs: [{ at, outcome: outcome.kind, ...look ? { result: look.result, ...look.why ? { why: look.why } : {} } : {}, ...note ? { note: note.slice(0, scheduleLimits.outcome) } : {}, ...asleepAt === undefined ? {} : { asleepAt },
+        runs: [{ at, outcome: outcome.kind, ...look ? { result: look.result, ...look.why ? { why: look.why } : {}, ...look.theirs ? { theirs: look.theirs } : {} } : {}, ...note ? { note: note.slice(0, scheduleLimits.outcome) } : {}, ...asleepAt === undefined ? {} : { asleepAt },
           ...same ? { since: same.since ?? same.at, times: (same.times ?? 1) + 1 } : {}, ...heard ? { told: heard.told === true, ...heard.said?.trim() ? { said: heard.said.trim().slice(0, scheduleLimits.said) } : {} } : {} },
         // What was said before that is kept shorter, and longer ago as its first lines.
         ...(same ? before.slice(1) : before).map((run, index) => { if (run.said === undefined) return run; const { said, ...rest } = run; return index < 2 ? { ...rest, said: said.slice(0, 1_500) } : { ...rest, note: rest.note ?? said.slice(0, scheduleLimits.outcome) }; })].slice(0, scheduleLimits.runs) });
@@ -591,7 +591,7 @@ export class ScheduleStore {
         const { unseen, ...follow } = schedule.followThrough;
         const why = look.why ?? "unread";
         // One that kept quiet, since the chat had just heard the same of another, says so once it has a trouble of its own.
-        schedule.followThrough = look.result === "unknown" ? { ...follow, unseen: { since: unseen?.since ?? at, why, ...unseen?.told && (unseen.why === why || follow.unseenTold !== undefined) ? { told: true as const } : {} } }
+        schedule.followThrough = look.result === "unknown" ? { ...follow, unseen: { since: unseen?.since ?? at, why, ...look.theirs ? { theirs: look.theirs } : {}, ...unseen?.told && (unseen.why === why || follow.unseenTold !== undefined) ? { told: true as const } : {} } }
           : { ...follow, ...note ? { seen: { at, text: note.slice(0, scheduleLimits.outcome), ...look.from?.length ? { from: look.from } : {} } } : {} };
       }
       if (outcome.kind === "succeeded" && outcome.commit) schedule.lastCommit = outcome.commit;

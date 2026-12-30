@@ -8,8 +8,9 @@ import { Providers, customProviderID, failureState, httpState, isLocalProvider, 
 import { connectionConflict, connectionRef, connectionUnavailable } from "./model-connections";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
-import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, personalLearningEnabled, providerSignInEnabled, talkGuideEnabled, windowViewEnabled } from "./config";
+import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, unlockRecordEnabled, personalLearningEnabled, providerSignInEnabled, talkGuideEnabled, windowViewEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
+import { Unlocks } from "./unlocks";
 import { chatLinkReportPath, computerFieldReceiptsEnabled, desktopProgressEnabled, taskGrantsEnabled, implicitPlanningEnabled, watchPreflightRequested } from "./config";
 import { dataSettingsEnabled, messageGrantsEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
@@ -145,6 +146,7 @@ export class Host {
   readonly providers: Providers;
   /** Decision 0090 (`OPENOX_MODEL_USAGE`): what this computer counted of each connection's and model's replies. */
   usage?: UsageLedger;
+  unlocks?: Unlocks;
   readonly devices: Devices;
   readonly hostID: string;
   readonly version: string;
@@ -299,6 +301,7 @@ export class Host {
       host.usage = await UsageLedger.open(join(paths.data, "model-usage.json"), hostTimeZone, error => logs.warning("usage", describe(error)));
       providers.counting(message => host.usage?.record(message));
     }
+    if (unlockRecordEnabled()) host.unlocks = await Unlocks.open(join(paths.data, "unlocks.json"), error => logs.warning("computer", `record of unlocks: ${describe(error)}`));
     // Decision 0064: with the app shell, the Mac app's bridge also brings the Mac's sleep notice and its Keep awake switch.
     if (remoteControlEnabled() || computerUseEnabled() || appShellEnabled() && process.platform === "darwin") host.computer = await Computer.open(host, paths.data);
     else await Computer.close(paths.data);
@@ -1737,6 +1740,7 @@ export class Host {
     await this.profile?.close();
     await this.browser?.shutdown();
     await this.usage?.flush();
+    await this.unlocks?.flush();
     await this.relayChats.flush();
     await this.queue.flush();
     await this.runs.flush();

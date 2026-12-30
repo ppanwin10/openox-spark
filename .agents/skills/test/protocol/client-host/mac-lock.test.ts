@@ -1,16 +1,17 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import { fixture, shots, type Fixture, type OpenOptions } from "./fixtures/model-browser";
-import { newChat, useModel, view, type Model } from "./fixtures/held-model";
-import { ask, macApp, notices, parsed, turn, words, type Step } from "./fixtures/agent-turns";
-import { desk, looks, ownOf, run, script, start } from "./fixtures/looks";
+import { callTool, newChat, textOf, useModel, view, type Model, type Wire } from "./fixtures/held-model";
+import { ask, lastUser, macApp, notices, parsed, say, sinceUser, slowly, turn, words, type Command, type Place, type Step } from "./fixtures/agent-turns";
+import { desk, finish, looks, ownOf, run, script, start, writing } from "./fixtures/looks";
+import { Unlocks } from "../../../../../apps/linux/src/unlocks";
 import { items, lines } from "./fixtures/limits";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
-// Decision 0306: a Mac that OpenOx unlocked never stands open (LK-01–LK-27; LK-14 in computer-use). The Mac here is a scripted one; the waits are shortened.
+// Decision 0306: a Mac that OpenOx unlocked never stands open (LK-01–LK-27; LK-14 in computer-use). Decision 0309: background work may unlock it for a look, and every unlock is on record (LK-28–LK-36). The Mac here is a scripted one; the waits are shortened.
 const alone = { browser: false, name: "mac-lock" };
 /** As on the person's own Mac: a card for something they do themselves ends the turn, and their answer to it starts the next one. */
 const gates = { OPENOX_COMPUTER_USE: "1", OPENOX_COMPUTER_OUTLINE_ONLY: "1", OPENOX_COMPUTER_VISIBLE_TERMINAL: "1", OPENOX_COMPUTER_TRUST: "1", OPENOX_FOLLOW_THROUGH: "1", OPENOX_CLEAR_STATUS: "1", OPENOX_FOLDER_ACCESS: "1",
@@ -193,10 +194,10 @@ test("LK-07 touched during a look nobody asked for just then, the Mac is locked 
     looks(model, [open("Terminal"), seen]);
     mac.idle = 600;
     let touched = false;
-    mac.before = () => { if (!touched && mac.commands.at(-1)!.op === "observe") { touched = true; mac.idle = 0; mac.touch(); } };
+    mac.before = () => { if (!touched && !mac.locked && mac.commands.at(-1)!.op === "look") { touched = true; mac.idle = 0; mac.touch(); } };
     await run(f, id);
     await locked(f, mac);
-    expect(await f.until(() => ownOf(f, id), row => row.looks.length > 0 && row.state === "active")).toMatchObject({ watching: true, looks: [{ result: "unknown", why: "locked" }] });
+    expect(await f.until(() => ownOf(f, id), row => row.looks.length > 0 && row.state === "active")).toMatchObject({ watching: true, looks: [{ result: "unknown", why: "inUse" }] });
     expect((await f.until(() => notesOf(f, chat, "touched"), notes => notes.length > 0))).toHaveLength(1);
     expect(pushed.map(notice => notice.body)).toEqual(["Someone touched the mouse or keyboard of Models fixture while OpenOx had it unlocked. OpenOx locked it at once."]);
     expect(did(mac)).toEqual(["unlock", "lock"]);
@@ -205,7 +206,7 @@ test("LK-07 touched during a look nobody asked for just then, the Mac is locked 
     await f.until(() => ownOf(f, id), row => row.looks[0]?.result === "not_met" && row.state === "active");
     await locked(f, mac);
     expect([did(mac).slice(0, 4), lines(await view(f, chat)).length]).toEqual([["unlock", "lock", "unlock", "lock"], 1]);
-  }, { ...desk, OPENOX_LOCK_RETRY_MS: "60" }, alone);
+  }, { ...desk, OPENOX_LOCK_RETRY_MS: "60", OPENOX_AWAY_MS: "2000", OPENOX_AWAY_RETRY_MS: "200" }, alone);
 }, 60_000);
 
 test("LK-08 a Mac that doesn't lock is tried again soon, the person hears it once, and it is tried until it is locked", async () => {
@@ -621,4 +622,789 @@ test("LK-27 a Host that has just started locks what an earlier one had opened, w
     await locked(f, ours);
     expect(did(ours)).toEqual(["lock"]);
   });
+}, 60_000);
+
+/** Decision 0309: every unlock, newest first. */
+type Unlock = { at: string; for: string; name: string; mainChat?: boolean; temporary?: boolean; saw: { app: string; title?: string }[]; more?: boolean; seconds?: number; end?: string };
+const record = async (f: Fixture) => (await f.json<{ unlocks: Unlock[] }>("/api/computer/agent/unlocks")).unlocks;
+const alonePut = (f: Fixture, alone: boolean) => f.json<any>("/api/computer/agent/unlock", "PUT", { alone });
+const quietly = { ...desk, OPENOX_LOCK_RETRY_MS: "60", OPENOX_CLEAR_STATUS: "1" };
+const theirWait = (extra: Record<string, unknown> = {}): Step => ({ name: "ox_schedule_create", args: { name: "Their export", prompt: "Tell the user it's ready.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", where: { app: "Terminal", named: "Export" }, ...extra } });
+/** What a quiet look does on a Mac whose windows it can only see in front. */
+const looksInFront = (model: Model, line = "NOT YET: Exporting 3 of 5.") => { model.plan = (request: { messages: Wire[] }) => { if (!isLook(request)) return undefined; const next = [open("Terminal"), seen][sinceUser(request).length]; return next ? callTool(next.name, { purpose: "Look", ...next.args }) : say(line); }; };
+/** A quiet look that has been given what the Host has read of its place, and only says what it makes of it. */
+const isLook = (request: { messages: Wire[] }) => /quiet (?:look at something|follow-through check)/.test(lastUser(request));
+const judges = (model: Model, line = "NOT YET: Exporting 3 of 5.") => { model.plan = request => isLook(request) ? say(line) : undefined; };
+/** What a quiet look for a wait of theirs does once it has happened. */
+const found: Step[] = [{ name: "ox_todo_list", args: {} }, { name: "execute", args: { source: 'return await ox.schedule.complete({ purpose: "Condition met" });' } }];
+/** The Mac app takes its time to answer the first of these. */
+const holding = (mac: Mac, which: (command: Command) => boolean) => {
+  const held = { answer: () => {}, begun: Promise.resolve() };
+  held.begun = new Promise<void>(resolve => { mac.before = () => { const command = mac.commands.at(-1)!, tell = mac.send; if (!which(command)) return; mac.before = undefined; mac.send = value => { if ((value as { id?: string }).id !== command.id) return tell(value); mac.send = tell; held.answer = () => tell(value); }; resolve(); }; });
+  return held;
+};
+type Row = { id: string; state: string; looks: { result?: string; why?: string; because?: string }[] };
+/** A follow-up of the agent's own, or a wait of theirs, with what its looks came to. */
+const rowOf = async (f: Fixture, id: string): Promise<Row> => { const all = await f.json<any>("/api/schedules"), row = [...all.schedules, ...all.followUps ?? []].find((item: any) => item.id === id); return { ...row, looks: row.looks ?? row.runs ?? [] }; };
+const rested = (f: Fixture, id: string, count = 1) => f.until(() => rowOf(f, id), row => row.looks.length >= count && row.state === "active");
+
+test("LK-28 a look on a locked Mac, for what the agent follows and for a wait of theirs, unlocks it, reads the window and locks it again at once: nothing is typed, the chat hears nothing of it, and the record says for what, what was read, and for how long", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true }), pushed = notices(f);
+    Object.assign(mac, { idle: 600, app: { name: "Google Chrome", bundleID: "com.google.Chrome", pid: 505 } });
+    for (const [name, step] of [["The export", start()], ["Their export", theirWait()]] as const) {
+      const chat = await newChat(f), id = parsed((await ask(f, model, chat, [step]))[0]!).id as string, from = mac.commands.length;
+      judges(model);
+      await run(f, id);
+      expect((await rested(f, id)).looks[0]).toMatchObject({ result: "not_met" });
+      await locked(f, mac);
+      expect([name, did(mac, from), mac.app.name, mac.commands.slice(from).filter(command => ["open_app", "observe"].includes(command.op))]).toEqual([name, ["unlock", "lock"], "Google Chrome", []]);
+      const [entry] = await f.until(() => record(f), rows => rows[0]?.end !== undefined);
+      expect(entry).toMatchObject({ for: "look", name, saw: [{ app: "Terminal", title: "Export" }], end: "locked" });
+      expect([typeof entry!.seconds, entry!.seconds! < 2, Math.abs(Date.parse(entry!.at) - Date.now()) < 20_000]).toEqual(["number", true, true]);
+      expect([name, lines(await view(f, chat)), pushed]).toEqual([name, [], []]);
+      // What they wait for keeps the Mac from sleeping, its display aside. What the agent follows by itself never does.
+      expect([name, (mac.messages.findLast(message => message.type === "awake"))?.on ?? false]).toEqual([name, name === "Their export"]);
+      model.plan = undefined;
+    }
+    expect(await record(f)).toHaveLength(2);
+  }, quietly, alone);
+}, 60_000);
+
+test("LK-29 nobody may be there for it: a lock screen touched two minutes ago, a device that watches, or a request of theirs that is being worked on keeps the Mac locked, and they aren't told to unlock it; once that is over it is unlocked for the look", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true });
+    await f.host.updateSettings({ remoteControl: true });
+    for (const there of ["touched", "watched", "asked"] as const) {
+      const chat = await newChat(f), other = await newChat(f), id = parsed((await ask(f, model, chat, [start({ name: `The export, ${there}`, lookFor: `The export has finished, ${there}` })]))[0]!).id as string, second = parsed((await ask(f, model, chat, [start({ name: `The other, ${there}`, lookFor: `The other has finished, ${there}` })]))[0]!).id as string, before = mac.did("unlock").length, slow = writing("Here it is.");
+      mac.idle = there === "touched" ? 120 : 600;
+      const watching = there === "watched" ? await f.api("/api/computer/screen/stream?width=800&height=500") : undefined;
+      judges(model);
+      const plan = model.plan!;
+      if (there === "asked") {
+        model.plan = request => lastUser(request).endsWith("Tell me a story.") ? slow.reply : plan(request);
+        await f.json(`/api/conversations/${other}/messages`, "POST", { text: "Tell me a story." });
+        await f.until(async () => model.requests.some(request => lastUser(request).endsWith("Tell me a story.")), value => value);
+      }
+      try {
+        await run(f, id);
+        expect((await rested(f, id)).looks[0]).toMatchObject({ result: "unknown", why: "inUse", because: there === "asked" ? "Ox was busy with something you had asked for." : "Someone was using the computer." });
+        await run(f, second); await rested(f, second);
+        await Bun.sleep(300);
+        expect([there, /someone is using/i.test((await ask(f, model, chat, [{ name: "ox_followUp_list", args: {} }]))[0]!)]).toEqual([there, there !== "asked"]);
+        model.plan = there === "asked" ? request => lastUser(request).endsWith("Tell me a story.") ? slow.reply : plan(request) : plan;
+        expect([there, mac.did("unlock").length - before, mac.locked, lines(await view(f, chat)).map(line => [line.kind, line.reason])]).toEqual([there, 0, true, [["unseen", "inUse"]]]);
+        expect([there, /I’m busy with something else you asked for, and will look at “Export” in Terminal right after that/.test(lines(await view(f, chat))[0]!.summary)]).toEqual([there, there === "asked"]);
+      } finally { await watching?.body?.cancel(); slow.end(); }
+      await f.until(() => view(f, other), value => !value.busy);
+      await ask(f, model, chat, [{ name: "ox_followUp_stop", args: { id: second } }]);
+      // That someone is there the next time is another reason, so it has a line of its own.
+      if (there === "asked") {
+        mac.idle = 0;
+        await run(f, id);
+        expect((await rested(f, id, 2)).looks.map(look => look.because)).toEqual(["Someone was using the computer.", "Ox was busy with something you had asked for."]);
+      }
+      mac.idle = 600;
+      await run(f, id).catch(() => {});
+      expect((await f.until(() => rowOf(f, id), row => row.looks[0]?.result === "not_met" && row.state === "active")).looks[0]).toMatchObject({ result: "not_met" });
+      await locked(f, mac);
+      expect([there, mac.did("unlock").length - before]).toEqual([there, 1]);
+      model.plan = undefined;
+      await ask(f, model, chat, [{ name: "ox_followUp_stop", args: { id } }]);
+    }
+    // One that is at the Mac as their request comes gives way to it.
+    const chat = await newChat(f), id = parsed((await ask(f, model, chat, [start({ name: "The report", where: { other: "The report" }, lookFor: "The report has come" })]))[0]!).id as string, slow = writing(""), answer = writing("It is open."), other = await newChat(f), from = mac.commands.length, theirs = [open(), seen];
+    looksInFront(model);
+    const plan = model.plan!;
+    let thinking = true;
+    model.plan = request => { const mine = lastUser(request).endsWith("Open Copilot for me."), step = mine ? theirs[sinceUser(request).length] : undefined;
+      return step ? callTool(step.name, { purpose: "Open it", ...step.args }) : mine ? answer.reply : thinking && lastUser(request).includes("quiet look at something") && sinceUser(request).length === 1 ? slow.reply : plan(request); };
+    // While a device shows the lock screen it isn't let in either, though it finds its own way there.
+    const shown = await f.api("/api/computer/screen/stream?width=800&height=500"), unlocked = mac.did("unlock").length;
+    thinking = false;
+    await run(f, id);
+    expect([(await rested(f, id)).looks[0], mac.did("unlock").length - unlocked]).toEqual([expect.objectContaining({ why: "inUse", because: "Someone was using the computer." }), 0]);
+    await shown.body?.cancel();
+    thinking = true;
+    const opened = async (count: number) => expect(await f.until(async () => mac.commands.slice(from).filter(command => command.op === "open_app").length, value => value >= count)).toBe(count);
+    await run(f, id);
+    await opened(1);
+    expect((await record(f))[0]).toMatchObject({ for: "look", name: "The report" });
+    await f.json(`/api/conversations/${other}/messages`, "POST", { text: "Open Copilot for me." });
+    await opened(2);
+    thinking = false;
+    slow.send(await callTool("ox_computer_observe", { purpose: "Look", screenshot: false }).arrayBuffer());
+    expect((await rested(f, id, 2)).looks[0]).toMatchObject({ why: "inUse", because: "Ox was busy with something you had asked for." });
+    answer.end();
+    await f.until(() => view(f, other), value => !value.busy);
+    await locked(f, mac);
+    // It is the lock screen that somebody may be about to use. A device that shows an open Mac keeps nothing from it, as before.
+    mac.status(false);
+    await f.until(async () => f.host.computer!.desktop.locked, value => !value);
+    const watched = await f.api("/api/computer/screen/stream?width=800&height=500");
+    await run(f, id).catch(() => {});
+    expect((await f.until(() => rowOf(f, id), row => row.looks[0]?.result === "not_met" && row.state === "active")).looks[0]).toMatchObject({ result: "not_met" });
+    await watched.body?.cancel();
+  }, { ...quietly, OPENOX_REMOTE_CONTROL: "1", OPENOX_UNSEEN_TELL_MS: "0" }, alone);
+}, 90_000);
+
+test("LK-37 a look on a locked Mac that doesn't find what it is for isn't taken again and again as the Mac is locked behind it: it says that it can't find it, and unlocks the Mac for that once an hour at most", async () => {
+  const clock = Date.now;
+  try {
+    await fixture(async f => {
+      const model = await useModel(f), chat = await newChat(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true }), unlocks = () => mac.did("unlock").length;
+      mac.idle = 600;
+      const id = parsed((await ask(f, model, chat, [start({ name: "The billing", where: { app: "Terminal", named: "Billing" }, lookFor: "The billing is through" })]))[0]!).id as string;
+      looksInFront(model, "CAN'T TELL: there is no such window.");
+      await run(f, id);
+      expect((await rested(f, id)).looks[0]).toMatchObject({ result: "unknown", why: "gone" });
+      await locked(f, mac);
+      await Bun.sleep(5_000);
+      expect([unlocks(), (await rowOf(f, id)).looks]).toEqual([1, [expect.objectContaining({ result: "unknown", why: "gone" })]]);
+      // Nor do two of them send each other there in turns.
+      const second = parsed((await ask(f, model, chat, [start({ name: "The invoices", where: { app: "Terminal", named: "Invoices" }, lookFor: "The invoices are through" })]))[0]!).id as string;
+      await run(f, second);
+      expect((await rested(f, second)).looks[0]).toMatchObject({ result: "unknown", why: "gone" });
+      await locked(f, mac);
+      await Bun.sleep(4_000);
+      expect([unlocks(), (await rowOf(f, id)).looks.length]).toEqual([2, 1]);
+      await f.json(`/api/schedules/${second}`, "DELETE");
+      // At its next times it doesn't even try, until an hour has passed.
+      await run(f, id); await Bun.sleep(700);
+      expect([unlocks(), (await rested(f, id)).looks[0]!.why]).toEqual([2, "gone"]);
+      Date.now = () => clock() + 61 * 60_000;
+      await run(f, id);
+      expect(await f.until(async () => unlocks(), count => count > 2)).toBe(3);
+      await locked(f, mac);
+      // They have had it unlocked for themselves meanwhile, so it is looked for once more.
+      await ask(f, model, chat, [{ name: "ox_computer_unlock", args: {} }]);
+      mac.status(true);
+      await locked(f, mac);
+      await run(f, id);
+      expect(await f.until(async () => unlocks(), count => count > 4)).toBe(5);
+      await f.until(() => rowOf(f, id), row => row.state === "active");
+      await locked(f, mac);
+      // They unlock the Mac and open it again: it is read at once, behind their work.
+      judges(model, "NOT YET: Three are left.");
+      Object.assign(mac, { idle: 0, window: "Billing" });
+      const opened = mac.did("open_app").length;
+      mac.status(false);
+      expect([(await f.until(() => rowOf(f, id), row => row.looks[0]?.result === "not_met" && row.state === "active")).looks[0]!.result, mac.did("open_app").length - opened, unlocks()]).toEqual(["not_met", 0, 5]);
+    }, quietly, alone);
+  } finally { Date.now = clock; }
+}, 60_000);
+
+test("LK-38 the record is right about who and what: a temporary conversation leaves neither its words nor a window's title there, two purposes one after the other have an entry each, a Mac that is theirs afterwards has no length, and one unlocked from a device says so, without the password", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true }), file = () => readFile(join(f.host.paths.data, "unlocks.json"), "utf8");
+    mac.idle = 600;
+    const temporary = (await f.json<{ id: number }>("/api/conversations", "POST", { temporary: true })).id;
+    await turn(f, model, temporary, [open(), seen], [], "What about the surprise party?");
+    await locked(f, mac);
+    expect((await f.until(() => record(f), rows => rows[0]?.end !== undefined))[0]).toMatchObject({ for: "request", name: "", temporary: true, saw: [{ app: "GitHub Copilot" }], end: "locked" });
+    expect([/surprise/.test(await file()), /Export/.test(await file())]).toEqual([false, false]);
+    // A look has it open as their request comes, which then uses it.
+    const id = parsed((await ask(f, model, chat, [start()]))[0]!).id as string, before = mac.did("unlock").length;
+    judges(model);
+    // The Mac app takes its time to read it.
+    const first = holding(mac, command => command.op === "look" && !mac.locked);
+    await run(f, id); await first.begun;
+    await ask(f, model, chat, [open(), seen, { name: "ox_computer_observe", args: { app: "Messages" } }]);
+    await ask(f, model, await newChat(f), [open(), seen]);
+    first.answer();
+    expect((await rested(f, id)).looks[0]).toMatchObject({ result: "not_met" });
+    await locked(f, mac);
+    expect(mac.did("unlock").length - before).toBe(1);
+    const [later, theirs, look] = await f.until(() => record(f), rows => rows[0]?.end === "locked");
+    expect(later).toMatchObject({ for: "request", name: words, saw: [{ app: "GitHub Copilot", title: "Export" }], end: "locked" });
+    expect((await file()).includes(words)).toBe(false);
+    expect([theirs, look]).toEqual([expect.objectContaining({ for: "request", name: words, saw: [{ app: "GitHub Copilot", title: "Export" }, { app: "Messages", title: "Ann" }], end: "passed" }), expect.objectContaining({ for: "look", name: "The export", saw: [{ app: "Terminal", title: "Export" }], end: "passed" })]);
+    expect([theirs!.seconds! > 0, typeof look!.seconds]).toEqual([true, "number"]);
+    await ask(f, model, chat, [{ name: "ox_computer_unlock", args: {} }]);
+    const [kept] = await f.until(() => record(f), rows => rows[0]?.end === "kept");
+    expect([kept!.for, kept!.seconds]).toEqual(["asked", undefined]);
+    mac.status(true);
+    await locked(f, mac);
+    // The same as a look has it open.
+    judges(model);
+    const held = holding(mac, command => command.op === "look" && !mac.locked);
+    await run(f, id); await held.begun;
+    await ask(f, model, chat, [{ name: "ox_computer_unlock", args: {} }]);
+    held.answer();
+    await f.until(() => rowOf(f, id), row => row.looks.length > 1 && row.state === "active");
+    expect((await record(f)).slice(0, 2).map(entry => [entry.for, entry.end])).toEqual([["asked", "kept"], ["look", "passed"]]);
+    mac.status(true);
+    await locked(f, mac);
+    expect((await f.api("/api/computer/unlock", "POST", { password: "not-in-there-4711" })).status).toBe(200);
+    expect((await f.until(() => record(f), rows => rows[0]?.for === "device"))[0]).toEqual({ at: expect.any(String), for: "device", name: "Fixture reader", saw: [], end: "kept" });
+    expect((await file()).includes("4711")).toBe(false);
+    // What is read for something else behind their request isn't theirs.
+    mac.status(true);
+    await locked(f, mac);
+    mac.readable = true;
+    const slow = writing(""), behind = parsed((await ask(f, model, chat, [start({ name: "The mail", where: { other: "What Messages shows" }, lookFor: "Anna has written" })]))[0]!).id as string, talk = await newChat(f), steps = [open(), seen];
+    looks(model, [{ name: "ox_computer_observe", args: { app: "Messages" } }], "NOT YET: Nothing from Anna.");
+    const quiet = model.plan!;
+    model.plan = request => !lastUser(request).endsWith("Read it to me.") ? quiet(request) : sinceUser(request).length < 2 ? callTool(steps[sinceUser(request).length]!.name, { purpose: "Look", ...steps[sinceUser(request).length]!.args }) : slow.reply;
+    await f.json(`/api/conversations/${talk}/messages`, "POST", { text: "Read it to me." });
+    await f.until(async () => (await record(f))[0]!.saw.some(item => item.title), value => value);
+    await run(f, behind);
+    expect((await rested(f, behind)).looks[0]).toMatchObject({ result: "not_met" });
+    slow.end();
+    await locked(f, mac);
+    expect((await f.until(() => record(f), rows => rows[0]?.end !== undefined))[0]).toMatchObject({ for: "request", name: "Read it to me.", saw: [{ app: "GitHub Copilot", title: "Export" }] });
+    model.plan = undefined;
+    // It goes by the chat's name of today: an edited message puts another chat in its place, and of a deleted one nothing is left.
+    const entry = ((await view(f, talk)).blocks as any[]).findLast(block => block.kind.type === "userText")!.kind.entry, { id: next } = await f.json<{ id: number }>(`/api/conversations/${talk}/rerun`, "POST", { entry, text: "Read it to me, please." });
+    await f.until(() => view(f, next), value => !value.busy);
+    expect([(await record(f))[0]!.name, (await f.host.profile.summary(next)).title]).toEqual(["Read it to me.", "Read it to me."]);
+    expect((await f.api(`/api/conversations/${next}`, "DELETE")).status).toBeLessThan(300);
+    expect((await record(f))[0]).toMatchObject({ for: "request", name: "", gone: true });
+  }, quietly, alone);
+}, 90_000);
+
+test("LK-39 an app that keeps the display on for a film or a call isn't somebody at the Mac while that is locked, nor once OpenOx has opened it, so a look isn't cut off there; on a Mac that they have open it is", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true });
+    Object.assign(mac, { idle: 600, readable: false });
+    const id = parsed((await ask(f, model, chat, [start()]))[0]!).id as string;
+    looksInFront(model);
+    for (const [index, film] of (["in front", "always"] as const).entries()) {
+      mac.film = film;
+      await run(f, id);
+      expect([film, (await rested(f, id, index + 1)).looks[0]!.result, mac.did("unlock").length]).toEqual([film, "not_met", index + 1]);
+      await locked(f, mac);
+    }
+    const opened = mac.did("open_app").length, read = mac.did("look").length;
+    mac.film = "in front";
+    mac.status(false);
+    await run(f, id);
+    // Nothing has just changed there, so it is read once.
+    expect([(await rested(f, id, 3)).looks[0]!.result, mac.did("open_app").length - opened, mac.did("look").length - read]).toEqual(["unknown", 0, 1]);
+  }, quietly, alone);
+}, 60_000);
+
+test("LK-40 at a locked Mac as much is read as at an open one: the row of one session in the list of an app that shows another, also where other windows had covered it and it has to come forward; an app that isn't open is no reason to unlock the Mac again within the hour", async () => {
+  await fixture(async f => {
+    const app: Place = { app: "GitHub Copilot", title: "GitHub Copilot", rows: ["Garden plan. Idle.", "Release notes. Working."], says: ["Garden plan", "Prune the roses in March."] }, places = [{ app: "Google Chrome", title: "News", says: ["Headlines"] }, app];
+    const model = await useModel(f), chat = await newChat(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true, places }), told: string[] = [];
+    Object.assign(mac, { idle: 600, app: { name: "Google Chrome", bundleID: "com.google.Chrome", pid: 505 } });
+    const id = parsed((await ask(f, model, chat, [start({ name: "The notes", where: { app: "GitHub Copilot", named: "Release notes" }, lookFor: "The session has finished" })]))[0]!).id as string;
+    const reads = () => { model.plan = request => { if (!isLook(request)) return undefined; const have = sinceUser(request); told.push(have.length ? textOf(have.at(-1)!.content) : lastUser(request)); return !told.at(-1)!.includes("Release notes. ") && !have.length ? callTool("ox_computer_open_app", { purpose: "Look", app: "GitHub Copilot" }) : say(told.at(-1)!.includes("Release notes. Working.") ? "NOT YET: It is working." : "CAN'T TELL: it isn't there."); }; };
+    reads();
+    await run(f, id);
+    expect([(await rested(f, id)).looks[0]!.result, told.length, mac.did("open_app").length, mac.did("unlock").length]).toEqual(["not_met", 1, 0, 1]);
+    await locked(f, mac);
+    // Right after the lock screen the windows may not be back yet.
+    mac.waking = 1; told.length = 0;
+    await run(f, id);
+    expect([(await rested(f, id, 2)).looks[0]!.result, told.length, mac.did("open_app").length, mac.did("unlock").length]).toEqual(["not_met", 1, 0, 2]);
+    await locked(f, mac);
+    // Brought forward, it is read in full as well, also where that takes a moment.
+    app.asleep = true; told.length = 0;
+    mac.before = () => { if (mac.commands.at(-1)!.op === "open_app") mac.waking = 1; };
+    await run(f, id);
+    expect([(await rested(f, id, 3)).looks[0]!.result, told.length, told.at(-1)!.includes("Garden plan. Idle."), mac.did("open_app").length, mac.did("unlock").length]).toEqual(["not_met", 2, true, 1, 3]);
+    mac.before = undefined;
+    await locked(f, mac);
+    // A request of theirs takes over as it is read in front. What the look reads isn't theirs.
+    app.asleep = true;
+    const had = mac.commands.length, inFront = holding(mac, command => command.op === "look" && mac.commands.slice(had).some(before => before.op === "open_app")), looking = model.plan!, news = await newChat(f);
+    await run(f, id); await inFront.begun;
+    await ask(f, model, news, [open("Google Chrome"), seen]);
+    inFront.answer(); model.plan = looking;
+    await locked(f, mac);
+    await f.until(() => rowOf(f, id), row => row.looks.length > 3 && row.state === "active");
+    expect((await record(f))[0]).toMatchObject({ for: "request", saw: [{ app: "Google Chrome", title: "News" }], end: "locked" });
+    const opened = mac.did("open_app").length, before = mac.did("unlock").length;
+    // Where it could come forward and doesn't, the Mac doesn't wait for it.
+    app.asleep = true;
+    judges(model, "CAN'T TELL: it wasn't read.");
+    await run(f, id);
+    await f.until(() => rowOf(f, id), row => row.looks[0]?.why === "covered" && row.state === "active");
+    const at = Date.now();
+    await locked(f, mac);
+    expect([(await rowOf(f, id)).looks[0]!.why, Date.now() - at < 1_500, mac.did("open_app").length - opened, mac.did("unlock").length - before]).toEqual(["covered", true, 0, 1]);
+    await f.json(`/api/schedules/${id}`, "DELETE");
+    // An app that isn't open stays so as long as the Mac is locked.
+    app.asleep = false;
+    const other = parsed((await ask(f, model, chat, [start({ name: "The plan", where: { app: "GitHub Copilot", named: "Garden plan" }, lookFor: "It has finished" })]))[0]!).id as string;
+    places.pop();
+    const again = async (why: string, times: number, unlocked: number) => {
+      await run(f, other);
+      expect([why, times, (await f.until(() => rowOf(f, other), row => row.state === "active" && row.looks[0]?.why === why && ((row.looks[0] as { times?: number }).times ?? 1) === times)).looks[0]!.why, mac.did("unlock").length]).toEqual([why, times, why, unlocked]);
+      await locked(f, mac);
+    };
+    await again("closed", 1, before + 2); await again("closed", 2, before + 2);
+    // They have OpenOx open it from where they are.
+    places.push(app); reads();
+    const quiet = model.plan!;
+    await ask(f, model, await newChat(f), [open(), seen]);
+    await locked(f, mac);
+    model.plan = quiet; told.length = 0;
+    await run(f, other);
+    expect([(await f.until(() => rowOf(f, other), row => row.state === "active" && row.looks[0]?.why !== "closed")).looks[0]!.result, told.length > 0]).toEqual(["not_met", true]);
+    await locked(f, mac);
+    // One that OpenOx may not read is asked for again only once that has changed.
+    const rule = (rules: Record<string, "block">) => f.host.updateSettings({ computerUseApps: { mode: "all", rules } }), unlocked = mac.did("unlock").length;
+    await rule({ "com.github.githubapp": "block" });
+    await again("refused", 1, unlocked + 1); await again("refused", 2, unlocked + 1);
+    await rule({});
+    await run(f, other);
+    expect([(await f.until(() => rowOf(f, other), row => row.state === "active" && row.looks[0]?.why !== "refused")).looks[0]!.result, mac.did("unlock").length - unlocked]).toEqual(["not_met", 2]);
+    await locked(f, mac);
+    // An app that doesn't answer is asked once, not three times with the Mac open.
+    app.slow = true;
+    const reading = mac.did("look").length;
+    await run(f, other);
+    expect([(await f.until(() => rowOf(f, other), row => row.state === "active" && row.looks[0]?.why === "failed")).looks[0]!.why, mac.did("look").length - reading]).toEqual(["failed", 1]);
+  }, quietly, alone);
+}, 60_000);
+
+test("LK-41 while a card of their own request waits and the Mac is locked meanwhile, a look isn't told that somebody is there: the record, the list and the one line in the chat say that their answer is waited for, and after it the look is taken", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), other = await newChat(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true });
+    mac.idle = 600;
+    const id = parsed((await ask(f, model, chat, [start()]))[0]!).id as string, before = mac.did("unlock").length;
+    judges(model);
+    await turn(f, model, other, send("One"), ["Approve once"], words, undefined, async () => {
+      await locked(f, mac);
+      await run(f, id);
+      // It was read once already, as the Mac stood open for their request.
+      expect((await rested(f, id, 2)).looks[0]).toMatchObject({ why: "inUse", because: "Something you had asked for was waiting for your answer." });
+      const [line, ...more] = await f.until(async () => lines(await view(f, chat)), value => value.length > 0);
+      expect([line!.kind, more]).toEqual(["unseen", []]);
+      expect(line!.summary).toStartWith("I can’t look at “Export” in Terminal yet: something else you asked for has the computer and waits for your answer. I’ll look right after that. Last seen");
+      expect(line!.summaryZh).toStartWith("我还没法看 Terminal 里的「Export」：你交代的另一件事占着电脑，在等你回答。你回答后我马上去看。上次看到是");
+    });
+    await locked(f, mac);
+    await run(f, id).catch(() => {});
+    expect((await f.until(() => rowOf(f, id), row => row.looks[0]?.result === "not_met")).looks[0]).toMatchObject({ result: "not_met" });
+    expect(mac.did("unlock").length - before).toBeGreaterThan(1);
+  }, { ...quietly, OPENOX_LOCK_WAIT_MS: "700", OPENOX_UNSEEN_TELL_MS: "0", OPENOX_FOLDER_ACCESS: "1", OPENOX_CODING_WORK: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1", OPENOX_APPROVE_CHAT: "1" }, alone);
+}, 60_000);
+
+test("LK-42 a last step that comes as a look is unlocking the Mac isn't locked out as that look is done; and a look taken while the card of another waits locks the Mac again at once", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true }), line = "carry on", chat = await newChat(f), other = await newChat(f);
+    mac.idle = 600;
+    const id = parsed((await turn(f, model, chat, [start({ name: "The report", where: { other: "The to-dos" }, lookFor: "The report is on the list", then: `In GitHub Copilot, type: ${line}`, asked: { app: "GitHub Copilot", text: line, key: "Enter" } })], [], `${words}: once it's there, type “${line}”.`)).results[0]!).id as string, look = parsed((await ask(f, model, other, [start({ name: "The export" })]))[0]!).id as string;
+    looks(model, [{ name: "ox_todo_list", args: {} }, finish(true, "The report is there.")], "", request => { const next = [open(), seen, type(line), press("Enter")][sinceUser(request).length]; return next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say("It carries on."); });
+    const plan = model.plan!;
+    model.plan = request => lastUser(request).includes("the export has finished") ? say("NOT YET: Exporting.") : plan(request);
+    // Both wait for the same unlock. The Mac app answers in turn, so the step hears how long nobody has been there only after the look has read its window.
+    mac.hold = "unlock";
+    await run(f, id);
+    await f.until(async () => mac.did("unlock").length, count => count === 1);
+    const asked = mac.did("idle").length;
+    await run(f, look);
+    await f.until(async () => mac.did("idle").length, count => count > asked);
+    await Bun.sleep(300);
+    mac.before = () => { const { op, id: command } = mac.commands.at(-1)!; if (op === "idle") { mac.before = undefined; slowly(mac, command, 700); } };
+    mac.hold = "";
+    mac.status(false); mac.send({ type: "result", id: mac.did("unlock")[0]!.id, ok: true });
+    expect((await f.until(async () => lines(await view(f, chat)), value => value.some(note => note.kind === "finished"))).map(note => [note.kind, note.text])).toEqual([["finished", "It carries on."]]);
+    await locked(f, mac);
+    expect((await rested(f, look)).looks[0]).toMatchObject({ result: "not_met" });
+    expect(did(mac)).toEqual(["unlock", "type", "press", "lock"]);
+    // The card of a last step waits, and the Mac is locked meanwhile.
+    model.plan = undefined;
+    const third = await newChat(f), wait = parsed((await ask(f, model, third, [theirWait({ name: "The note", prompt: "Send Go to GitHub Copilot.", condition: "The note is on the list", where: { other: "The to-dos" } })]))[0]!).id as string;
+    model.plan = request => { if (lastUser(request).includes("the export has finished")) return say("NOT YET: Exporting."); const quiet = isLook(request), next = (quiet ? found : send("Go"))[sinceUser(request).length];
+      return !quiet && !lastUser(request).includes("Follow-through: do this now") ? undefined : next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say(quiet ? "The note is there." : "Sent."); };
+    await run(f, wait);
+    const card = (await f.until(() => view(f, third), value => !!value.background)).background[0].block.kind;
+    await locked(f, mac);
+    const had = (await record(f)).length;
+    await run(f, look);
+    const [entry] = await f.until(() => record(f), rows => rows.length > had && rows[0]!.end !== undefined);
+    expect([entry!.for, entry!.end, entry!.seconds! < 2]).toEqual(["look", "locked", true]);
+    await f.json(`/api/conversations/${third}/respond`, "POST", { promptId: card.promptId, answer: "Deny" });
+  }, { ...quietly, OPENOX_LOCK_WAIT_MS: "4000", OPENOX_FOLDER_ACCESS: "1", OPENOX_CODING_WORK: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1", OPENOX_APPROVE_CHAT: "1" }, alone);
+}, 60_000);
+
+test("LK-43 a last step that has unlocked the Mac as a request of theirs comes doesn't keep it open while that goes on, and unlocks it again when it is its turn; a look that ends late doesn't lock it under the card of their request; one who saves the password on the card of a last step gets that step done, though a look takes the same chance", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true }), line = "carry on", other = await newChat(f);
+    const steps = (name: string) => start({ name, where: { other: "The to-dos" }, lookFor: `${name} is on the list`, then: `In GitHub Copilot, type: ${line}`, asked: { app: "GitHub Copilot", text: line, key: "Enter" } });
+    const make = async (chat: number, name: string) => parsed((await turn(f, model, chat, [steps(name)], [], `${words}: once ${name} is there, type “${line}”.`)).results[0]!).id as string;
+    const done = async (chat: number) => (await f.until(async () => lines(await view(f, chat)), value => value.some(note => note.kind === "finished"))).filter(note => note.kind === "finished").map(note => note.text);
+    const heard: string[] = [], does = (request: { messages: Wire[] }) => { const have = sinceUser(request), next = [open(), seen, type(line), press("Enter")][have.length]; heard.push(...have.slice(-1).map(message => textOf(message.content))); return next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say("It carries on."); };
+    mac.idle = 600;
+    // Their request comes as the Mac is being unlocked for the step, and never needs the computer itself.
+    for (const how of ["ends later", "ends as the Mac is being locked", "ends, and the computer was switched off meanwhile"] as const) {
+      const chat = await newChat(f), id = await make(chat, `The report that ${how}`), answer = writing("Once upon a time."), from = mac.commands.length;
+      looks(model, [{ name: "ox_todo_list", args: {} }, finish(true, "It is there.")], "", does);
+      const plan = model.plan!;
+      model.plan = request => lastUser(request).endsWith("Tell me a story.") ? answer.reply : plan(request);
+      let asked: Promise<unknown> | undefined;
+      mac.before = () => { const { op, id: command } = mac.commands.at(-1)!;
+        if (op === "unlock" && !asked) { slowly(mac, command, 1_000); asked = f.json(`/api/conversations/${other}/messages`, "POST", { text: "Tell me a story." }); }
+        else if (op === "lock") { mac.before = undefined; if (how !== "ends as the Mac is being locked") return; mac.hold = "lock"; answer.end(); setTimeout(() => { mac.hold = ""; mac.status(true); mac.send({ type: "result", id: command, ok: true }); }, 800); } };
+      await run(f, id);
+      await f.until(async () => asked, value => !!value); await asked;
+      await f.until(async () => mac.locked, value => !value);
+      const at = Date.now();
+      if (how !== "ends as the Mac is being locked") {
+        await locked(f, mac);
+        expect([how, Date.now() - at < 4_000, did(mac, from)]).toEqual([how, true, ["unlock", "lock"]]);
+      } else expect(await f.until(async () => did(mac, from), ops => ops.includes("lock"))).toEqual(["unlock", "lock"]);
+      if (how === "ends, and the computer was switched off meanwhile") await f.host.updateSettings({ computerUse: false });
+      if (how !== "ends as the Mac is being locked") answer.end();
+      if (f.host.settings.computerUse) expect([how, await done(chat), did(mac, from).slice(0, 5), heard.filter(result => /is locked/.test(result))]).toEqual([how, ["It carries on."], ["unlock", "lock", "unlock", "type", "press"], []]);
+      else { await Bun.sleep(1_500); expect(did(mac, from)).toEqual(["unlock", "lock"]); await f.api(`/api/schedules/${id}`, "DELETE"); await f.host.updateSettings({ computerUse: true }); }
+      await locked(f, mac);
+      await f.until(() => view(f, other), value => !value.busy);
+      model.plan = undefined;
+    }
+
+    // Their request has the Mac open and asks them something. A look still reads its window, or read it long ago and thinks.
+    const look = parsed((await ask(f, model, other, [start({ name: "The export" })]))[0]!).id as string;
+    for (const [index, at] of (["as it reads", "as it thinks"] as const).entries()) {
+      const slow = writing("NOT YET: Exporting."), reads = at === "as it reads" ? holding(mac, command => command.op === "look" && !mac.locked) : undefined, from = mac.did("look").length;
+      model.plan = request => !isLook(request) ? undefined : reads ? say("NOT YET: Exporting.") : slow.reply;
+      await run(f, look);
+      if (reads) await reads.begun; else { await f.until(async () => mac.did("look").length - from, count => count > 0); await locked(f, mac); }
+      let open: boolean | undefined;
+      await turn(f, model, await newChat(f), send("Two"), ["Approve once"], words, undefined, async () => {
+        reads?.answer(); slow.end();
+        await f.until(() => rowOf(f, look), row => row.state === "active" && ((row.looks[0] as { times?: number } | undefined)?.times ?? row.looks.length) > index);
+        await Bun.sleep(300);
+        open = !mac.locked;
+        await locked(f, mac);
+      });
+      expect([at, open]).toEqual([at, true]);
+      await locked(f, mac);
+    }
+
+    // Without a saved password the step shows its card. The look waits as well.
+    mac.status(true, false);
+    await f.until(async () => f.host.computer!.desktop.unlockSaved, saved => !saved);
+    const third = await newChat(f), from = mac.commands.length;
+    model.plan = undefined;
+    const late = parsed((await turn(f, model, third, [theirWait({ name: "The note", prompt: `In GitHub Copilot, type: ${line}`, condition: "The note is on the list", where: { other: "The to-dos" }, asked: { app: "GitHub Copilot", text: line, key: "Enter" } })], [], `${words}: once it's there, type “${line}”.`)).results[0]!).id as string;
+    model.plan = request => { if (lastUser(request).includes("the export has finished")) return say("NOT YET: Exporting."); const next = isLook(request) ? found[sinceUser(request).length] : undefined;
+      return next ? callTool(next.name, { purpose: "Do it", ...next.args }) : isLook(request) ? say("The note is there.") : lastUser(request).includes("Follow-through: do this now") ? does(request) : undefined; };
+    await run(f, look); await f.until(() => rowOf(f, look), row => row.looks[0]?.why === "locked" && row.state === "active");
+    await run(f, late);
+    await f.until(() => view(f, third), value => !!value.background);
+    mac.before = () => { const { op, id: command } = mac.commands.at(-1)!; if (op === "unlock") slowly(mac, command, 1_500); else if (op === "idle" && !mac.locked) { mac.before = undefined; slowly(mac, command, 700); } };
+    mac.status(true, true);
+    expect(await done(third)).toEqual(["It carries on."]);
+    expect(did(mac, from).slice(0, 3)).toEqual(["unlock", "type", "press"]);
+    await locked(f, mac);
+    // Whatever keeps it open and never comes to use it doesn't do so for long.
+    await f.host.computer!.unlock(third, false, { for: "look", name: "Nobody" });
+    f.host.computer!.claim();
+    await Bun.sleep(2_500);
+    expect(mac.locked).toBe(false);
+    await locked(f, mac);
+  }, { ...quietly, OPENOX_LOCK_UNUSED_MS: "4000", OPENOX_LOCK_WAIT_MS: "2000", OPENOX_FOLDER_ACCESS: "1", OPENOX_CODING_WORK: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1", OPENOX_APPROVE_CHAT: "1" }, alone);
+}, 90_000);
+
+test("LK-30 switched off, or without a saved password, background work never unlocks the Mac: whoever waits for it hears once why and what would help, what the agent follows by itself says nothing; what they ask for themselves unlocks it as before, and switched on again it looks at once", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true });
+    mac.idle = 600;
+    for (const [kind, helps, helpsZh] of [["switched off", "turn on “Unlock by itself for a look” in Settings › Host and connections", "在“设置 › 主机与连接”里打开“锁屏时自己解锁查看”"], ["no password", "save your Mac password in Settings › Host and connections", "在“设置 › 主机与连接”里保存 Mac 密码"]] as const) {
+      const chat = await newChat(f), before = mac.did("unlock").length;
+      if (kind === "switched off") expect((await alonePut(f, false)).unlock).toMatchObject({ saved: true, alone: false });
+      else { await alonePut(f, true); mac.status(true, false); await f.until(async () => f.host.computer!.desktop.unlockSaved, saved => !saved); }
+      // Where it can't be unlocked, the display stays on for what waits for it, or the Mac would lock itself.
+      expect([kind, (await f.until(async () => mac.messages.findLast(message => message.type === "awake") as { displaySleep?: boolean } | undefined, last => !last?.displaySleep))?.displaySleep ?? false]).toEqual([kind, false]);
+      const theirs = parsed((await ask(f, model, chat, [theirWait({ name: `Their export, ${kind}` })]))[0]!).id as string, own = parsed((await ask(f, model, chat, [start({ name: `The export, ${kind}`, lookFor: `It has finished, ${kind}`, promised: false })]))[0]!).id as string;
+      looksInFront(model);
+      for (const id of [theirs, own, theirs]) { const had = (await rowOf(f, id)).looks.length; await run(f, id); await f.until(() => rowOf(f, id), row => row.state === "active" && (row.looks.length > had || had > 0)); await Bun.sleep(150); }
+      const said = lines(await view(f, chat));
+      expect([kind, said.map(line => [line.kind, line.reason]), said[0]!.summary.includes(helps), said[0]!.summaryZh.includes(helpsZh)]).toEqual([kind, [["unseen", "locked"]], true, true]);
+      expect([kind, mac.did("unlock").length - before, mac.locked]).toEqual([kind, 0, true]);
+      // Nor does one that finds its own way there, in front or behind.
+      const finds = parsed((await ask(f, model, chat, [start({ name: `The shop, ${kind}`, where: { other: "What the shop says" }, lookFor: `It is open, ${kind}`, promised: false })]))[0]!).id as string;
+      for (const [count, step] of [open("Terminal"), { name: "ox_computer_observe", args: { app: "Terminal" } }].entries()) {
+        looks(model, [step], "CAN'T TELL: it is locked.");
+        await run(f, finds);
+        await f.until(() => rowOf(f, finds), row => row.state === "active" && row.looks.length > 0 && ((row.looks[0] as { times?: number }).times ?? row.looks.length) > count);
+        expect([kind, count, (await rowOf(f, finds)).looks.map(look => look.why), mac.did("unlock").length - before]).toEqual([kind, count, ["locked"], 0]);
+      }
+      await f.json(`/api/schedules/${finds}`, "DELETE");
+      model.plan = undefined;
+      if (kind === "no password") break;
+      // Their own request is as before.
+      await ask(f, model, chat, [open(), seen]);
+      await locked(f, mac);
+      expect(mac.did("unlock").length - before).toBe(1);
+      looksInFront(model);
+      // Read as the Mac stood open for that, it can't be any more.
+      await run(f, theirs);
+      expect((await f.until(() => rowOf(f, theirs), row => row.looks[0]?.why === "locked" && row.state === "active")).looks[0]).toMatchObject({ why: "locked" });
+      expect((await alonePut(f, true)).unlock).toMatchObject({ alone: true });
+      expect((await f.until(() => rowOf(f, theirs), row => row.looks[0]?.result === "not_met" && row.state === "active")).looks[0]).toMatchObject({ result: "not_met" });
+      await locked(f, mac);
+      for (const id of [theirs, own]) await f.json(`/api/schedules/${id}`, "DELETE");
+      model.plan = undefined;
+    }
+  }, { ...quietly, OPENOX_UNSEEN_TELL_MS: "0" }, alone);
+}, 90_000);
+
+test("LK-31 set up while the Mac is locked, it isn't told that it can't see if it can look by itself, and else what would help", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true });
+    for (const kind of ["by itself", "switched off", "no password"] as const) {
+      await alonePut(f, kind !== "switched off");
+      if (kind === "no password") { mac.status(true, false); await f.until(async () => f.host.computer!.desktop.unlockSaved, saved => !saved); }
+      for (const step of [start({ name: `The export, ${kind}`, lookFor: `It has finished, ${kind}` }), theirWait({ name: `Their export, ${kind}` })]) {
+        const result = parsed((await ask(f, model, await newChat(f), [step]))[0]!);
+        expect([kind, result.cannotSee ?? null, result.whileLocked ?? null]).toEqual([kind, ...kind === "by itself" ? [null, expect.stringContaining("nothing to tell the user")] : [expect.stringContaining(kind === "switched off" ? "Unlock by itself for a look" : "save your Mac password"), null]]);
+      }
+    }
+    expect(mac.did("unlock")).toEqual([]);
+  }, quietly, alone);
+}, 60_000);
+
+test("LK-32 the record says how each unlock ended: locked while a card waited and opened again, touched, kept for them, not locked for a while, and found open after a restart", async () => {
+  await onMac(async (f, model, chat, mac) => {
+    const ends = async (count: number) => (await f.until(() => record(f), rows => rows.length >= count && rows[0]!.end !== undefined)).slice(0, count).map(entry => [entry.for, entry.end]);
+    await turn(f, model, chat, send("One"), ["Approve once"], words, undefined, () => locked(f, mac));
+    await locked(f, mac);
+    expect(await ends(2)).toEqual([["request", "locked"], ["request", "locked"]]);
+    expect((await record(f)).map(entry => [entry.name, entry.saw])).toEqual([[words, [{ app: "GitHub Copilot", title: "Export" }]], [words, [{ app: "GitHub Copilot", title: "Export" }]]]);
+    let touched = false;
+    mac.before = () => { if (!touched && mac.commands.at(-1)!.op === "observe") { touched = true; mac.touch(); } };
+    await turn(f, model, chat, [open(), seen, seen], ["Hand back to OpenOx"]);
+    await locked(f, mac);
+    expect((await f.until(() => record(f), rows => rows.length === 4 && rows[0]!.end !== undefined)).slice(0, 2).map(entry => [entry.for, entry.end])).toEqual([["request", "locked"], ["request", "touched"]]);
+    mac.before = undefined;
+    await ask(f, model, chat, [{ name: "ox_computer_unlock", args: {} }]);
+    expect(await ends(1)).toEqual([["asked", "kept"]]);
+    mac.status(true);
+    await locked(f, mac);
+    // While it can't be locked, the record says so, and later how long that was.
+    mac.stuck = true;
+    await ask(f, model, chat, [open(), seen]);
+    expect(await ends(1)).toEqual([["request", "open"]]);
+    expect((await record(f))[0]!.seconds).toBeUndefined();
+    await Bun.sleep(1_200);
+    mac.stuck = false;
+    await locked(f, mac);
+    const [late] = await f.until(() => record(f), rows => rows[0]!.end === "locked");
+    expect([late!.end, late!.seconds! >= 1]).toEqual(["locked", true]);
+    const count = (await record(f)).length;
+    await ask(f, model, chat, [open(), seen]);
+    await f.restart();
+    expect((await record(f))[0]).toMatchObject({ for: "request", saw: [{ app: "GitHub Copilot" }] });
+    const ours = await macApp(f, { locked: false, unlockSaved: true, guards: true, opened: true });
+    await locked(f, ours);
+    // It was open all the while, so how long is known.
+    expect([(await f.until(() => record(f), rows => rows[0]!.end !== undefined))[0]!.end, typeof (await record(f))[0]!.seconds, (await record(f)).length]).toEqual(["locked", "number", count + 1]);
+    await ours.leave();
+    // One that is locked, or the person's, once the Host is back: the Mac app had locked it in between, and nobody knows when.
+    for (const is of ["locked", "theirs"] as const) {
+      const again = await macApp(f, { locked: true, unlockSaved: true, guards: true });
+      await ask(f, model, chat, [open(), seen]);
+      expect((await record(f))[0]).toMatchObject({ for: "request" });
+      await f.restart();
+      const later = await macApp(f, { locked: is === "locked", unlockSaved: true, guards: true, ...is === "locked" ? {} : { opened: false } });
+      const [last] = await f.until(() => record(f), rows => rows[0]!.end !== undefined);
+      expect([is, last!.end, last!.seconds]).toEqual([is, "locked", undefined]);
+      await later.leave(); void again;
+    }
+    // The same where only the Mac app was away for a moment.
+    const quit = await macApp(f, { locked: true, unlockSaved: true, guards: true });
+    await ask(f, model, chat, [open(), seen]);
+    expect((await record(f))[1]!.end).toBe("locked");
+    await quit.leave();
+    const started = await macApp(f, { locked: true, unlockSaved: true, guards: true }), [away] = await f.until(() => record(f), rows => rows[0]!.end !== undefined);
+    expect([away!.for, away!.end, away!.seconds]).toEqual(["request", "locked", undefined]);
+    await started.leave();
+    // One that ends while the Mac is open can't lock it, which is what the chat hears as well.
+    const crashed = await macApp(f, { locked: true, unlockSaved: true, guards: true });
+    await ask(f, model, chat, [open(), seen]);
+    await crashed.leave();
+    expect((await f.until(() => record(f), rows => rows[0]!.end === "open"))[0]!.end).toBe("open");
+  });
+}, 90_000);
+
+test("LK-33 the last 200 are kept, newest first, also after a restart; a file that can't be read is begun anew, and a reset of all data clears them", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "unlocks-")), path = join(folder, "unlocks.json");
+  try {
+    const first = await Unlocks.open(path);
+    for (let count = 1; count <= 205; count++) { first.begin({ for: "look", name: `Look ${count}` }, count * 1_000); first.saw("Terminal", `Tab ${count % 2}`); first.saw("Terminal", `Tab ${count % 2}`); first.end("locked", count * 1_000 + 400); }
+    await first.flush();
+    first.begin({ for: "request", name: "Many" }, 300_000);
+    for (let count = 1; count <= 5; count++) first.saw("Terminal", `Build ${count}%`);
+    for (let count = 1; count <= 9; count++) first.saw(`App ${count}`);
+    first.end("locked", 301_000);
+    await first.flush();
+    const many = first.list()[0]!;
+    expect([many.saw.filter(item => item.app === "Terminal").map(item => item.title), many.saw.length, many.more]).toEqual([["Build 1%", "Build 2%", "Build 3%"], 8, true]);
+    const again = (await Unlocks.open(path)).list().slice(1);
+    expect([again.length, again[0]!.name, again.at(-1)!.name, again[0]!.saw]).toEqual([199, "Look 205", "Look 7", [{ app: "Terminal", title: "Tab 1" }]]);
+    await writeFile(path, "{ not json");
+    expect((await Unlocks.open(path)).list()).toEqual([]);
+  } finally { await rm(folder, { recursive: true, force: true }); }
+  await onMac(async (f, model, chat, mac) => {
+    await ask(f, model, chat, [open(), seen]);
+    await locked(f, mac);
+    await f.until(() => record(f), rows => rows[0]?.end !== undefined);
+    // What is still being written is waited for.
+    const all = f.host.unlocks!, flush = all.flush.bind(all);
+    let waited = false;
+    all.flush = async () => { waited = true; await flush(); };
+    await f.restart();
+    expect([waited, (await record(f)).length]).toEqual([true, 1]);
+    const prepared = await f.json<any>("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    expect((await f.api(`/api/data-controls/resets/${prepared.requestId}/confirm`, "POST", { confirmationId: prepared.confirmationId, inventory: prepared.inventory, profileId: prepared.profileId, epoch: prepared.epoch, confirm: true, phrase: "RESET" })).status).toBe(200);
+    expect(await record(f)).toEqual([]);
+    const later = await macApp(f, { locked: true, unlockSaved: true, guards: true });
+    await later.leave();
+  });
+}, 60_000);
+
+test("LK-36 a last step at the locked Mac: it is unlocked for it, the step is done and the Mac locked again, and the record says so; switched off, the step waits, they hear so once, and it is done once they have unlocked the Mac themselves; and while a device of theirs shows the lock screen it waits as well", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true }), line = "carry on";
+    await f.host.updateSettings({ remoteControl: true });
+    for (const kind of ["watched", "on", "off"] as const) {
+      const alone = kind !== "off", chat = await newChat(f), from = mac.commands.length, had = (await record(f)).length;
+      mac.idle = 600;
+      const watching = kind === "watched" ? await f.api("/api/computer/screen/stream?width=800&height=500") : undefined;
+      await alonePut(f, alone);
+      const id = parsed((await turn(f, model, chat, [start({ name: `The report, ${kind}`, where: { other: "The to-dos" }, lookFor: `The report is on the list, ${kind}`, then: `In GitHub Copilot, type: ${line}`, asked: { app: "GitHub Copilot", text: line, key: "Enter" } })], [], `${words}: once it's there, type “${line}”.`)).results[0]!).id as string;
+      looks(model, [{ name: "ox_todo_list", args: {} }, finish(true, "The report is there.")], "", request => { const next = [open(), seen, type(line), press("Enter")][sinceUser(request).filter(message => !/is locked/.test(JSON.stringify(message.content))).length]; return next && !/is locked/.test(JSON.stringify(sinceUser(request).at(-1)?.content ?? "")) ? callTool(next.name, { purpose: "Do it", ...next.args }) : say(next ? "The Mac is locked." : "It carries on."); });
+      await run(f, id);
+      if (watching) {
+        await f.until(async () => (await rowOf(f, id)).looks.length, count => count > 0);
+        await Bun.sleep(1_500);
+        expect([did(mac, from), mac.locked]).toEqual([[], true]);
+        await watching.body?.cancel();
+      }
+      const told = await f.until(async () => lines(await view(f, chat)), value => value.length > 0);
+      if (!alone) {
+        expect([told.map(note => [note.kind, note.reason]), did(mac, from)]).toEqual([[["blocked", "locked"]], []]);
+        await Bun.sleep(1_500);
+        expect([lines(await view(f, chat)).length, did(mac, from)]).toEqual([1, []]);
+        mac.status(false);
+      }
+      const last = (await f.until(async () => lines(await view(f, chat)), value => value.some(note => note.kind === "finished"))).at(-1)!;
+      expect([kind, last.kind, last.text]).toEqual([kind, "finished", "It carries on."]);
+      if (alone) await locked(f, mac);
+      expect([kind, did(mac, from)]).toEqual([kind, alone ? ["unlock", "type", "press", "lock"] : ["type", "press"]]);
+      const now = await f.until(() => record(f), rows => rows[0]?.end !== undefined);
+      expect(now.length - had).toBe(alone ? 1 : 0);
+      if (alone) expect(now[0]).toMatchObject({ for: "step", name: `The report, ${kind}`, saw: [{ app: "GitHub Copilot", title: "Export" }], end: "locked" });
+      model.plan = undefined;
+    }
+  }, { ...quietly, OPENOX_REMOTE_CONTROL: "1", OPENOX_AWAY_MS: "3000" }, alone);
+}, 90_000);
+
+test("LK-34 the page: the switch below the saved password, and the record of every unlock, in Chinese on a phone and in English on a computer; without a password there is no switch, and what is on record stays", async () => {
+  await onMac(async (f, model, chat, mac) => {
+    const connections = async (page: Page) => { await page.goto(`${f.origin}/#/settings/connections`); await page.reload(); await page.getByTestId("connection-unlock-record-row").waitFor(); };
+    const pages = [await f.open(f.phone, 390, { ...phone, hash: "#/settings/connections" }), await f.open(f.mac, 1280, { ...desktop, hash: "#/settings/connections" })] as const, plain = async (page: Page, id: string) => (await page.getByTestId(id).innerText()).replace(/\s+/g, " ").trim();
+    for (const [index, page] of pages.entries()) {
+      await page.getByTestId("connection-unlock-record-row").waitFor();
+      expect(await plain(page, "connection-unlock-record-row")).toBe(index ? "Unlock history OpenOx hasn’t unlocked it yet." : "解锁记录 OpenOx 还没有解锁过。");
+      expect(await plain(page, "connection-unlock-alone-row")).toBe(index ? "Unlock by itself for a look When nobody is using this Mac, background tasks may unlock it for a look, or for the last step you asked for, and lock it again at once. When off, they wait until you unlock it."
+        : "锁屏时自己解锁查看 没人用这台 Mac 时，后台任务可以解锁看一眼，或做完你交代的最后一步，然后马上锁回去。关掉后，它会等你解锁。");
+    }
+    // A look, a request with a touch, a Mac they asked for, and one that is open for them now.
+    const own = parsed((await ask(f, model, chat, [start({ name: "The export of the shop" })]))[0]!).id as string;
+    mac.idle = 600; looksInFront(model);
+    await run(f, own); await rested(f, own); await locked(f, mac);
+    model.plan = undefined;
+    let touched = false;
+    mac.before = () => { if (!touched && mac.commands.at(-1)!.op === "observe") { touched = true; mac.touch(); } };
+    const card = turn(f, model, chat, [open(), seen, seen], ["Hand back to OpenOx"]);
+    await card; await locked(f, mac); mac.before = undefined;
+    await ask(f, model, chat, [{ name: "ox_computer_unlock", args: {} }]);
+    await f.until(() => record(f), rows => rows[0]?.end === "kept");
+    for (const [index, page] of pages.entries()) {
+      await connections(page);
+      const rowIsThere = page.getByTestId("connection-unlock-record-row");
+      expect(await f.until(() => rowIsThere.scrollIntoViewIfNeeded().then(() => true, () => false), there => there)).toBe(true);
+      await shot(page, `unlock-settings-${index ? "en" : "zh"}`);
+      await page.getByTestId("connection-unlock-record").click();
+      await page.getByTestId("unlock-entry").first().waitFor();
+      const said = (await page.getByTestId("unlock-entry").allInnerTexts()).map(text => text.replace(/\s+/g, " ").trim());
+      expect(said).toHaveLength((await record(f)).length);
+      expect(said[0]).toContain(index ? `You asked for it in “${words}”. Left unlocked, as you asked.` : `你在“${words}”里要求解锁。按你的要求没有再锁。`);
+      expect(said.some(text => text.includes(index ? `What you asked for in “${words}”: GitHub Copilot. Someone touched the mouse or keyboard, so it was locked at once.` : `你在“${words}”里交代的事：GitHub Copilot。期间有人碰了鼠标或键盘，马上锁上了。`))).toBe(true);
+      expect(said.at(-1)).toMatch(index ? /A look for “The export of the shop”: Terminal \(Export\)\. \d+ sec$/ : /为“The export of the shop”看了一眼：Terminal（Export）。 ?\d+ ?秒$/);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll("[data-testid=unlock-record-sheet] *")].every(item => item.getBoundingClientRect().right <= innerWidth + 1))).toBe(true);
+      await page.evaluate(() => Promise.allSettled(document.getAnimations().map(animation => animation.finished)));
+      await shot(page, `unlock-record-${index ? "en" : "zh"}`);
+      await page.getByTestId("unlock-record-close").click();
+      await page.getByTestId("unlock-record-sheet").waitFor({ state: "detached" });
+    }
+    // The other ways it can go.
+    const all = f.host.unlocks!, at = Date.now();
+    all.begin({ for: "device", name: "Fixture phone" }, at); all.end("kept", at);
+    all.begin({ for: "look", name: "The bill" }, at + 1_000); all.saw("Terminal", "Bill"); all.end("passed", at + 9_000);
+    all.begin({ for: "request", name: "", temporary: true }, at + 9_000); all.saw("Notes", "Surprise"); all.end("theirs", at + 12_000);
+    all.begin({ for: "asked", name: "", chat: 999_999 }, at + 12_500); all.end("locked", at + 12_600);
+    all.begin({ for: "step", name: "The report" }, at + 13_000); for (const title of ["A", "B", "C", "D"]) all.saw("Terminal", title); all.end("open");
+    for (const [index, page] of pages.entries()) {
+      await connections(page);
+      await page.getByTestId("connection-unlock-record").click();
+      await page.getByTestId("unlock-entry").first().waitFor();
+      const said = (await page.getByTestId("unlock-entry").allInnerTexts()).slice(0, 5).map(text => text.replace(/\s+/g, " ").trim());
+      for (const [row, words] of (index ? ["The last step of “The report”: Terminal (A), Terminal (B), Terminal (C) and more. It couldn’t be locked.", "You asked for it in “Deleted conversation”. 1 sec", "What you asked for in “Temporary conversation”: Notes. Someone was using it, so it wasn’t locked again.", "A look for “The bill”: Terminal (Bill). It stayed open for the one above. 8 sec", "Unlocked from “Fixture phone”."]
+        : ["为“The report”做最后一步：Terminal（A）、Terminal（B）、Terminal（C）等。没能锁上。", "你在“已删除的对话”里要求解锁。 1秒", "你在“临时对话”里交代的事：Notes。当时有人在用，没有再锁。", "为“The bill”看了一眼：Terminal（Bill）。没有马上锁，接着用来做上面那件事。 8秒", "你在“Fixture phone”上解锁的。"]).entries()) expect(said[row]!.endsWith(words) ? words : said[row]).toBe(words);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll("[data-testid=unlock-record-sheet] *")].every(item => item.getBoundingClientRect().right <= innerWidth + 1))).toBe(true);
+      await page.evaluate(() => Promise.allSettled(document.getAnimations().map(animation => animation.finished)));
+      await shot(page, `unlock-kinds-${index ? "en" : "zh"}`);
+      await page.getByTestId("unlock-record-close").click();
+      await page.getByTestId("unlock-record-sheet").waitFor({ state: "detached" });
+    }
+    const [small, wide] = pages, toggle = small.getByTestId("connection-unlock-alone");
+    // A page that is older than the Host still shows its list.
+    await wide.route("**/api/computer/agent/unlocks", route => route.fulfill({ json: { unlocks: [{ at: new Date().toISOString(), for: "later", name: "The bill", saw: [], end: "unheard of" }] } }));
+    await wide.getByTestId("connection-unlock-record").click();
+    expect((await wide.getByTestId("unlock-entry").innerText()).replace(/\s+/g, " ")).toContain("What you asked for in “The bill”.");
+    await wide.getByTestId("unlock-record-close").click();
+    expect(await toggle.isChecked()).toBe(true);
+    await toggle.click();
+    await f.until(async () => f.host.settings.unlockAlone, value => value === false);
+    await connections(wide);
+    expect(await wide.getByTestId("connection-unlock-alone").isChecked()).toBe(false);
+    await wide.getByTestId("connection-unlock-alone").click();
+    await f.until(async () => f.host.settings.unlockAlone ?? true, value => value);
+    mac.status(false, false);
+    await f.until(async () => f.host.computer!.desktop.unlockSaved, saved => !saved);
+    await connections(wide);
+    expect([await wide.getByTestId("connection-unlock-alone-row").count(), await wide.getByTestId("connection-unlock-record").count()]).toEqual([0, 1]);
+  }, desk, { name: "mac-lock-record" });
+}, 120_000);
+
+test("LK-35 with its gate off all is as it was: no record and no switch, and a wait's chat hears once that the Mac was unlocked; a reset still clears what an earlier start had recorded", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), mac = await macApp(f, { locked: true, unlockSaved: true, guards: true });
+    mac.idle = 600;
+    const id = parsed((await ask(f, model, chat, [theirWait()]))[0]!).id as string;
+    looksInFront(model);
+    await run(f, id);
+    await rested(f, id);
+    await locked(f, mac);
+    expect(lines(await view(f, chat)).map(line => line.kind)).toEqual(["unlocked"]);
+    // One that doesn't find its window isn't taken again as the Mac is locked behind it.
+    const billing = parsed((await ask(f, model, await newChat(f), [start({ name: "The billing", where: { app: "Terminal", named: "Billing" }, lookFor: "The billing is through" })]))[0]!).id as string, from = mac.did("unlock").length;
+    looksInFront(model, "CAN'T TELL: there is no such window.");
+    await run(f, billing); await rested(f, billing);
+    await locked(f, mac);
+    await Bun.sleep(4_000);
+    expect(mac.did("unlock").length - from).toBe(1);
+    await f.json(`/api/schedules/${billing}`, "DELETE");
+    // An app that keeps the display on is somebody at the Mac.
+    const opened = mac.did("unlock").length;
+    mac.film = "always";
+    await run(f, id);
+    expect([(await rested(f, id, 2)).looks[0]!.why, mac.did("unlock").length - opened]).toEqual(["locked", 0]);
+    expect([(await f.api("/api/computer/agent/unlocks")).status, (await f.api("/api/computer/agent/unlock", "PUT", { alone: false })).status, (await f.json<any>("/api/computer/agent")).unlock]).toEqual([404, 400, { saved: true, choice: "saved" }]);
+    const file = join(f.host.paths.data, "unlocks.json");
+    await writeFile(file, JSON.stringify({ version: 1, unlocks: [] }));
+    await f.json(`/api/schedules/${id}`, "DELETE");
+    const prepared = await f.json<any>("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    expect((await f.api(`/api/data-controls/resets/${prepared.requestId}/confirm`, "POST", { confirmationId: prepared.confirmationId, inventory: prepared.inventory, profileId: prepared.profileId, epoch: prepared.epoch, confirm: true, phrase: "RESET" })).status).toBe(200);
+    expect(await Bun.file(file).exists()).toBe(false);
+  }, { ...quietly, OPENOX_UNLOCK_RECORD: "0" }, alone);
 }, 60_000);

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fixture, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, textOf, useModel, view, type Model, type Wire } from "./fixtures/held-model";
-import { ask, lastUser, macApp, parsed, say, sinceUser, turn, words, type Step } from "./fixtures/agent-turns";
+import { ask, lastUser, macApp, parsed, say, sinceUser, slowly, turn, words, type Step } from "./fixtures/agent-turns";
 import { desk, finish, finishing, looking, looks, ownOf, run, start, writing } from "./fixtures/looks";
 import { items, lines } from "./fixtures/limits";
 import { agentIn, running } from "./fixtures/agent-box";
@@ -23,8 +23,6 @@ const told = (f: Fixture, chat: number) => f.until(async () => lines(await view(
 const read = (shown: any) => items(shown).flatMap((item: any) => typeof item.text === "string" && !item.followThrough ? [item.text as string] : []);
 const open: Step = { name: "ox_computer_open_app", args: { app: "GitHub Copilot" } }, look: Step = { name: "ox_computer_observe", args: { screenshot: false } };
 const type: Step = { name: "ox_computer_act", args: { action: "type", text: "Go" } }, send: Step = { name: "ox_computer_act", args: { action: "press", key: "Enter", commits: 'Send "Go" to GitHub Copilot' } };
-/** The Mac app does this one at once, and says so only after a while. */
-const slowly = (mac: Awaited<ReturnType<typeof macApp>>, id: string, milliseconds: number) => { const tell = mac.send; mac.send = value => { if ((value as { id?: string }).id !== id) return tell(value); mac.send = tell; setTimeout(() => tell(value), milliseconds); }; };
 const failed = (message: Wire) => /OxError|"error"|Nothing was (done|sent)/.test(textOf(message.content));
 /** Does its steps one after the other, and begins again after one that was refused, as an agent does that is told to look again. */
 const doing = (steps: Step[], end: string, results: string[] = []) => (request: { messages: Wire[] }) => {

@@ -549,7 +549,7 @@ test("BG-36 a chat whose message is edited while a last step is at the computer:
     expect([agent.task.conversation, agent.actions[0].conversation]).toEqual([next, next]);
     await f.json(`/api/conversations/${next}/respond`, "POST", { promptId: card.block.kind.promptId, answer: "Approve once" });
     const heard = await f.until(async () => lines(await view(f, next)), value => value.some(line => line.kind === "finished"));
-    expect(heard.map(line => [line.kind, line.text ?? null])).toEqual([["unlocked", null], ["finished", "Copilot has your message."]]);
+    expect(heard.map(line => [line.kind, line.text ?? null])).toEqual([["finished", "Copilot has your message."]]);
     expect(mac.did("act").filter(command => command.action === "press")).toHaveLength(1);
     const row = await f.until(() => rowOf(f, id), value => value.state !== "running");
     expect([row.state, row.conversationId]).toEqual(["completed", next]);

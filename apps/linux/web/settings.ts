@@ -20,7 +20,7 @@ import { searchSummary, webSearchSettings } from "./web-search";
 import { avatar, connectRepositoryForm, importServiceFile, keepFocus, openSkillsSheet, repositoryRow, serviceRow, skillsContent, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
 import { openTailscaleGuide, pairQR, phoneGuide, phoneRoute, type PhoneSetup } from "./phone-guide";
-import { askTerminalTabs, removeMacPassword, saveMacPassword, setComputerUse, setRemoteControl, type ComputerUseStatus, type DesktopStatus } from "./desktop";
+import { askTerminalTabs, removeMacPassword, saveMacPassword, setComputerUse, setRemoteControl, type ComputerUseStatus, type DesktopStatus, type Unlock } from "./desktop";
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
 import { mountDataControls, type ArchivedChats } from "./data-controls";
@@ -1518,6 +1518,8 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
         }) : value.computer.enabled ? button(t("connRemoteOpen"), "connection-remote-open", () => { closeSettings(); location.hash = "#/desktop"; }) : null }) : null,
       value.agent ? agentRow(value.agent, () => { if (valid()) renderBody(); }) : null,
       value.agent?.unlock ? unlockRow(value.agent, () => { if (valid()) renderBody(); }) : null,
+      value.agent?.unlock?.saved && value.agent.unlock.alone !== undefined ? unlockAloneRow(value.agent.unlock.alone, valid) : null,
+      value.agent?.unlock?.alone !== undefined && (value.agent.unlock.saved || value.agent.unlock.last) ? unlockRecordRow(value.agent.unlock.last ?? undefined) : null,
       value.agent?.enabled && value.agent.terminalTabs ? tabsRow(value.agent) : null),
     group(t("connOtherComputers"), ...document.documentElement.hasAttribute("data-native-app")
       ? [row({ title: t("connAppSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "native-hosts", () => nativeShell()?.showHosts()) }),
@@ -1546,6 +1548,44 @@ function unlockRow(agent: ComputerUseStatus, changed: () => void) {
     description: t(unlock.saved ? "unlockRowSaved" : "unlockRowAsk"),
     control: unlock.saved ? button(t("unlockRemove"), "connection-unlock-remove", () => { void removeMacPassword(agent.name).then(done => { if (done) changed(); }); })
       : button(t("unlockSavePassword"), "connection-unlock-save", () => { void saveMacPassword(agent.name).then(done => { if (done) changed(); }); }) });
+}
+
+/** Decision 0309: whether work beside the chats may unlock the Mac by itself while nobody is using it. */
+function unlockAloneRow(on: boolean, live: () => boolean) {
+  const toggle = h("input", { type: "checkbox", className: "switch", role: "switch", checked: on, "aria-label": t("unlockAloneTitle"), "data-testid": "connection-unlock-alone", onchange: async () => {
+    toggle.disabled = true;
+    await api("/api/computer/agent/unlock", { method: "PUT", json: { alone: toggle.checked } }).catch(error => { if (live()) { toggle.checked = !toggle.checked; failed(error); } });
+    toggle.disabled = false;
+  } }) as HTMLInputElement;
+  return row({ title: t("unlockAloneTitle"), description: t("unlockAloneBody"), control: toggle, testID: "connection-unlock-alone-row" });
+}
+
+const unlockTime = (at: string) => new Date(at).toLocaleString(region(), { dateStyle: "medium", timeStyle: "short" });
+const unlockLength = (seconds: number) => {
+  const part = (value: number, unit: "second" | "minute") => new Intl.NumberFormat(region(), { style: "unit", unit, unitDisplay: "short", maximumFractionDigits: 0 }).format(value), whole = Math.max(1, Math.round(seconds)), minutes = Math.floor(whole / 60);
+  return [minutes ? part(minutes, "minute") : "", whole % 60 ? part(whole % 60, "second") : ""].filter(Boolean).join(" ");
+};
+/** For what it was unlocked, what was used there, and how it ended, unless it was simply locked again. */
+function unlockWords(entry: Unlock) {
+  const name = entry.mainChat ? t("museMainChat") : entry.temporary ? t("temporaryTitle") : entry.gone ? t("unlockChatGone") : entry.name, zh = locale === "zh-Hans";
+  const apps = entry.saw.map(({ app, title }) => title ? t("unlockSawWindow", { app, title }) : app).join(zh ? "、" : ", "), saw = entry.more ? t("unlockSawMore", { apps }) : apps;
+  // One from a device of theirs is theirs, which goes without saying.
+  const end = entry.for === "device" ? undefined : ({ touched: "unlockEndTouched", kept: "unlockEndKept", theirs: "unlockEndTheirs", open: "unlockEndOpen", passed: "unlockEndPassed", locked: undefined } as const)[entry.end ?? "locked"] ?? (entry.end ? undefined : "unlockStillOpen" as const);
+  return spacedLatin([`${t(({ look: "unlockForLook", step: "unlockForStep", request: "unlockForRequest", asked: "unlockForAsked", device: "unlockForDevice" } as const)[entry.for] ?? "unlockForRequest", { name })}${saw ? `${zh ? "：" : ": "}${saw}` : ""}${zh ? "。" : "."}`, end ? t(end) : ""].filter(Boolean).join(zh ? "" : " "));
+}
+/** Decision 0309: the way to the record of every unlock. */
+function unlockRecordRow(last: Unlock | undefined) {
+  return row({ title: t("unlockRecordTitle"), testID: "connection-unlock-record-row", description: last ? t("unlockRecordLast", { time: unlockTime(last.at) }) : t("unlockRecordNone"),
+    control: last ? button(t("unlockRecordOpen"), "connection-unlock-record", () => void openUnlockRecord()) : null });
+}
+async function openUnlockRecord() {
+  const view = sheet({ testID: "unlock-record-sheet", label: t("unlockRecordTitle") }), body = h("div", { className: "sheet-body" }, h("div", { className: "page-loading" }, h("span", { className: "spinner", "aria-hidden": "true" })));
+  view.dialog.append(h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, t("unlockRecordTitle")), h("div", { className: "sheet-tools" },
+    h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), "data-testid": "unlock-record-close", onclick: () => view.close() }, icon("close", 20)))), body);
+  const found = await api<{ unlocks: Unlock[] }>("/api/computer/agent/unlocks").catch(error => { failed(error); view.close(); return null; });
+  if (!found || !view.open()) return;
+  body.replaceChildren(h("p", { className: "settings-footnote" }, t("unlockRecordBody")), group(null, ...found.unlocks.map(entry =>
+    row({ title: unlockTime(entry.at), description: unlockWords(entry), testID: "unlock-entry", control: entry.seconds === undefined ? null : h("span", { className: "setting-value" }, unlockLength(entry.seconds)) }))));
 }
 
 /** Decision 0300: Terminal's tabs read where they are. macOS keeps the switch, so this only says how it stands and, at the Mac, asks for it. */

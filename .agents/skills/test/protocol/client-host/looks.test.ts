@@ -991,9 +991,36 @@ test("SEE-32 a window on another desktop, or one that has gone to sleep behind o
     const [asked] = await ask(f, model, chat, [{ name: "ox_computer_observe", args: { app: "GitHub Copilot" } }]);
     expect(asked).toContain("nothing in it can be read while other windows cover it");
     mac.idle = 600; place.rows = ["Garden plan. Idle."];
-    looks(model, [{ name: "ox_computer_open_app", args: { app: "GitHub Copilot" } }, { name: "ox_computer_observe", args: { screenshot: false } }, finish(true, "It is idle.")], "", () => say("The plan is done."));
+    // In front the list's rows aren't in what is observed there, so Ox reads the place itself once it has come forward.
+    const shown = looks(model, [{ name: "ox_computer_open_app", args: { app: "GitHub Copilot" } }, finish(true, "It is idle.")], "", () => say("The plan is done."));
     await run(f, near.id);
     expect(await over(f, near.id)).toMatchObject({ lastOutcome: "met" });
+    expect(shown.results.some(result => result.includes("Garden plan. Idle."))).toBe(true);
     expect((await heard(f, chat)).length).toBe(1);
+  }, at(), alone);
+}, 60_000);
+
+test("SEE-34 brought forward, a place is read in full also where its app has another name in the language of the Mac; and a look that couldn't get the computer, as a last step had it, hasn't looked, so the next one goes there", async () => {
+  await fixture(async f => {
+    const place: Place = { app: "GitHub Copilot", title: "GitHub Copilot", rows: ["Garden plan. Working."], says: ["Writing the plan"] }, places = [{ app: "Google Chrome", title: "News", says: ["Front page"] }, place];
+    const model = await useModel(f), chat = await newChat(f), mac = await macApp(f, { places }), other = await newChat(f), slow = writing("");
+    Object.assign(mac, { idle: 600, called: { 编程助手: "GitHub Copilot" } });
+    const follow = await made(f, model, chat, start({ name: "The plan", where: { app: "编程助手", named: "Garden plan" }, lookFor: "The plan is done", then: "Tell the user." }));
+    const step = await made(f, model, other, start({ name: "The list", where: { other: "The to-dos" }, lookFor: "It is on the list", then: "Look what Chrome shows." }));
+    const there: string[] = [];
+    // Its last step has the computer, and thinks.
+    looks(model, [{ name: "ox_todo_list", args: {} }, finish(true, "It is there.")], "", request => sinceUser(request).length ? slow.reply : callTool("ox_computer_open_app", { purpose: "Look", app: "Google Chrome" }));
+    const plan = model.plan!;
+    model.plan = request => { if (!lastUser(request).includes("The plan is done")) return plan(request); const have = sinceUser(request); there.push(...have.slice(-1).map(message => textOf(message.content))); return have.length ? say(there.at(-1)!.includes("Garden plan. Working.") ? "NOT YET: Working." : "CAN'T TELL: it couldn't be read.") : callTool("ox_computer_open_app", { purpose: "Look", app: "编程助手" }); };
+    await run(f, step.id);
+    await f.until(async () => mac.did("open_app").length, count => count > 0);
+    place.asleep = true;
+    expect(await settled(f, follow.id, 1)).toMatchObject({ looks: [{ result: "unknown", why: "covered" }] });
+    expect(there.at(-1)).toContain("in another chat right now");
+    slow.end();
+    await f.until(() => ownOf(f, step.id), row => row.state === "completed");
+    await run(f, follow.id);
+    expect(await f.until(() => ownOf(f, follow.id), row => row.looks[0]?.result === "not_met" && row.state === "active")).toMatchObject({ looks: [{ result: "not_met" }, { result: "unknown" }] });
+    expect(there.at(-1)).toContain("Garden plan. Working.");
   }, at(), alone);
 }, 60_000);

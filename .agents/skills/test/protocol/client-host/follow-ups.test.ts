@@ -136,23 +136,23 @@ test("QFU-03b a locked Mac shows no windows: with a saved password it unlocks on
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f), mac = await macApp(f, { locked: true, unlockSaved: true }), pushed = notices(f);
     const id = parsed((await ask(f, model, chat, [start()]))[0]!).id as string;
-    const seen = looks(model, [background, { name: "ox_computer_open_app", args: { app: "Terminal" } }, { name: "ox_computer_observe", args: { screenshot: false } }]);
+    const seen = looks(model, []);
     mac.idle = 0;
     await run(f, id);
-    expect(await f.until(() => ownOf(f, id), row => row.looks.length > 0 && row.state === "active")).toMatchObject({ looks: [{ result: "unknown", why: "locked" }] });
+    expect(await f.until(() => ownOf(f, id), row => row.looks.length > 0 && row.state === "active")).toMatchObject({ looks: [{ result: "unknown", why: "inUse" }] });
     // The model couldn't have seen anything, so it isn't asked.
     expect(seen.looks).toBe(0);
     expect(mac.did("look", "unlock", "open_app", "observe", "lock")).toEqual([]);
     mac.idle = 600;
     expect(await looked(f, id, 2)).toMatchObject({ watching: true, looks: [{ result: "not_met" }, { result: "unknown" }] });
-    expect(seen.results[0]).toContain("is locked");
-    expect(mac.did("unlock", "open_app", "observe").map(command => command.op)).toEqual(["unlock", "open_app", "observe"]);
+    // Ox reads the window itself, so nothing comes forward, and the model only judges it.
+    expect([seen.looks, mac.did("unlock", "open_app", "observe").map(command => command.op)]).toEqual([1, ["unlock"]]);
     expect(await f.until(async () => mac.did("lock").length, value => value > 0)).toBe(1);
     // Without a saved password the lock is its owner's; the record says why nothing was seen, and nobody is told.
     mac.status(true, false);
     await f.until(async () => !f.host.computer!.desktop.unlockSaved, value => value);
     expect((await looked(f, id, 3)).looks[0]).toMatchObject({ result: "unknown", why: "locked" });
-    expect(mac.did("unlock", "open_app")).toHaveLength(2);
+    expect(mac.did("unlock", "open_app")).toHaveLength(1);
     expect([lines(await view(f, chat)), pushed]).toEqual([[], []]);
   }, desk, alone);
 }, 60_000);

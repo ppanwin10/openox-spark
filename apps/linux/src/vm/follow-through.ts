@@ -2,7 +2,7 @@ import { contentRevision, type DesktopCheck, type TerminalCheck } from "@openox/
 import { terminalProgressEnabled } from "../config";
 import type { TaskRun, TaskView } from "./task-authorization";
 import { asksForChoice, asksHere } from "./terminal-screen";
-import { holdsWords, isTabName, notedText, type Missing, type Sight, type Unseen, type Where } from "./looks";
+import { holdsWords, isTabName, notedText, type Missing, type Sight, type Unseen, type Where, type Theirs } from "./looks";
 
 /** Decision 0057, follow-through: what a quiet check or the final step of a follow-through found, shared by the schedules and computer-use modules. */
 export type Blocker = "locked" | "bridge" | "screen" | "accessibility" | "off";
@@ -92,7 +92,7 @@ export function desktopStatus(watch: DesktopWatch, reply: string): DesktopCheck[
  * `onItsWay`: a step the Mac hasn't answered yet, so it may or may not have happened. `consented`: the person answered its card, so they are there and it needn't wait for them to leave.
  * `unlockAsked`: it showed the card to unlock the Mac. `stepRefused`: what was refused while they used the computer was a step, not a look. `acted`: how far a last step nobody named word for word has come.
  * `sources`: where a look has read something that isn't public: "here" (this computer, its files, chats and connectors) or the site a browser page was on. */
-type Run = { schedule: string; chat: number; phase: "check" | "final"; aimed?: true; where?: Where; titled?: boolean; bundleID?: string; own?: true; looked?: boolean; ending?: { tell: boolean; found: string }; inUse?: number; /** Decision 0308: since when it waits in the middle of its work for its turn at the computer. */ aside?: number; /** What became of the words it had typed and not sent as it let go of the computer, until it has heard of it: taken out again, or not certain. */ words?: "out" | "unsure"; /** Until this, its words are being taken out. */ clearing?: Promise<void>; /** It has called something that does more than look, other than at the computer. */ did?: true; /** Exactly what it was to send had just gone out for the person's own request. */ already?: boolean; sent?: true; onItsWay?: "typing" | "sending" | "acting"; consented?: true; unlockAsked?: true; stepRefused?: true; acted?: "typed" | "partway"; sources?: Set<string>; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
+type Run = { schedule: string; /** The task's name. */ name?: string; chat: number; phase: "check" | "final"; aimed?: true; where?: Where; titled?: boolean; bundleID?: string; own?: true; looked?: boolean; ending?: { tell: boolean; found: string }; inUse?: number; /** It let a request of the person's go first. */ theirs?: Theirs; /** Decision 0308: since when it waits in the middle of its work for its turn at the computer. */ aside?: number; /** What became of the words it had typed and not sent as it let go of the computer, until it has heard of it: taken out again, or not certain. */ words?: "out" | "unsure"; /** Until this, its words are being taken out. */ clearing?: Promise<void>; /** It has called something that does more than look, other than at the computer. */ did?: true; /** Exactly what it was to send had just gone out for the person's own request. */ already?: boolean; sent?: true; onItsWay?: "typing" | "sending" | "acting"; consented?: true; unlockAsked?: true; stepRefused?: true; acted?: "typed" | "partway"; sources?: Set<string>; blocked?: Blocker; computer?: boolean; /** Decision 0309: the Mac was locked, and opened for it. */ opened?: true; retry?: boolean; stopped?: boolean;
   token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean; terminal?: TerminalWatch; desktop?: DesktopWatch; task?: TaskRun };
 type Named = { name: string; bundleID?: string | null };
 // Spaces at either end of a terminal line don't change the command.
@@ -123,6 +123,10 @@ export class FollowThroughRuns {
   }
   /** Decision 0300: reads the one place in an app behind the person's work; the computer-use module does. */
   read?: (where: Where & { app: string }, run?: Pick<Run, "terminal">) => Promise<Sight | Missing>;
+  /** The same where its windows may take a moment to be there. `goesOn`: whether it is worth trying again. */
+  readSoon?: (where: Where & { app: string }, run?: Pick<Run, "terminal">, goesOn?: () => boolean) => Promise<Sight | Missing>;
+  /** Decision 0309: opens a locked Mac for a look of this name, of that chat. What comes back locks it again: at once, or after a moment where the look goes on in front. undefined: it couldn't be opened. */
+  open?: (chat: number, name: string) => Promise<((goesOn?: boolean) => void) | undefined>;
   /** The app a look is aimed at may have another name in the language of the computer. */
   opened(conversation: number, name: string, app: { bundleID: string } | null) {
     const run = this.runs.get(conversation);
@@ -149,10 +153,11 @@ export class FollowThroughRuns {
     if (run) run.blocked = reason;
   }
   /** Decision 0296: background work had to leave the computer to the person; how long until it may be tried again. */
-  inUse(conversation: number, wait: number, look = false) {
+  inUse(conversation: number, wait: number, look = false, theirs = false) {
     const run = this.runs.get(conversation);
     if (!run) return;
     run.inUse = wait;
+    run.theirs = theirs ? "works" : undefined;
     if (!look) run.stepRefused = true;
   }
   usedComputer(conversation: number) {

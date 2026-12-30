@@ -1966,7 +1966,7 @@ test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and pause
 }, 180_000);
 
 // Decision 0057, follow-through (FT-01–FT-10): a wait-then-act request becomes quiet checks; the step itself runs in the chat, and a block or an ending is told once.
-type Row = { id: string; state: string; nextFireAt: number | null; deadline: number | null; conversationId: number | null; runs: { at: number; outcome: string; note?: string; result?: string; why?: string; times?: number }[];
+type Row = { id: string; name: string; state: string; nextFireAt: number | null; deadline: number | null; conversationId: number | null; runs: { at: number; outcome: string; note?: string; result?: string; why?: string; times?: number }[];
   authorization?: { operations: string[]; description: string; revokedAt: number | null };
   lastError?: string | null;
   followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; where?: Record<string, string>; asked?: { app: string; text: string; key: string };
@@ -3041,7 +3041,9 @@ test("FTP-01 a wait for something in Terminal unlocks a locked Mac to look, lock
     await until(() => !host.computer!.desktop.locked, "the person's own unlock");
     expect((await tick(api, id)).runs[0]).toMatchObject({ result: "not_met" });
     expect(unlockOps(mac)).toEqual(["unlock_save", "unlock", "lock"]);
-    expect(said(await viewOf(api, made.id)).map(item => item.followThrough)).toEqual([expect.objectContaining({ kind: "unlocked" })]);
+    // That it was unlocked is on record, and the chat hears nothing of it (decision 0309).
+    expect(said(await viewOf(api, made.id))).toEqual([]);
+    expect((await (await api("/api/computer/agent/unlocks")).json()).unlocks).toMatchObject([{ for: "look", end: "locked" }]);
     await chat([terminalLook], { conversation: made.id });
     expect(mac.commands.at(-1)).toMatchObject({ op: "observe", terminalProgress: true, screenshot: false });
   });
@@ -3393,7 +3395,10 @@ test("TGP-04 revoke cancels an outstanding bridge read and permanently fences th
 
 test("BG-04b (decision 0308) a request of the person's has the computer at once though a task has it for a window of its own, and the task goes on with its own afterwards", async () => {
   await fixture(progressGates, async f => {
-    const { mac, state } = await jobTarget(f), task = await startJob(f, ["observeWindow", "createTodo"]);
+    const { mac, state } = await jobTarget(f), task = await startJob(f, ["observeWindow", "createTodo"]), computer = f.host.computer!, used: { for: string; name: string }[] = [];
+    // Decision 0309: had OpenOx unlocked the Mac, this is what the record would say it was used for.
+    Object.defineProperty(computer, "openByOx", { get: () => true });
+    computer.usedFor = what => { used.push(what); };
     state.text = "Report A ready";
     // It has read its window and thinks for a while, then reads it once more.
     f.scripted.set(taskTrigger, { calls: [deskLook, deskLook, jobEvent(), jobTodo("Review A")], waits: { 1: 6_000 }, say: "Filed." });
@@ -3431,6 +3436,28 @@ test("BG-04b (decision 0308) a request of the person's has the computer at once 
     await until(() => going !== undefined, "its chat being put away");
     expect((await f.chat([deskLook])).results[0]).toContain("Weekly review");
     await until(() => going === undefined, "its chat gone");
+    expect([...new Set(used.map(what => `${what.for} ${what.name}`))].sort()).toEqual([`look ${(await rowOf(f.api, task.id)).name}`, "request "]);
+  });
+}, 60_000);
+
+test("BG-04i (decision 0309) a task with a window of its own that finds the Mac locked ends its look there, and doesn't go round in circles while a request of the person's goes on", async () => {
+  await fixture(progressGates, async f => {
+    const { mac, state } = await jobTarget(f), task = await startJob(f, ["observeWindow", "createTodo"]), computer = f.host.computer!;
+    state.text = "Report A ready";
+    f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Review A")], waits: { 0: 1_500 }, say: "Filed." });
+    const talk = f.chat([], { waits: { 0: 5_000 } });
+    await Bun.sleep(300);
+    await runNow(f.api, task.id);
+    await Bun.sleep(500);
+    mac.send({ ...ready, type: "status", locked: true, unlockSaved: true });
+    // Going round in circles would leave the Host no time for anything else, so it ends here after a while.
+    const serving = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(computer), "serving")!.get!.bind(computer) as () => boolean;
+    let asked = 0;
+    Object.defineProperty(computer, "serving", { get: () => ++asked < 2_000 && serving() });
+    await poll(() => rowOf(f.api, task.id), row => row.state === "active" && row.runs.length > 0, "the task's end");
+    expect([asked < 200, unlockOps(mac)]).toEqual([true, []]);
+    await talk;
+    expect(await savedTodos(f)).toEqual([]);
   });
 }, 60_000);
 
@@ -3769,6 +3796,22 @@ test("WPF-01 one review at setup, a quiet check and an exact one-use Terminal ha
     const receipts = await (await f.api("/api/approvals/history")).json() as { records: { action: string; decision: string; scope: string }[] };
     expect(receipts.records.filter(item => item.action === "ox.schedule.create")).toMatchObject([{ decision: "approved", scope: "once" }]);
     expect(await history(f.api)).toEqual([]);
+  });
+}, 60_000);
+
+test("WPF-01b (decision 0309) what the card says about a locked Mac goes by the switch", async () => {
+  await fixture({ ...preflightGates, unlock: true }, async f => {
+    const { mac } = await handoffBridge(f);
+    mac.send({ ...ready, type: "status", unlockSaved: true });
+    await until(() => f.host.computer!.desktop.unlockSaved, "the password saved");
+    for (const alone of [true, false]) {
+      expect((await f.local("/api/computer/agent/unlock", "PUT", { alone })).status).toBe(200);
+      const made = await f.chat([terminalLook, handoff({ deadline: later(3_600_000) })], { answer: async prompt => {
+        expect([alone, prompt.prompt.includes("Checks can use your existing Mac unlock permission."), prompt.prompt.includes("Checks wait while this Mac is locked.")]).toEqual([alone, alone, !alone]);
+        return "Deny";
+      } });
+      expect(made.prompts).toHaveLength(1);
+    }
   });
 }, 60_000);
 
@@ -4435,15 +4478,15 @@ test("Mac unlock MU-06/07 in a follow-through: the first locked check offers the
     expect(said(line)[0]!.followThrough).toMatchObject({ kind: "unseen", reason: "locked" });
     // Without a saved password the display stays awake while the follow-through waits (0057).
     expect(awake()).toEqual({ type: "awake", on: true });
-    expect(((await (await api("/api/computer/agent")).json()) as { unlock: unknown }).unlock).toEqual({ saved: false, choice: null });
+    expect(((await (await api("/api/computer/agent")).json()) as { unlock: unknown }).unlock).toEqual({ saved: false, choice: null, alone: true, last: null });
     flags.add("done");
     expect((await local("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
     await poll(() => rowOf(api, id), row => row.state === "completed", "carrying on once the password is saved");
     expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
     await until(() => unlockOps(mac).at(-1) === "lock", "the Mac locked again");
-    expect(kinds(await viewOf(api, made.id))).toEqual(["unseen", "unlocked"]);
+    expect(kinds(await viewOf(api, made.id))).toEqual(["unseen"]);
     // MU-07: locked again during the next wait; each check unlocks with the saved password and the Mac locks again after it, while the follow-through
-    // still waits (never left unlocked between checks). The chat hears "Unlocked" once, and no locked line.
+    // still waits (never left unlocked between checks). The chat hears nothing of it (decision 0309).
     flags.delete("done");
     const second = await chat([followThrough({ condition: `${check} Done`, prompt: `${final} Type it` })]);
     const next = parsed(second.results[0]!).id as string, from = unlockOps(mac).length;
@@ -4456,13 +4499,13 @@ test("Mac unlock MU-06/07 in a follow-through: the first locked check offers the
     // With one, only the Mac stays on: its display may sleep, so the person's own auto-lock applies meanwhile.
     expect(awake()).toEqual({ type: "awake", on: true, displaySleep: true });
     expect(unlockOps(mac).slice(from)).toEqual(["unlock", "lock", "unlock", "lock"]);
-    expect(kinds(await viewOf(api, second.id))).toEqual(["unlocked"]);
+    expect(kinds(await viewOf(api, second.id))).toEqual([]);
     flags.add("done");
     await runNow(api, next);
     await poll(() => rowOf(api, next), row => row.state === "completed", "the step");
     expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
     await until(() => screen.locked, "the Mac locked again after the follow-through");
-    expect(kinds(await viewOf(api, second.id))).toEqual(["unlocked"]);
+    expect(kinds(await viewOf(api, second.id))).toEqual([]);
     // Decision 0059: a quiet check can't ask for the Mac unlocked (ox.computer.unlock): refused, and nothing is typed.
     const asking = encoded({ nonce: "ask", calls: [call("unlock")] });
     const third = await chat([followThrough({ condition: `${asking} Never` })]);
@@ -4986,7 +5029,7 @@ test("Mac unlock UI MU-09/15/30 the unlock card and its dialogs in the chat, the
         const button = document.querySelector('[data-testid="follow-unlock-here"]')!.getBoundingClientRect();
         return !!document.elementFromPoint(button.left + button.width / 2, button.bottom - 4)?.closest('[data-testid="follow-unlock-here"]');
       })).toBe(true);
-      expect(await line.locator(".follow-note-text").innerText()).toBe(`${hostName} 锁着，我看不到「What the screen shows」。解锁后我会马上再看。`);
+      expect(await line.locator(".follow-note-text").innerText()).toBe(`${hostName} 锁着，我看不到「What the screen shows」。解锁后我会马上再看。想让我锁屏时也能看，可以在“设置 › 主机与连接”里保存 Mac 密码。`);
       expect(await line.getByRole("button").allInnerTexts()).toEqual(["在这里解锁", "保存我的 Mac 密码"]);
       expect(await phone.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (shots) await phone.page.screenshot({ path: join(shots, "unlock-line-390-zh-dark.png"), animations: "disabled" });
@@ -5801,7 +5844,8 @@ test("Status UI ST-07 (decision 0074) a failed request keeps its failure message
   const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
-    await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, until: true }, async ({ host, origin, api, local, localCookie, scripted, bridge }) => {
+    // Decision 0309: with its record the chat gets no such line any more.
+    await withGates({ ...statusGates(true), OPENOX_UNLOCK_RECORD: "0" }, () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, until: true }, async ({ host, origin, api, local, localCookie, scripted, bridge }) => {
       let mac!: Bridge;
       const screen = lockScreen(() => mac), desk = desktop();
       mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));

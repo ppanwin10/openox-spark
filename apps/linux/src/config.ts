@@ -33,6 +33,8 @@ export interface HostSettings {
   computerUseApps?: AppPolicy;
   /** Decision 0058: the user chose to unlock the Mac themselves when the agent finds it locked (a saved password is the Mac app's, in its Keychain). */
   macUnlock?: "manual";
+  /** Decision 0309: whether work beside the chats may unlock the Mac by itself, with the saved password. Unset: it may. */
+  unlockAlone?: boolean;
   /** Decision 0062: the app shell's Tabs and the rest of the sidebar's pages and Spaces, in order, shared by every device. */
   appNavigation?: AppNavigation;
   /** Decision 0064: the Mac app keeps the Mac from idle sleep while it's on power. */
@@ -250,6 +252,8 @@ export const awayTellMs = () => milliseconds("OPENOX_AWAY_TELL_MS", 2 * 60_000);
 export const backgroundAgentEnabled = () => taskGrantsEnabled() && followThroughEnabled() && process.env.OPENOX_BACKGROUND_AGENT !== "0";
 /** Decision 0308: at the screen the person comes first, then the agent they talk to, then what runs beside it. On with the background agent, off with 0. */
 export const computerOrderEnabled = () => backgroundAgentEnabled() && process.env.OPENOX_COMPUTER_ORDER !== "0";
+/** Decision 0309: a switch for whether work beside the chats may unlock the Mac, and a record of every unlock. */
+export const unlockRecordEnabled = () => backgroundAgentEnabled() && macUnlockEnabled() && process.env.OPENOX_UNLOCK_RECORD !== "0";
 /** Decision 0306: how long a computer that OpenOx unlocked stays open while the person is asked something, and while the agent does nothing there; and the second of the waits before a lock that failed is tried again. */
 export const lockWaitMs = () => milliseconds("OPENOX_LOCK_WAIT_MS", 10_000);
 export const lockUnusedMs = () => milliseconds("OPENOX_LOCK_UNUSED_MS", 2 * 60_000);
@@ -418,6 +422,7 @@ export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
   const stored = await readJSON<Partial<HostSettings>>(paths.settings, {});
   if (stored.quietDiscovery !== undefined && typeof stored.quietDiscovery !== "boolean") throw new Error("Invalid quiet discovery preference.");
   if (stored.macUnlock !== undefined && stored.macUnlock !== "manual") delete stored.macUnlock;
+  if (stored.unlockAlone !== undefined && typeof stored.unlockAlone !== "boolean") delete stored.unlockAlone;
   if (stored.appNavigation !== undefined && !appNavigationOf(stored.appNavigation)) delete stored.appNavigation;
   if (stored.keepAwakeOnPower !== undefined && typeof stored.keepAwakeOnPower !== "boolean") delete stored.keepAwakeOnPower;
   if (stored.finishedLine !== undefined && typeof stored.finishedLine !== "boolean") delete stored.finishedLine;

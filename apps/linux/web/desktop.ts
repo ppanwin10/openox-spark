@@ -25,7 +25,8 @@ export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; s
 export type DesktopFrame = { data: string; width: number; height: number; display?: number; stamp?: string };
 export type ComputerUseStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean; local: boolean;
   /** Decision 0058: how the Mac gets past its lock screen when the agent needs it. */
-  unlock?: { saved: boolean; choice: "saved" | "manual" | null };
+  /** Decision 0309: `alone`: whether work beside the chats may unlock it by itself; `last`: its newest entry in the record. */
+  unlock?: { saved: boolean; choice: "saved" | "manual" | null; alone?: boolean; last?: Unlock | null };
   /** Decision 0300: whether macOS lets OpenOx read Terminal's tabs; missing where the Mac app can't. */
   terminalTabs?: "allowed" | "ask" | "denied" | "closed" };
 /** macOS asks at the Mac, once; after a no it opens the setting instead. */
@@ -86,6 +87,9 @@ export async function saveMacPassword(name: string) {
   if (saved) toast(t("unlockSavedToast", { host: name }));
   return saved;
 }
+/** Decision 0309: one time OpenOx unlocked the Mac: for what, what was used there, for how long it was open, and how that ended. */
+export interface Unlock { at: string; for: "look" | "step" | "request" | "asked" | "device"; name: string; mainChat?: boolean; temporary?: boolean; gone?: boolean; saw: { app: string; title?: string }[]; more?: boolean; seconds?: number; end?: "locked" | "touched" | "kept" | "theirs" | "open" | "passed" }
+
 /** Decision 0059: unlocks the Mac once with its password, typed here. The Mac app checks it, types it at the lock screen and keeps nothing. */
 export async function unlockFromHere(name: string) {
   if (!privateConnection()) {
