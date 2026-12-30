@@ -1,7 +1,7 @@
 import { contentRevision, OxError, windowImageAction, type FunctionCall, type PromptAnswer, type PromptRequest, type TransientImage } from "@openox/agent/linux";
 import { localDeviceID } from "../auth";
 import { holdsWords, isMissing, isTabName, windowText } from "./looks";
-import { awayMs, awayRetryMs, clearStatusEnabled, computerOrderEnabled, tidyStepsEnabled, unlockRecordEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled, lockWaitMs } from "../config";
+import { awayMs, awayRetryMs, clearStatusEnabled, computerOrderEnabled, tidyStepsEnabled, unlockRecordEnabled, wholeFrontEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled, lockWaitMs } from "../config";
 import { isDesktopKey, servingRetryMs, type AgentTask, type ChatLabel, type CommandResult, type Computer } from "../computer";
 import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerHealthEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled, taskGrantsEnabled, terminalProgressEnabled, visibleTerminalEnabled, watchPreflightEnabled, windowViewEnabled, windowViewRequested } from "../config";
 import { existsSync } from "node:fs";
@@ -32,14 +32,34 @@ type Element = Point & { id: string; role: string; label: string; value?: string
 type PlanControl = Element & { controlID: string; focused: boolean; selected?: boolean; visible: boolean };
 type PlanEvidence = { run: ComputerRun; bridge: number; person: number; route: string; windowID: string; controls: PlanControl[] };
 type PlanInput = { computer: Computer; task: AgentTask; result?: undefined; windowID: string; controlID: string; stepID: string; prepare(): Promise<void> };
-type Observation = Front & { id: string; conversation: number; elements: Map<string, Element>; screenshot?: string; windowImage?: TransientImage; evidence?: PlanEvidence };
+type Observation = Front & { id: string; conversation: number; elements: Map<string, Element>; /** The Mac app stopped before the end of it. */ stopped?: true; screenshot?: string; windowImage?: TransientImage; evidence?: PlanEvidence };
 type Interrupted = { stopped: true } | { paused: true };
 type Category = "delete" | "terminal" | "settings" | "install" | "trash";
 type Verdict = "allow" | "ask" | "block" | "outside" | "unknown";
 
 const limits = { elements: 150, label: 200, value: 1_000, terminal: 4_000, /** Letters in a message box; a text that is longer is a document. */ message: 4_000, outline: 36_000, screenshot: 5_000_000,
-  /** Decision 0300: a window read behind the person's work, from its start and its end, and a terminal's text with what has scrolled away. */ behind: 300, earlier: 20_000 };
+  /** Decision 0300: a window read behind the person's work, from its start and its end, and a terminal's text with what has scrolled away. */ behind: 300, earlier: 20_000,
+  /** Decision 0311: the window in front. The Mac app gives its parts from the start, so it is asked for more than are kept. */ front: 300, asked: 500, whole: 48_000 };
 const quiet = 1_500;
+/** What fits, from the first on; `extra`: what each part takes besides its own JSON. */
+function fromStart(elements: Element[], most: number, room: number, extra = 1) {
+  let size = 0;
+  const end = elements.slice(0, most).findIndex(item => (size += Buffer.byteLength(JSON.stringify(item)) + extra) > room);
+  return elements.slice(0, end < 0 ? most : end);
+}
+/** Decision 0311: of a window that is too long its start, and twice as much of its end: there a chat or a page has its newest, and the box to write in. Only its start where the Mac app has stopped before the end. */
+function bothEnds(elements: Element[], stopped: boolean) {
+  const all = fromStart(elements, limits.front, limits.whole);
+  if (all.length === elements.length || stopped) return all;
+  return [...fromStart(elements, limits.front / 3, limits.whole / 3), ...fromStart(elements.toReversed(), limits.front * 2 / 3, limits.whole * 2 / 3).reverse()];
+}
+/** The last rows of a text, in so many bytes of JSON. */
+function endOf(text: string, most: number) {
+  const rows = text.split("\n");
+  let size = 0, at = rows.length;
+  while (at && (size += Buffer.byteLength(JSON.stringify(rows[at - 1]))) <= most) at--;
+  return at < rows.length ? rows.slice(at).join("\n") : text.slice(-Math.floor(most / 6));
+}
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown, limit: number) => typeof value === "string" ? value.slice(0, limit) : "";
 const fraction = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.round(Math.min(Math.max(value, 0), 1) * 1_000) / 1_000 : 0;
@@ -88,6 +108,7 @@ const trashLabel = /^(?:trash|bin|废纸篓)$/i;
 const lineEditingKeys = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Backspace"]);
 const controlCharacter = /[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]/;
 const pasteLabel = /^paste\b|^粘贴/i;
+const unknownPlace = "Click at a place where OpenOx can't tell what stands there, as the window is too long.", unknownPlaceZh = "点一下窗口里的一处。窗口太长，OpenOx 看不出那里是什么。";
 const reasons: Record<Category, string> = { delete: "Delete files", terminal: "Run a command", settings: "Change system settings", install: "Install software", trash: "Delete files" };
 /** Decision 0093: each critical kind of step is a permission, with its fallback (the Permissions page lists them in this order). */
 export const computerPermissions: { id: `ox.computer.${Category}`; label: string; fallback: "allow" | "ask" }[] = [
@@ -1132,7 +1153,8 @@ export const computerUseModule: VMFactory = context => {
     const where = app?.name ?? "the app in front", covers = plain?.covers, message = to && messageWords(to), label = message?.title, one = messageGrantsEnabled(), same = one ? coversSame : coversMore;
     const more = !grant ? covers ? [same] : [] : message ? message.more : one ? commandsMore.lines : [plain ? coversJudged : grantNote(grant, where)];
     const answer = await ask(call, task, { kind: "approval", title: message?.title ?? `Confirm in ${where}`, body: [...lines, ...more].join("\n"),
-      ...message ? { translated: message.translated, ...whole ? { detail: whole } : {} } : one && !plain && (grant || lines.includes(holdsMore)) ? { translated: { "zh-Hans": { ...commandsMore.translated, [holdsMore]: holdsMoreZh } } } : {},
+      ...message ? { translated: message.translated, ...whole ? { detail: whole } : {} } : one && !plain && (grant || lines.includes(holdsMore)) ? { translated: { "zh-Hans": { ...commandsMore.translated, [holdsMore]: holdsMoreZh } } }
+        : lines.includes(unknownPlace) ? { translated: { "zh-Hans": { [unknownPlace]: unknownPlaceZh } } } : {},
       ...grant && one ? { covers: message ? { ...to! } : { action: grant, app: where } } : {},
       ...plain ? { detail: plain.command, translated: { "zh-Hans": { [plain.words.does]: plain.words.zh.does, [plain.words.then]: plain.words.zh.then, [coversMore]: coversMoreZh, [coversSame]: coversSameZh, [coversJudged]: coversJudgedZh, ...commandsMore.translated } } } : {},
       // Where nothing longer can be offered, the person may do it themselves.
@@ -1233,7 +1255,7 @@ export const computerUseModule: VMFactory = context => {
     const job = follow?.task;
     const watchWindow = taskGrantsEnabled() && computerTrustEnabled() && computerOutlineOnly() && !wanted && !after && !call.page &&
       call.name === "ox.computer.observe" && (!!job || !follow && approvals.byPerson(call) && !approvals.liveSpeech(call) && !context.relayOrigin?.(call.conversationId));
-    const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements,
+    const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: wholeFrontEnabled() ? limits.asked : limits.elements,
       ...visibleTerminalEnabled() ? { visibleTerminal: true } : {},
       ...progress ? { terminalProgress: true } : {},
       ...watchWindow ? { watchWindow: true } : {},
@@ -1255,14 +1277,16 @@ export const computerUseModule: VMFactory = context => {
       latest = undefined;
       await enforce(call, computer, [observation.app]);
     }
-    let truncated = data.truncated === true, size = 0;
+    const parts = new Map<string, Element>();
     for (const raw of Array.isArray(data.elements) ? data.elements : []) {
       const element = elementOf(raw, observation.app);
-      if (!element || observation.elements.has(element.id)) continue;
-      size += Buffer.byteLength(JSON.stringify(element)) + 80;
-      if (observation.elements.size >= limits.elements || size > limits.outline) { truncated = true; break; }
-      observation.elements.set(element.id, element);
+      if (element && !parts.has(element.id)) parts.set(element.id, element);
     }
+    const wholeFront = wholeFrontEnabled(), kept = wholeFront ? bothEnds([...parts.values()], data.truncated === true) : fromStart([...parts.values()], limits.elements, limits.outline, 80);
+    const truncated = data.truncated === true || kept.length < parts.size;
+    // What the assistant isn't shown is known here all the same, so that a click there is judged by what stands there.
+    for (const element of wholeFront ? parts.values() : kept) observation.elements.set(element.id, element);
+    if (wholeFront && data.truncated === true) observation.stopped = true;
     const screenshot = images && jpeg(data.screenshot) ? data.screenshot : undefined;
     if (watchWindow || job) {
       const { app, window, id } = observation, at = Date.now(), binding = data.taskWindow;
@@ -1403,11 +1427,11 @@ export const computerUseModule: VMFactory = context => {
       throw new OxError("invalid_state", "The approved Terminal window or tab changed. No content was shared.");
     }
     binned = false;
-    log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${observation.windowImage ? " window-image" : screenshot ? " screenshot" : ""}`);
+    log(call, "observe", observation.app, ` elements=${kept.length}${truncated ? " truncated" : ""}${observation.windowImage ? " window-image" : screenshot ? " screenshot" : ""}`);
     computer.recordAgent(call.conversationId, observation.app, "observe");
     computer.usedOpen(observation.app, observation.window?.title);
-    follows.saw(call.conversationId, observation.app, observation.window?.title, [...observation.elements.values()]);
-    return { observation: observation.id, app: observation.app, window: observation.window, display: displayOf(data.display), elements: [...observation.elements.values()], truncated,
+    follows.saw(call.conversationId, observation.app, observation.window?.title, kept);
+    return { observation: observation.id, app: observation.app, window: observation.window, display: displayOf(data.display), elements: kept, truncated, ...wholeFront && truncated ? { missing: data.truncated === true ? "end" : "middle" } : {},
       screenshot: observation.windowImage ? "attached: approved front window only, not display coordinates" : screenshot ? "attached" : !wanted ? "not requested"
         : review ? "not available: the Mac could not verify an unprotected foreground window" : request ? "not available: this chat's model doesn't accept images"
         : outlineOnly ? "not available: outline only" : images ? "not available from the Mac"
@@ -1661,21 +1685,26 @@ export const computerUseModule: VMFactory = context => {
     // An app at work behind others may take long to answer, and nobody waits for a look.
     const result = await computer.command("look", { ...what, whole: true, maxElements: most, ...visibleTerminalEnabled() ? { visibleTerminal: true } : {} }, 25_000, signal);
     if (!result.ok) return { error: result.error, message: result.message };
-    const data = isObject(result.data) ? result.data : {}, app = appOf(data.app), name = what.named ?? what.window, all = (Array.isArray(data.elements) ? data.elements : []).slice(0, most + 10).flatMap(raw => {
+    const data = isObject(result.data) ? result.data : {}, windows = Array.isArray(data.windows) ? data.windows.filter(item => typeof item === "string").slice(0, 20).map(item => String(item).slice(0, 200)) : [];
+    // Decision 0311: as much as a tool may hand on. What the Host reads for a look goes to the model another way.
+    const fits = wholeFrontEnabled() && !what.place ? Math.min(long || what.earlier ? limits.whole : limits.outline, limits.whole - Buffer.byteLength(JSON.stringify(windows))) : undefined;
+    const app = appOf(data.app), name = what.named ?? what.window, all = (Array.isArray(data.elements) ? data.elements : []).slice(0, most + 10).flatMap(raw => {
       const element = elementOf(raw, app, what.earlier ? limits.earlier : limits.terminal);
       if (!element) return [];
       const { id: _id, ...shown } = element;
+      const end = what.earlier && shown.value && fits ? endOf(shown.value, fits - 4_000) : shown.value;
+      if (end !== shown.value) Object.assign(shown, { value: end, terminalText: "visible-tail" });
       return [{ shown, size: Buffer.byteLength(JSON.stringify(shown)) + 40, kept: !!name && !isTabName(shown) && holdsWords(`${shown.label} ${shown.value ?? ""}`, name) }];
     });
     // Decision 0300: a window says last what is newest, so what doesn't fit goes from its middle, but never what names the place.
-    const room = (long || what.earlier ? 2 : 1) * limits.outline;
+    const room = fits ?? (long || what.earlier ? 2 : 1) * limits.outline;
     let size = 0;
     const keep = (item: typeof all[number], limit: number) => { if (!item.kept) { if (size + item.size > limit) return false; size += item.size; item.kept = true; } return true; };
-    for (const item of all) if (item.kept) size += item.size;
+    for (const item of all.toReversed()) if (item.kept) { if (fits && size + item.size > fits / 3) item.kept = false; else size += item.size; }
     all.toReversed().every(item => keep(item, room * 2 / 3));
     all.every(item => keep(item, room));
     const elements = all.filter(item => item.kept).map(item => item.shown), truncated = data.truncated === true || elements.length < all.length;
-    return { app, window: windowOf(data.window), windows: Array.isArray(data.windows) ? data.windows.filter(item => typeof item === "string").slice(0, 20).map(item => String(item).slice(0, 200)) : [], elements, truncated };
+    return { app, window: windowOf(data.window), windows, elements, truncated };
   };
   /** The text of a terminal's window, where exactly one could be read. */
   const terminalArea = (elements: Read["elements"]) => { const areas = elements.filter(item => item.terminalText && item.terminalText !== "unavailable"); return areas.length === 1 && areas[0]!.value?.trim() ? areas[0]! : undefined; };
@@ -1961,7 +1990,9 @@ export const computerUseModule: VMFactory = context => {
         && approvals.resolution(`ox.computer.send:${checked.bundleID}`, "ask").scope === "action" ? await keyboardIn(call, computer, checked) ?? (judged && { item: judged, letters: 0 }) : undefined;
       const quiet = mayBe?.item.role === "AXTextArea" && !searching(mayBe.item) && mayBe.letters <= limits.message;
       // A key goes to the focus; the element it names may be a Send button the agent means (either makes it a final step).
-      const commitsTo = !!commits || (action === "click" || action === "double_click" || action === "press" && key === "Enter")
+      // Decision 0311: of a window that never ends nobody knows what stands at such a place. It may be the button that sends.
+      const unknown = !commits && !!point && (!subject || subject.height > 0.5 && !textFields.has(subject.role)) && ["click", "double_click"].includes(action) && latest?.stopped === true && latest.conversation === call.conversationId;
+      const commitsTo = unknown || !!commits || (action === "click" || action === "double_click" || action === "press" && key === "Enter")
         && (commitLabel.test(judged?.label ?? "") || trusted && action === "press" && commitLabel.test(subject?.label ?? ""))
         || trusted && messageGrantsEnabled() && (action === "press" ? mailSends(checked, key) : action === "click" && sendLabel.test(judged?.label.trim() ?? "")) || quiet;
       // Decision 0303: words in the box of an agent's program are a message to it, whatever the model calls it. Where commands in a terminal are blocked, that is no way around it.
@@ -2050,7 +2081,7 @@ export const computerUseModule: VMFactory = context => {
         // Decision 0093: with the gate, the card says what the step does in plain words (a command: what the Host knows is on its line).
         const [first, last] = answering && !terminalStep(action, key, typed, judged, program) && !commit ? [step, "It answers what's running here."]
           : trusted && kind && !commit ? trustLines(kind, action, key, typed, judged, where, line, trash, program)
-          : [kind ? (trusted ? trustReasons : reasons)[kind] : undefined, commit ? commits || step : step];
+          : [kind ? (trusted ? trustReasons : reasons)[kind] : undefined, commit ? commits || (unknown ? unknownPlace : step) : step];
         const told = (said: string) => plainly(visible(said)), said = box?.text.replace(/\s*[\r\n]+\s*/g, " ") ?? (quiet && typeof written === "object" ? written.drafts[0] : undefined), quoted = said && visible(plainly(said)), judgement = !shell || !reading ? undefined : reading.kind === "look" ? onlyLooked : reading.kind === "work" ? everyday : reading;
         const plain: Plain | undefined = judgement && { words: { does: told(judgement.does), then: judgement.then, zh: { does: told(judgement.zh.does), then: judgement.zh.then } }, command: visible(plainly(shell!.text)), ...covers ? { covers } : {} };
         const asksFirst = asking && !trash ? ["This app asks before each step"] : [];

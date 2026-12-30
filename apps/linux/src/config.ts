@@ -254,6 +254,8 @@ export const backgroundAgentEnabled = () => taskGrantsEnabled() && followThrough
 export const computerOrderEnabled = () => backgroundAgentEnabled() && process.env.OPENOX_COMPUTER_ORDER !== "0";
 /** Decision 0309: a switch for whether work beside the chats may unlock the Mac, and a record of every unlock. */
 export const unlockRecordEnabled = () => backgroundAgentEnabled() && macUnlockEnabled() && process.env.OPENOX_UNLOCK_RECORD !== "0";
+/** Decision 0311: a look at the window in front sees all of it, up to 300 parts, and of a longer one its start and its end. On, off with 0: its first 150 parts. */
+export const wholeFrontEnabled = () => process.env.OPENOX_WHOLE_FRONT !== "0";
 /** Decision 0310: a last step beside the chats gets what the look has read, reads a window of a locked Mac in one go, may look in Terminal as well, and closes the window it has opened there. On with the background agent, off with 0. */
 export const tidyStepsEnabled = () => backgroundAgentEnabled() && process.env.OPENOX_TIDY_STEPS !== "0";
 /** Decision 0306: how long a computer that OpenOx unlocked stays open while the person is asked something, and while the agent does nothing there; and the second of the waits before a lock that failed is tried again. */

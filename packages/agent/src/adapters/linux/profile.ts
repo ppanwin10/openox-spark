@@ -153,6 +153,8 @@ export interface LinuxProfileOptions {
   lightLongChats?: number;
   /** Decision 0078: the route lists saved skills, reads name the sources they captured, and independent reads run side by side. */
   fewerTurns?: boolean;
+  /** Decision 0311: what the computer shows, and any other result that would lose its start, is written without a line for each field. */
+  wholeResults?: boolean;
   /** Decision 0079: nothing always refused is on offer, common argument mix-ups are accepted, a site in a search's domains is searched, and a Browser takeover note. */
   clearTools?: boolean;
   evidenceGoalChecks?: boolean;
@@ -1213,7 +1215,7 @@ export class LinuxProfile {
           const scope = field && receiptScope?.(api.conversationId);
           const receipt = scope && field ? await this.evidence.standaloneField(api.conversationId, api.callId, field) : undefined;
           const input = field ? Object.fromEntries(Object.entries(field).filter(([key]) => key !== "receiptOnly")) : args;
-          const source = directToolSource(directToolName(name), input, true, { engine: this.supported.has("ox.web.engineSearch") && !this.options.functions?.goalTask?.(api.conversationId) });
+          const source = directToolSource(directToolName(name), input, true, { engine: this.supported.has("ox.web.engineSearch") && !this.options.functions?.goalTask?.(api.conversationId), whole: this.options.wholeResults === true });
           if (!source) throw new Error(`Missing direct function: ${name}`);
           if (source.length > executionSourceLimit) throw new OxError("limit_exceeded", "Direct tool arguments exceed this execution's input limit.", "Narrow the input or split independent bounded operations.");
           const result = await execute.execute({ purpose: args.purpose, source }, api, toolContext);
@@ -1586,7 +1588,7 @@ export class LinuxProfile {
         const contracts = this.options.clearTools && this.options.browserJobs && this.live(api.conversationId).evidenceMode === "act"
           ? { ...this.contracts, "ox.web.browser.executeScript": null } : this.contracts;
         // Decision 0082: on This iPhone only the Host's own scripts get here (it offers no execute tool), and they run in the core's realm.
-        const outcome = await runScript(source, contracts, dispatch, toolContext.abortSignal, limits, this.options.phone === true);
+        const outcome = await runScript(source, contracts, dispatch, toolContext.abortSignal, { ...limits, whole: this.options.wholeResults === true }, this.options.phone === true);
         await flushing;
         return { output: [{ type: "text" as const, text: outcome.text }, ...execution.attachments.map(attachmentContent)], isError: outcome.isError,
           details: { purpose, steps } as unknown as JsonValue };

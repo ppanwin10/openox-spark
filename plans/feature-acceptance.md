@@ -4689,6 +4689,13 @@ A look at something the agent follows, or at what a person's wait is for. The Ma
 | SEE-33 | A line they asked for is sent in Terminal and brings another app forward | They and the main agent hear that it isn't certain whether it was sent, not that it wasn't |
 | SEE-34 | A window that others had covered, in an app with another name in the language of the Mac; the computer is held by a last step as the look comes | Once it has come forward Ox reads it in full, with the rows of its list. A look that couldn't get the computer hasn't looked, so the next one goes there |
 
+### The window in front is seen whole (decision 0311; gate `OPENOX_WHOLE_FRONT`, on, off with `0`)
+
+SEE-35 to SEE-37 in `looks.test.ts`; CU-04 and CU-05 in `computer-use.test.ts` hold for it. The Mac app gives up to 500 parts of a window as before, so it needs no new version for this.
+
+| ID | Case | Expected |
+| --- | --- | --- |
+| SEE-35 | A look, a step with a look and a script, at windows of 20, 260, 420 and 620 parts, and at one of 280 with many words; with the gate off | Up to 300 parts are there, whole. Of a longer one, or one with more words than fit in 50 KB, a third is its start and two thirds its end, and it says that the middle is missing. Where the Mac app stopped at 500, its start is there, and it says that the end is missing. The model gets it as one JSON that can be read, without a line for each field; a script's short result is written as before. Off: the first 150 parts |
 | SEE-36 | What Terminal has shown earlier, 20,000 letters of Chinese, with 20 windows open; as much as the Mac app gives whole; thousands of short rows; any window with its name in every row; LK-44 in `mac-lock.test.ts` has a long window for a last step | It fits in the 50 KB too, as one JSON that can be read. The newest is there, and it says that it is cut |
 | SEE-37 | A click by its place on “Send”, which was left out of a long window: in the middle of 420 parts, after the 300 that are there of 620, and after the 500 at which the Mac app stops; a click there on a text that is known, and on an empty place in a short window | It asks, as for any other, and nothing has been clicked. Where nobody knows what stands there, the card says so, in English and Chinese. The other two need no card |
 

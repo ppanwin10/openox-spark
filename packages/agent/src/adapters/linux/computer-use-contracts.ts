@@ -48,6 +48,7 @@ export const computerHealthContracts = {
   },
 };
 
+const missing = Type.Optional(Type.String({ description: "With truncated: which part of the window is left out, its middle or its end." }));
 export const computerUseContracts = {
   "ox.computer.fill": {
     description: "Instead of opening or observing first, use one checked fill when the front Mac app's exact bundle ID, window title and field label are already known. "
@@ -73,7 +74,7 @@ export const computerUseContracts = {
     description: "See this computer's screen: the app in front, its focused window and an outline of its controls, each with an element ID, role, label, value "
       + "and frame (x, y, width and height as 0–1 fractions of the main display). Images depend on Host policy as well as the model. Outline only is a Host restriction, not evidence of a missing OS permission or model capability. "
       + "When pixels are needed use a standalone observe with screenshot: true. Where supported this asks for one front-window image. Never use window pixels as display coordinates. "
-      + `${scope} Element IDs last until the next observe. Secure fields are marked secure and never show their value; truncated means the outline was cut short. `
+      + `${scope} Element IDs last until the next observe. Secure fields are marked secure and never show their value; truncated means that parts of a long window are left out; missing says whether its middle or its end. Its app named in app gives its end too. `
       + "To read an app without disturbing whoever is using the computer, name it in app: its window is read in the background, without a picture, bringing it forward or unlocking anything; its elements can't be acted on. "
       + "Where the user has allowed it, that reads any tab of Terminal by its title in window, shown or not, also while the computer is locked. "
       + `The Mac's owner may block some apps or allow only some; the Host refuses those. ${turns}`,
@@ -82,7 +83,7 @@ export const computerUseContracts = {
       earlier: Type.Optional(Type.Boolean({ description: "With app Terminal: also what has scrolled away, as far back as Terminal keeps it (up to 20,000 characters). Only when you need it." })), screenshot: Type.Optional(Type.Boolean({ description: "Request an image if permitted. A reviewed window requires explicit true; false asks only for the outline." })),
       tab: Type.Optional(Type.Integer({ minimum: 1, maximum: 9, description: "Only in a quiet look or its last step, with a terminal in front: read the tab this many places after the one shown. A look then goes back to that one by itself." })) }, strict),
     outputSchema: Type.Union([Type.Object({ observation: Type.String(), ...front, display: Type.Union([Type.Object({ width: Type.Integer(), height: Type.Integer() }, strict), Type.Null()]),
-      elements: Type.Array(element), truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }), health: strain }, strict),
+      elements: Type.Array(element), truncated: Type.Boolean(), missing, screenshot: Type.String({ description: "attached, or why there is no image." }), health: strain }, strict),
       Type.Object({ background: Type.Literal(true), ...front, windows: Type.Array(Type.String(), { description: "Titles of the app's windows." }), elements: Type.Array(Type.Omit(element, ["id"])),
         truncated: Type.Boolean(), screenshot: Type.String() }, strict), ...interrupted]),
   },
@@ -142,7 +143,7 @@ const playbook = " The computer_use section of the system prompt says how to fin
 const focusedControl = Type.Object({ role: Type.String(), label: Type.String(), value: Type.Optional(Type.String()), terminalText, secure: Type.Optional(Type.Literal(true)) }, strict);
 const look = {
   observation: Type.String(), display: Type.Union([Type.Object({ width: Type.Integer(), height: Type.Integer() }, strict), Type.Null()]), elements: Type.Array(element),
-  truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }),
+  truncated: Type.Boolean(), missing, screenshot: Type.String({ description: "attached, or why there is no image." }),
 };
 const act = computerUseContracts["ox.computer.act"];
 const after = {

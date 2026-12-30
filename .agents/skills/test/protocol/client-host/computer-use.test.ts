@@ -1311,10 +1311,10 @@ test("Computer use CU-04 observe returns the front app, window and a bounded out
     expect(secured.elements.slice(0, 2)).toEqual([{ id: "v1", role: "AXSecureTextField", label: "Master key", secure: true, x: 0.3, y: 0.4, width: 0.4, height: 0.04 },
       { id: "v2", role: "AXTextField", label: "Verification code", x: 0.3, y: 0.5, width: 0.4, height: 0.04 }]);
     const big = parsed(first.results[4]!);
-    expect(big.elements).toHaveLength(150);
-    expect(big.truncated).toBe(true);
+    expect(big.elements).toHaveLength(200);
+    expect(big.truncated).toBe(false);
     expect(mac.commands.filter(command => command.op === "observe").map(({ screenshot, maxWidth, maxHeight, maxElements }) => ({ screenshot, maxWidth, maxHeight, maxElements })))
-      .toEqual([true, false, false].map(screenshot => ({ screenshot, maxWidth: 1280, maxHeight: 800, maxElements: 150 })));
+      .toEqual([true, false, false].map(screenshot => ({ screenshot, maxWidth: 1280, maxHeight: 800, maxElements: 500 })));
     // The image joins the observe result until the next observe or another app comes forward, and only in the turn that made it.
     const image = (body: unknown) => JSON.stringify(body).includes(`data:image/jpeg;base64,${screen}`);
     expect(requests.map(image)).toEqual([false, true, false, false, false, false]);
@@ -1342,7 +1342,7 @@ test("Computer use CU-05/10 in a chat the user starts, opening QA Notes, clickin
     for (const result of run.results.slice(2)) expect(parsed(result)).toEqual({ app: notes, window: { title: "Groceries" } });
     expect(mac.commands.map(({ type: _type, id: _id, ...rest }) => rest)).toEqual([
       { op: "open_app", app: "QA Notes" },
-      { op: "observe", screenshot: false, maxWidth: 1280, maxHeight: 800, maxElements: 150 },
+      { op: "observe", screenshot: false, maxWidth: 1280, maxHeight: 800, maxElements: 500 },
       { op: "act", action: "click", element: "n1", pid: notes.pid },
       { op: "act", action: "type", text: "Buy milk", pid: notes.pid },
       { op: "act", action: "press", key: "Enter", pid: notes.pid },

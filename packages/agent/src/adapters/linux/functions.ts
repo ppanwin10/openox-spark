@@ -47,7 +47,7 @@ export const phoneFunctions = ["ox.phone.needsComputer"] as const;
 export const phoneTodoFunctions = ["ox.todo.list", "ox.todo.create", "ox.todo.update"] as const;
 export const goalTaskFunctions = ["ox.web.fetch", "ox.web.search", "ox.goal.update", "ox.schedule.report"] as const;
 export const directToolName = (name: string) => name.replaceAll(".", "_");
-export function directToolSource(tool: string, args: unknown, readSources = false, options: { engine?: boolean } = {}) {
+export function directToolSource(tool: string, args: unknown, readSources = false, options: { engine?: boolean; /** Decision 0311: what the computer shows comes without a line for each field. */ whole?: boolean } = {}) {
   const name = [...directFunctions, ...learningDirectFunctions, ...planningDirectFunctions, ...followUpFunctions, ...browserJobFunctions, ...computerUseFunctions, ...phoneFunctions].find(name => directToolName(name) === tool);
   if (!name) return undefined;
   const json = JSON.stringify(args), input = readSources ? `JSON.parse(${JSON.stringify(json)})` : json;
@@ -69,6 +69,7 @@ for (const { candidate, page, error } of checks) {
 }
 return { query: found.query, overview: found.overview, offers: [...offers, ...found.offers], notChecked, errors: found.errors, checkedAt: new Date().toISOString(),
   note: "Quote only checked offers; notChecked items are leads. Offers with listedOn come from a store's listing page and may include unrelated items: keep only matching ones, and cite the listedOn page for their prices. Size stock usually isn't published: confirm it only for the one or two you recommend, then answer." };`;
+  if (options.whole && (computerUseFunctions as readonly string[]).includes(name)) return `return JSON.stringify(await ${name}(${input}));`;
   if (name !== "ox.web.search" || !readSources) return `return await ${name}(${input});`;
   return `const input = ${input};
 let google;

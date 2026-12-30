@@ -1024,3 +1024,80 @@ test("SEE-34 brought forward, a place is read in full also where its app has ano
     expect(there.at(-1)).toContain("Garden plan. Working.");
   }, at(), alone);
 }, 60_000);
+
+test("SEE-35 (decision 0311) the window in front is seen whole, up to 300 parts of it; of a longer one, or one with many words, its start and its end are there, as the newest stands last; without the gate its first 150 parts, as before", async () => {
+  const seen = async (gate: string, count: number, words = "", how: Step = { name: "ox_computer_observe", args: { screenshot: false } }) => {
+    let result: Record<string, any> = {}, text = "";
+    await fixture(async f => {
+      const model = await useModel(f), chat = await newChat(f);
+      await macApp(f, { places: [{ app: "GitHub Copilot", title: "The plan", says: Array.from({ length: count }, (_, at) => `Part ${at + 1}${words}`) }] });
+      text = (await ask(f, model, chat, [{ name: "ox_computer_open_app", args: { app: "GitHub Copilot" } }, how]))[1]!;
+      result = parsed(text);
+    }, { ...desk, OPENOX_WHOLE_FRONT: gate, OPENOX_FAST_COMPUTER_USE: "1" }, { browser: false, name: "whole-front" });
+    const parts = (result.elements as { label: string }[]).map(item => Number(/^Part (\d+)/.exec(item.label)![1]));
+    return { parts, cut: result.truncated as boolean, missing: result.missing as string | undefined, bytes: Buffer.byteLength(text), lines: text.trimEnd().split("\n").length };
+  };
+  const upTo = (last: number, from = 1) => Array.from({ length: last - from + 1 }, (_, at) => from + at);
+  expect(await seen("1", 260)).toMatchObject({ parts: upTo(260), cut: false, missing: undefined, lines: 1 });
+  // Fewer lines are fewer words to pay for, in a look by itself and in one that comes with a step.
+  const step: Step = { name: "ox_computer_act", args: { action: "press", key: "Escape", observe: true, screenshot: false } };
+  expect(await seen("1", 20)).toMatchObject({ parts: upTo(20), cut: false, lines: 1 });
+  expect(await seen("1", 20, "", step)).toMatchObject({ parts: upTo(20), cut: false, lines: 1 });
+  // A script that hands on what it saw has it all too, and a short one as it always was.
+  const script: Step = { name: "execute", args: { purpose: "Look", source: "return await ox.computer.observe({ purpose: \"Look\", screenshot: false });" } };
+  expect(await seen("1", 260, "", script)).toMatchObject({ parts: upTo(260), cut: false, lines: 1 });
+  expect((await seen("1", 20, "", script)).lines).toBeGreaterThan(150);
+  // Of a longer one a third is its start.
+  expect(await seen("1", 420)).toMatchObject({ parts: [...upTo(100), ...upTo(420, 221)], cut: true, missing: "middle" });
+  // The Mac app stops at 500, so nobody knows how it ends: that isn't passed off as the end.
+  expect(await seen("1", 620)).toMatchObject({ parts: upTo(300), cut: true, missing: "end" });
+  // What a tool may hand on is 50 KB, so of one with many words less fits.
+  const wordy = await seen("1", 280, " 还有要做的事".repeat(20));
+  expect([wordy.cut, wordy.parts[0], wordy.parts.at(-1), wordy.bytes < 51_200, wordy.bytes > 44_000, wordy.parts.filter(part => part > 140).length > wordy.parts.length / 2]).toEqual([true, 1, 280, true, true, true]);
+  const before = await seen("0", 260);
+  expect(before).toMatchObject({ parts: upTo(150), cut: true, missing: undefined });
+  expect(before.lines).toBeGreaterThan(1_000);
+}, 60_000);
+
+test("SEE-36 (decision 0311) what Terminal has shown earlier can be read as one piece too, however many bytes its letters take and however many windows are open: the newest of it is there", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), rows = Array.from({ length: 2_000 }, (_, at) => `第${at + 1}行，还有要做的事，做完以后把结果告诉他，再看下一件是什么`);
+    const mac = await macApp(f, { places: [{ app: "Terminal", title: "Storage cleanup", before: rows.slice(0, 1_900).join("\n"), text: rows.slice(1_900).join("\n") },
+      ...Array.from({ length: 19 }, (_, at) => ({ app: "Terminal", title: `${at + 1} ${"另一个窗口".repeat(38)}`, text: "" }))] });
+    const text = (await ask(f, model, chat, [{ name: "ox_computer_observe", args: { app: "Terminal", window: "Storage cleanup", earlier: true } }]))[0]!, seen = parsed(text), value = String(seen.elements?.[0]?.value ?? "");
+    expect([seen.window?.title, seen.elements?.[0]?.terminalText, value.endsWith(rows.at(-1)!), value.length > 12_000, Buffer.byteLength(text) < 51_200]).toEqual(["Storage cleanup", "visible-tail", true, true, true]);
+    // The Mac app gives all of it, and here not all of it fits; or it has a great many short rows, each with a line break to pay for.
+    for (const [what, all] of [["all of it", rows.slice(0, 550)], ["short rows", Array.from({ length: 6_600 }, () => "好了")]] as const) {
+      Object.assign(mac.places![0]!, { before: "", text: all.join("\n") });
+      const text = (await ask(f, model, chat, [{ name: "ox_computer_observe", args: { app: "Terminal", window: "Storage cleanup", earlier: true } }]))[0]!, seen = parsed(text), area = seen.elements?.[0];
+      expect([what, seen.window?.title, area?.terminalText, area?.value?.endsWith(all.at(-1)!), area?.value?.startsWith(all[0]!.slice(0, 1)), Buffer.byteLength(text) < 51_200]).toEqual([what, "Storage cleanup", "visible-tail", true, true, true]);
+    }
+    // Any window read behind their work, with its name in every row.
+    mac.places!.push({ app: "GitHub Copilot", title: "The plan", says: Array.from({ length: 150 }, (_, at) => `Row ${at + 1} of The plan${" 还有要做的事".repeat(20)}`) });
+    const named = (await ask(f, model, chat, [{ name: "ox_computer_observe", args: { app: "GitHub Copilot", window: "The plan" } }]))[0]!, plan = parsed(named);
+    expect([plan.window?.title, plan.truncated, plan.elements?.at(-1)?.label.split(" ")[1], Buffer.byteLength(named) < 45_000]).toEqual(["The plan", true, "150", true]);
+  }, desk, { browser: false, name: "earlier" });
+}, 60_000);
+
+test("SEE-37 (decision 0311) what was left out of a long window is still known to OpenOx: a click on a button there asks, as on any other", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await macApp(f, { places: [{ app: "GitHub Copilot", title: "The plan", button: { at: 0, label: "Send" } }] });
+    // At 510 not even the Mac app has said what is there, as it stops at 500: then it asks because nobody knows.
+    // Something tall that covers the place says nothing about it.
+    for (const [count, at, tall] of [[260, 200], [420, 110], [620, 400], [620, 510], [620, 511, "AXImage"]] as const) {
+      Object.assign(mac.places![0]!, { says: Array.from({ length: count }, (_, at) => `Part ${at + 1}`), button: { at, label: "Send" }, tall });
+      const { cards, results } = await turn(f, model, await newChat(f), [{ name: "ox_computer_open_app", args: { app: "GitHub Copilot" } }, { name: "ox_computer_observe", args: { screenshot: false } }, { name: "ox_computer_act", args: { action: "click", target: { x: 0.92, y: 0.92 } } }], ["Deny"]);
+      expect([count, parsed(results[1]!).elements.some((item: { label: string }) => item.label === "Send"), cards.length, mac.commands.some(command => command.action === "click")]).toEqual([count, count === 260, 1, false]);
+      if (at === 510) expect([/can't tell what stands there/.test(cards[0]!.prompt), /看不出那里是什么/.test(cards[0]!.zh ?? ""), cards[0]!.options]).toEqual([true, true, ["Approve once", "I'll do it myself", "Deny"]]);
+    }
+    // What is known to be harmless there needs no card, nor does an empty place in a window that is known as a whole.
+    const at = (y: number, x = 0.2): Step[] => [{ name: "ox_computer_open_app", args: { app: "GitHub Copilot" } }, { name: "ox_computer_observe", args: { screenshot: false } }, { name: "ox_computer_act", args: { action: "click", target: { x, y } } }];
+    expect((await turn(f, model, await newChat(f), at(0.045))).cards).toEqual([]);
+    Object.assign(mac.places![0]!, { says: ["Part 1"], button: undefined, tall: undefined });
+    expect((await turn(f, model, await newChat(f), at(0.6, 0.7))).cards).toEqual([]);
+    // Nor does a click into a text box, however tall it is.
+    Object.assign(mac.places![0]!, { says: Array.from({ length: 620 }, (_, at) => `Part ${at + 1}`), tall: "AXTextArea" });
+    expect((await turn(f, model, await newChat(f), at(0.7, 0.7))).cards).toEqual([]);
+    expect(mac.commands.filter(command => command.action === "click").map(command => command.y)).toEqual([0.045, 0.6, 0.7]);
+  }, desk, { browser: false, name: "left-out" });
+}, 60_000);

@@ -1325,6 +1325,14 @@ test("LK-44 a last step that only reads, at the locked Mac: in one call it is un
     expect([mac.app.name, mac.commands.filter(command => ["open_app", "observe", "act"].includes(command.op))]).toEqual(["Google Chrome", []]);
     const now = await f.until(() => record(f), rows => rows[0]?.end !== undefined);
     expect(now[0]).toMatchObject({ for: "step", name: "The plan", saw: [{ app: "GitHub Copilot", title: "The plan" }], end: "locked" });
+    // One with more words than a tool may hand on: its start and its end, also where every row has the window's name in it.
+    mac.places![0]!.says = Array.from({ length: 280 }, (_, at) => `Row ${at + 1} of The plan${" 还有要做的事".repeat(20)}`);
+    const other = await newChat(f), second = parsed((await ask(f, model, other, [start({ name: "The long plan", where: { app: "GitHub Copilot", named: "The plan" }, lookFor: "The long plan is written", then: "Read the plan and tell them what is in it." })]))[0]!).id as string;
+    looks(model, [finish(true, "The plan is written.")], "", request => { const have = sinceUser(request); if (!have.length) return callTool(read.name, { purpose: "Read it", ...read.args }); results.push(textOf(have.at(-1)!.content)); return say("It is long."); });
+    await run(f, second);
+    await f.until(async () => results.length, count => count > 1);
+    const long = parsed(results[1]!), labels = (long.elements ?? []).map((item: { label: string }) => item.label.split(" ")[1]);
+    expect([long.window?.title, long.truncated, labels[0], labels.at(-1), Buffer.byteLength(results[1]!) < 51_200, labels.length > 80, labels.filter((row: string) => Number(row) > 140).length > labels.length / 2]).toEqual(["The plan", true, "1", "280", true, true, true]);
   }, quietly, alone);
 }, 60_000);
 

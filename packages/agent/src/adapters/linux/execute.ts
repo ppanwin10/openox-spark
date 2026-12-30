@@ -2,7 +2,8 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { OxError } from "./functions";
 
 export interface ExecutionClock { pause(): void; resume(): void }
-export interface ScriptLimits { activeMs: number; maxLines: number; maxBytes: number }
+export interface ScriptLimits { activeMs: number; maxLines: number; maxBytes: number;
+  /** Decision 0311: a result too long to come with a line for each of its fields comes without those lines, instead of without its start. */ whole?: boolean }
 export type ScriptCall = (name: string, args: unknown, signal: AbortSignal, clock: ExecutionClock) => Promise<unknown>;
 
 const prelude = (contracts: Record<string, unknown>) => `const ox=(()=>{const C=${JSON.stringify(contracts)};const root={};`
@@ -13,6 +14,11 @@ const prelude = (contracts: Record<string, unknown>) => `const ox=(()=>{const C=
   + `const f=a=>call(n,a);f.help=()=>C[n]?JSON.stringify(C[n]):n+" is not available on this Host.";t[p[p.length-1]]=f;}`
   + `const ns=(t,pre)=>{for(const[k,v]of Object.entries(t))if(v&&typeof v==="object")ns(v,pre+"."+k);`
   + `Object.defineProperty(t,"help",{value:()=>Object.keys(C).filter(n=>n.startsWith(pre+".")&&C[n]).join("\\n")});};ns(root,"ox");return root;})();`;
+
+function written(value: unknown, limits: ScriptLimits) {
+  const text = JSON.stringify(value, null, 2);
+  return limits.whole && (text.split("\n").length > limits.maxLines || new TextEncoder().encode(text).length > limits.maxBytes) ? JSON.stringify(value) : text;
+}
 
 function clip(text: string, limits: ScriptLimits) {
   const encoder = new TextEncoder();
@@ -108,7 +114,7 @@ export async function runScript(source: string, contracts: Record<string, unknow
     const result = sandbox ? await sandbox.execute(prelude(contracts) + source, { signal: controller.signal })
       : await ownRealm(prelude(contracts) + source, bridge(call, clock), controller.signal);
     const lines = result.output.flatMap(item => item.type === "text" ? [item.text] : []);
-    if (result.ok && result.value !== undefined) lines.push(typeof result.value === "string" ? result.value : JSON.stringify(result.value, null, 2));
+    if (result.ok && result.value !== undefined) lines.push(typeof result.value === "string" ? result.value : written(result.value, limits));
     if (!result.ok) {
       lines.push(timedOut ? `Execution exceeded the ${Math.round(limits.activeMs / 1000)}-second active time limit and was stopped.`
         : result.error.kind === "aborted" ? "Execution was cancelled."
