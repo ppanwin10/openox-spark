@@ -68,7 +68,7 @@ const sendThrough = async (socket: string, cert: string, bearer: string | undefi
   if (spec.body !== undefined) headers["content-length"] = String(Buffer.byteLength(spec.body));
   secure.write(`${spec.method ?? "GET"} ${spec.path} HTTP/1.1\r\n${Object.entries(headers).map(([name, value]) => `${name}: ${value}`).join("\r\n")}\r\n\r\n${spec.body ?? ""}`);
   const parts: Buffer[] = [];
-  secure.on("data", piece => parts.push(piece));
+  secure.on("data", piece => parts.push(piece as Buffer));
   secure.on("error", () => {});
   await once(secure, "close");
   return parse(Buffer.concat(parts));
@@ -191,7 +191,7 @@ test("RA-45 through the relay only what is on its list is served; the bridge, th
     expect((await r.get("/api/conversations", { token: true })).status).toBe(200);
     // The Mac app's bridge is loopback-only: not there for a caller with the secret either.
     const secret = (r.f.host.computer as any).secret.toString("hex") as string;
-    for (const headers of [{}, { authorization: `Bearer ${secret}` }]) expect((await r.get("/api/computer/bridge", { headers })).status).toBe(404);
+    for (const headers of [{}, { authorization: `Bearer ${secret}` }] as Record<string, string>[]) expect((await r.get("/api/computer/bridge", { headers })).status).toBe(404);
     // Groups that need the computer, hold credentials or give the Host new reach: said to be unavailable from here.
     const talk = await r.send({ method: "POST", path: "/api/talk", token: true, body: "{}" });
     expect([talk.status, talk.json().error]).toEqual([403, "not_available_remotely"]);
@@ -218,7 +218,7 @@ test("RA-45 through the relay only what is on its list is served; the bridge, th
     expect((await r.send({ method: "POST", path: "/index.html", token: true, body: "{}" })).status).toBe(404);
     expect((await r.get("/", { headers: { upgrade: "websocket" } })).status).toBe(404);
     // A route that exists on the Host but is on neither list is not served through the relay, however it came to be there; at home it is.
-    (r.f.host.vm!.routes as any).probe = async () => Response.json({ probe: true });
+    (r.f.host as unknown as { vm: { routes: Record<string, () => Promise<Response>> } }).vm.routes.probe = async () => Response.json({ probe: true });
     expect((await r.f.api("/api/probe")).status).toBe(200);
     expect((await r.get("/api/probe", { token: true })).status).toBe(404);
     // Every API group the web client calls has been decided: served, refused, or knowingly not there.
@@ -275,7 +275,7 @@ test("RA-47 the stage fails closed: a direct connection, bad or forged headers, 
     await once(direct, "secureConnect");
     direct.write(`GET /api/health HTTP/1.1\r\nhost: ${hostname}\r\nconnection: close\r\n\r\n`);
     const raw: Buffer[] = [];
-    direct.on("data", piece => raw.push(piece));
+    direct.on("data", piece => raw.push(piece as Buffer));
     direct.on("error", () => {});
     await once(direct, "close");
     expect(parse(Buffer.concat(raw))).toMatchObject({ status: 403 });
@@ -285,7 +285,7 @@ test("RA-47 the stage fails closed: a direct connection, bad or forged headers, 
       const socket = net.connect(r.channel.socket);
       await once(socket, "connect");
       const received: Buffer[] = [];
-      socket.on("data", piece => received.push(piece));
+      socket.on("data", piece => received.push(piece as Buffer));
       socket.on("error", () => {});
       const closed = once(socket, "close");
       socket.write(bytes);
@@ -301,7 +301,7 @@ test("RA-47 the stage fails closed: a direct connection, bad or forged headers, 
     // Bytes that look like a header, sent inside the TLS stream, are data: they do not change who the Host thinks is there.
     const inside = await r.tunnel("203.0.113.10");
     const replies: Buffer[] = [];
-    inside.on("data", piece => replies.push(piece));
+    inside.on("data", piece => replies.push(piece as Buffer));
     inside.on("error", () => {});
     inside.write(Buffer.concat([proxyHeader("198.51.100.99"), Buffer.from(`GET /api/remote-access HTTP/1.1\r\nhost: ${hostname}\r\nx-forwarded-for: 198.51.100.99\r\nauthorization: Bearer ${r.token}\r\nconnection: close\r\n\r\n`)]));
     await once(inside, "close");
@@ -345,7 +345,7 @@ test("RA-49 the relay answers only to its own name and its own page: a wrong Hos
     expect((await r.get("/api/health", { host: "other.relay.test" })).status).toBe(421);
     expect((await r.get("/api/health", { host: `${hostname}:443` })).status).toBe(200);
     const change = (headers: Record<string, string>, extra: Partial<Send> = {}) => r.send({ method: "PUT", path: "/api/presence", body: JSON.stringify({ tab: "abcd1234", visible: true }), headers, ...extra });
-    for (const headers of [{ origin: "https://evil.example" }, { origin: "https://evil.example", "x-forwarded-host": "evil.example" }, { origin: `http://${hostname}` }, { origin: `${own}:8443` }]) {
+    for (const headers of [{ origin: "https://evil.example" }, { origin: "https://evil.example", "x-forwarded-host": "evil.example" }, { origin: `http://${hostname}` }, { origin: `${own}:8443` }] as Record<string, string>[]) {
       expect([JSON.stringify(headers), (await change(headers, { token: true })).status]).toEqual([JSON.stringify(headers), 403]);
     }
     // A forwarded protocol or host changes nothing: the name's own origin is the only one.

@@ -262,13 +262,13 @@ test("GS-09: denying the \"Search the web\" card stops that search; it doesn't c
 }, 60_000);
 
 test("SH-07: prices written with a decimal comma read correctly, ambiguous ones aren't guessed, and a bad character code doesn't break the page", () => {
-  const og = (amount: string) => pageProducts(`<meta property="og:type" content="product"><meta property="og:title" content="Racket"><meta property="product:price:amount" content="${amount}"><meta property="product:price:currency" content="EUR">`)[0]?.price;
+  const og = (amount: string) => pageProducts(`<meta property="og:type" content="product"><meta property="og:title" content="Racket"><meta property="product:price:amount" content="${amount}"><meta property="product:price:currency" content="EUR">`, "https://shop.example/")[0]?.price;
   expect(og("29,99")).toBe(29.99);
   expect(og("1.299,00")).toBe(1299);
   expect(og("1,299.00")).toBe(1299);
   expect(og("79.94")).toBe(79.94);
   expect(og("1,299")).toBeUndefined();
-  const ld = (name: string) => pageProducts(`<script type="application/ld+json">${JSON.stringify({ "@type": "Product", name, offers: { "@type": "Offer", price: "19,50", priceCurrency: "EUR" } })}</script>`)[0];
+  const ld = (name: string) => pageProducts(`<script type="application/ld+json">${JSON.stringify({ "@type": "Product", name, offers: { "@type": "Offer", price: "19,50", priceCurrency: "EUR" } })}</script>`, "https://shop.example/")[0];
   expect(ld("A &#99999999; B")).toMatchObject({ name: "A &#99999999; B", price: 19.5 });
 });
 

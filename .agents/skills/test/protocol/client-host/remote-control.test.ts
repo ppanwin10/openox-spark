@@ -1253,7 +1253,7 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
         const canvas = document.createElement("canvas");
         canvas.width = 8; canvas.height = 5;
         const context = canvas.getContext("2d")!;
-        context.drawImage(image, 0, 0, 8, 5);
+        context.drawImage(image as HTMLImageElement, 0, 0, 8, 5);
         return context.getImageData(0, 0, 8, 5).data.every((value, index) => index % 4 === 3 || value < 24);
       }))).toBe(true);
       for (let tries = 0; tries < 60 && modifiers().at(-1)?.length; tries++) await Bun.sleep(50);

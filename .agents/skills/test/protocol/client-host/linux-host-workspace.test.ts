@@ -584,7 +584,7 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         if (turn.length >= 8 || !names.includes("ox_evidence_answer")) return respond(reply("EB_UNSUPPORTED news retry exhausted"));
         const list = (() => { try { return JSON.parse(textOf(turn.at(-1)?.content)) as { sources?: { id: number; url: string }[] }; } catch { return {}; } })();
         if (!turn.length) return respond(callFunction("ox_evidence_fetch", { purpose: "Read the news", url: page }));
-        const fetchedYear = work.some(m => m.tool_calls?.some(call => call.function.arguments.includes(`year=${year}`)));
+        const fetchedYear = work.some(m => m.tool_calls?.some(call => call.function.arguments?.includes(`year=${year}`)));
         if (refused && !fetchedYear) return respond(callFunction("ox_evidence_fetch", { purpose: "Read this year's news", url: `${page}?year=${year}` }));
         if (!list.sources) return respond(callFunction("ox_evidence_sources", { purpose: "List sources" }));
         const id = (list.sources.find(s => s.url.includes("year=")) ?? list.sources[0]!).id;
@@ -3584,7 +3584,7 @@ test("Rich answers RA-01/02 with the gate, browsing requests get a grouped answe
   expect(r.text).toContain('"s":"65\\" Class"');
   expect(r.text.indexOf("```ox-cards")).toBeLessThan(r.text.indexOf("Skip for now"));
   expect(r.text).not.toContain("[[cards");
-  expect(blocks[0]!.items[0]).toEqual({ t: 'Hisense 65" U65 Pro Mini-LED', u: `http://127.0.0.1:${model.port}/deal-list`, h: "127.0.0.1", s: '65" Class', v: "$529.99", w: "$599.99", b: "Save $70", i: `http://127.0.0.1:${model.port}/pack.png` });
+  expect(blocks[0]!.items[0] as unknown).toEqual({ t: 'Hisense 65" U65 Pro Mini-LED', u: `http://127.0.0.1:${model.port}/deal-list`, h: "127.0.0.1", s: '65" Class', v: "$529.99", w: "$599.99", b: "Save $70", i: `http://127.0.0.1:${model.port}/pack.png` });
   expect(r.text.indexOf("Sources: ")).toBeGreaterThan(r.text.lastIndexOf("```"));
   const { preview } = await import(join(ROOT, "apps/linux/src/notifications")) as typeof import("../../../../../apps/linux/src/notifications");
   expect(preview(r.text)).toStartWith('Two standouts this weekend, led by the 65" Hisense: Hisense 65" U65 Pro Mini-LED, KitchenAid Artisan Plus Stand Mixer Skip for now');
@@ -4939,7 +4939,7 @@ test("Clear tools CT-01/02/03/04/05/07 (decision 0079) Browser jobs' scripts are
   expect(siteScoped({ purpose: "p", query: "AAPL", domains: ["finance.yahoo.com", "market.yandex.ru"] })).toEqual({ purpose: "p", query: "AAPL site:finance.yahoo.com OR site:market.yandex.ru" });
   // A long query is shortened, never its site scope (the query's limit is 500 characters).
   const long = siteScoped({ purpose: "p", query: "a ".repeat(250), domains: ["bestbuy.com"] }) as { query: string };
-  expect(long).toEqual({ purpose: "p", query: `${"a ".repeat(242).trimEnd()} site:bestbuy.com` });
+  expect(long as unknown).toEqual({ purpose: "p", query: `${"a ".repeat(242).trimEnd()} site:bestbuy.com` });
   expect(long.query.length).toBe(500);
   await withEnv(ctGates(true), () => withRich(() => dataControlsFixture(async () => {
     await learnProvider();
@@ -5936,7 +5936,7 @@ test("Settings design SD-06 with rich pages no Settings page at 390 has a row su
                 const lines = Math.round(node.getBoundingClientRect().height / (parseFloat(getComputedStyle(node).lineHeight) || 18));
                 if (lines > 3) out.push(`${lines} lines: ${node.textContent!.slice(0, 70)}`);
               }
-              if (/openox-host|--local-network|<private-ip>/.test(body.innerText)) out.push("command-line text");
+              if (/openox-host|--local-network|<private-ip>/.test((body as HTMLElement).innerText)) out.push("command-line text");
               return out;
             });
             for (const item of found) problems.push(`${language} ${tab}: ${item}`);
@@ -12577,7 +12577,7 @@ test("Rich components RC-05 every chat component (lists, quote, code, table, pie
           if (name === "cards") await page.waitForFunction(() => (document.querySelector('[data-testid="ox-card"] img') as HTMLImageElement | null)?.naturalWidth === 1);
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
           await page.evaluate(() => document.querySelectorAll(".markdown, [data-testid=ox-table], [data-testid=ox-cards]").forEach(element => element.scrollIntoView()));
-          const failures = await page.evaluate(contrastAudit);
+          const failures = await page.evaluate(contrastAudit, undefined);
           for (const failure of failures) problems.push(`${theme} ${width} ${name}: "${failure.text}" (${failure.where}) ${failure.color} = ${failure.ratio}`);
           if (process.env.OPENOX_TEST_ARTIFACTS) {
             const parts = page.getByTestId("agent-message").last().locator(".markdown > *, [data-testid=ox-table], [data-testid=ox-timeline], [data-testid=ox-cards]");
@@ -12595,7 +12595,7 @@ test("Rich components RC-05 every chat component (lists, quote, code, table, pie
         await page.evaluate(value => localStorage.setItem("ox.muse-accent", value), accent);
         await page.goto(`${base}/#/c/${showcase}`); await page.reload();
         await page.locator(".markdown a[href='https://example.com/plan']").waitFor();
-        for (const failure of await page.evaluate(contrastAudit)) problems.push(`${theme} accent ${accent}: "${failure.text}" (${failure.where}) ${failure.color} = ${failure.ratio}`);
+        for (const failure of await page.evaluate(contrastAudit, undefined)) problems.push(`${theme} accent ${accent}: "${failure.text}" (${failure.where}) ${failure.color} = ${failure.ratio}`);
       }
       await context.close();
     }
@@ -12611,7 +12611,7 @@ test("Scheduled tasks SJ-04 the Host keeps each schedule's last 20 runs, newest 
     const now = Date.now();
     const created = await store.create({ name: "Tennis world daily refresh", prompt: "Refresh", services: [], condition: null, deadline: null, conversationId: null,
       recurrence: { type: "daily", hour: 7, minute: 48, timeZone: "America/Los_Angeles" } }, now);
-    const id = (created as { id: string }).id ?? (created as { schedule: { id: string } }).schedule.id;
+    const { id } = created.schedule;
     for (let index = 0; index < 23; index++) {
       await store.fireNow(id, now + index);
       const token = await store.claim(id, now + index);
@@ -13088,7 +13088,7 @@ test("File tools FT-06 a crafted zip can't expand past what it claims, hidden en
     end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
     return Buffer.concat([...parts, directory, end]);
   };
-  const put = (path: string, body: Uint8Array | string) => api(`/api/files/content?path=${encodeURIComponent(path)}&overwrite=1`, { method: "PUT", body });
+  const put = (path: string, body: Uint8Array | string) => api(`/api/files/content?path=${encodeURIComponent(path)}&overwrite=1`, { method: "PUT", body: body as BodyInit });
   await put("in/bomb.zip", zip([entry("big.txt", Buffer.alloc(1_000_000, 65), 1_000)]));
   await put("in/hidden.zip", zip([entry("notes.txt", Buffer.from("ok")), entry(".git/config", Buffer.from("[core]\n\tfsmonitor = touch /tmp/pwned\n")), entry("app/.env", Buffer.from("KEY=1"))]));
   await put("in/broken.pdf", "%PDF-1.7\nthis is not really a pdf\n");

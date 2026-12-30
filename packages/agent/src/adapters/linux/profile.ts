@@ -3931,7 +3931,7 @@ export class LinuxProfile {
     const shared = this.sharedFolder(entry.path);
     if (shared) {
       const content = await shared.backend.read(shared.inner, BACKGROUND_CONTEXT);
-      return { entry, file: new Blob([typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content)]) };
+      return { entry, file: new Blob([typeof content === "string" ? content : new Uint8Array(content)]) };
     }
     return { entry, file: Bun.file(await diskPath(this.content, entry.path)) };
   }

@@ -353,7 +353,7 @@ test("RN-11 the log's own rules: a chat with a live command is not let go, a rep
   let at = 1_000_000;
   const log: CommandLog = new CommandLog(chat => told.push({ chat, shown: log.list(chat).commands.length }), () => at);
   const timesFor = (chat: number) => told.filter(item => item.chat === chat).length;
-  const ask = (chat: number, request = "r", command = "x") => log.ask(chat, request, { purpose: "p", folder: "F", command });
+  const ask = (chat: number, request = "r", command = "x") => log.ask(chat, request, { purpose: "p", folder: "F", command } as Parameters<typeof log.ask>[2]);
   const end = { exitCode: 0, durationMs: 1, output: "", truncated: false };
   // Five chats at most, but one with a command waiting, queued or running is not the one let go.
   ask(1);
@@ -423,7 +423,7 @@ test("RN-12 the store counts what the request ran beyond the twenty it keeps, le
   const log = new CommandLog(() => {}, () => 1_000_000);
   const end = { exitCode: 0, durationMs: 1, output: "", truncated: false };
   const run = (chat: number, request: string, command: string, result: Partial<typeof end> = {}) => {
-    const handle = log.ask(chat, request, { purpose: "p", folder: "F", command });
+    const handle = log.ask(chat, request, { purpose: "p", folder: "F", command } as Parameters<typeof log.ask>[2]);
     handle.started();
     handle.ended({ ...end, ...result });
   };
@@ -435,11 +435,11 @@ test("RN-12 the store counts what the request ran beyond the twenty it keeps, le
   // The review card is made from the same figure, so the bar and the card say one number.
   expect(log.summary(1, "r1")).toMatchObject({ total: 25, failed: 5 });
   // A command that never ran (its card was denied) is not one the request ran.
-  log.ask(1, "r1", { purpose: "p", folder: "F", command: "x" }).dropped();
+  log.ask(1, "r1", { purpose: "p", folder: "F", command: "x" } as Parameters<typeof log.ask>[2]).dropped();
   expect(log.list(1).total).toBe(25);
   // The next request starts again, and another chat has its own.
   run(2, "r1", "echo other");
-  log.ask(1, "r2", { purpose: "p", folder: "F", command: "echo new" });
+  log.ask(1, "r2", { purpose: "p", folder: "F", command: "echo new" } as Parameters<typeof log.ask>[2]);
   expect(log.list(1).total).toBe(1);
   expect(log.list(2).total).toBe(1);
 });

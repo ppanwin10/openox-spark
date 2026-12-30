@@ -113,7 +113,7 @@ test("Client refresh CR-01 without the gate the page and API answers name no bui
     const build = named(await (await fetch(`${origin}/`)).text());
     expect(build).toMatch(/^[0-9a-f]{16}$/);
     expect(named(await (await fetch(`${origin}/index.html`)).text())).toBe(build);
-    expect((await fetch(`${origin}/api/health`)).headers.get("x-openox-web")).toBe(build);
+    expect((await fetch(`${origin}/api/health`)).headers.get("x-openox-web")).toBe(build!);
   });
 }, 60_000);
 

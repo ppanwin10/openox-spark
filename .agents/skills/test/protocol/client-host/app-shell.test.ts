@@ -184,7 +184,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       const next = new WebSocket(`ws://127.0.0.1:${port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
       capturing = {};
       next.addEventListener("message", event => {
-        const message = JSON.parse(String(event.data)) as { type: string };
+        const message = JSON.parse(String(event.data)) as { type: string } & typeof capturing;
         bridgeMessages.push(message);
         if (message.type === "capture") capturing = message;
       });
@@ -304,7 +304,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
             back() { log.push(["back"]); return now(); } }) };
         })() : {};
         Object.defineProperty(window, "__native", { value: calls });
-        const queue = (window as unknown as { __picks: ({ id: string; name: string; size: number; type: string; text?: string }[] | null)[] }).__picks = [];
+        const queue = (window as unknown as { __picks: ({ id: string; name: string; size: number; type: string; text?: string }[] | null)[] }).__picks = [] as ({ id: string; name: string; size: number; type: string; text?: string }[] | null)[];
         const known = new Map<string, string>();
         const kept = new Set<string>();
         const upload = async (id: string, path: string, headers: Record<string, string>) => {
@@ -3378,7 +3378,7 @@ test("App shell AS-38/39/40/50 on a phone every sheet is the kit's: on the botto
     // Haptics: light as each sheet opens and for the drag that closed one, a selection for each choice ("+" › Model, then the model).
     const opening = ["light", "selection", "light"];
     expect((await calls(page)).haptics.filter(kind => kind === "light" || kind === "selection"))
-      .toEqual([...opening, ...opening, "light", ...opening, ...opening, "selection", "light"]);
+      .toEqual([...opening, ...opening, "light", ...opening, ...opening, "selection", "light"] as ("light" | "selection")[]);
 
     // M1–M3 for a menu (Feed's ⋯): a tap outside closes it and passes nothing on; a drag outside closes it and the next tap still works; Escape closes it.
     await page.evaluate(() => { location.hash = "#/feed"; });
@@ -6127,7 +6127,7 @@ test("App shell CS-19 away, \"+\", reactions, Reply and the microphone say why i
       card.innerHTML = '<p class="request-prompt">Send the email?</p><button type="button" data-testid="card-approve">Approve</button><button type="button" class="request-info" data-testid="card-info">i</button>';
       const retry = Object.assign(document.createElement("button"), { type: "button", textContent: "Try again" });
       retry.dataset.testid = "retry-reply";
-      const pressed = (window as unknown as { __pressed: string[] }).__pressed = [];
+      const pressed = (window as unknown as { __pressed: string[] }).__pressed = [] as string[];
       for (const button of [...card.querySelectorAll("button"), retry]) button.addEventListener("click", () => pressed.push((button as HTMLElement).dataset.testid!));
       transcript.append(card, retry);
     });
@@ -6315,7 +6315,7 @@ test("App shell Z4-04 with the gate off, Ctrl with the wheel on the shared scree
 }, 60_000);
 
 // Decision 0069 (SS-01…): screen sharing on a touch screen: Trackpad or Touch, a pointer you can see, and one bar with words.
-type Sent = { type: string; kind?: string; x?: number; y?: number; button?: string; clicks?: number; display?: number; deltaX?: number; deltaY?: number; key?: string; text?: string; held?: string[] };
+type Sent = { type: string; lockScreen?: boolean; kind?: string; x?: number; y?: number; button?: string; clicks?: number; display?: number; deltaX?: number; deltaY?: number; key?: string; text?: string; held?: string[] };
 const inputs = (messages: Record<string, unknown>[], from = 0) => messages.slice(from).filter(message => message.type === "input").map(message => message.event as Sent);
 /** Opens the Computer tab as a paired device and takes control; the first control's tip is put away unless `tip`. */
 async function takeControl(page: Page, tip = false) {
@@ -6331,7 +6331,7 @@ async function takeControl(page: Page, tip = false) {
 async function fingers(page: Page) {
   const cdp = await page.context().newCDPSession(page);
   type At = { x: number; y: number };
-  const send = (type: string, points: At[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((point, id) => ({ x: point.x, y: point.y, id })) });
+  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", points: At[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((point, id) => ({ x: point.x, y: point.y, id })) });
   const along = (from: At, to: At, part: number) => ({ x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part });
   return {
     async tap(at: At, hold = 40) { await send("touchStart", [at]); await page.waitForTimeout(hold); await send("touchEnd", []); },

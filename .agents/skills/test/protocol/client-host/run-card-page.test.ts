@@ -26,7 +26,7 @@ async function world(f: Fixture) {
   f.host.commands = log;
   const chat = await working(f, model);
   const tell = () => f.host.emit({ type: "commands", conversationId: chat });
-  return { chat, clock, log, model, tell, ask: (command: string, purpose = "Run the tests", more: { inside?: string } = {}) => log.ask(chat, "request-1", { purpose, folder: "Project", ...more, command }) };
+  return { chat, clock, log, model, tell, ask: (command: string, purpose = "Run the tests", more: { inside?: string } = {}) => log.ask(chat, "request-1", { purpose, folder: "Project", ...more, command } as Parameters<typeof log.ask>[2]) };
 }
 const finish = { exitCode: 0, durationMs: 0, truncated: false };
 
@@ -168,7 +168,7 @@ test("RN-P1 the card through waiting, queued, running, quiet, done, failed, stop
     expect(await card.isVisible()).toBe(false);
     // Its own first command replaces them: the card shows that one alone.
     clock.at += minute;
-    const next = log.ask(chat, "request-2", { purpose: "Check the result", folder: "Project", command: "git status" });
+    const next = log.ask(chat, "request-2", { purpose: "Check the result", folder: "Project", command: "git status" } as Parameters<typeof log.ask>[2]);
     await card.waitFor({ state: "visible", timeout: 15_000 });
     expect(await page.getByTestId("run-card-purpose").innerText()).toBe("Check the result");
     expect(await chip(page).innerText()).toBe("Waiting for you");
@@ -280,7 +280,7 @@ test("RN-P4 in a chat that does not exist yet (the Main chat on a Host that has 
     const main = (await f.until(async () => f.json<any>("/api/conversations/main").catch(() => ({ id: null })), value => typeof value.id === "number")).id as number;
     await f.until(async () => f.json<any>(`/api/conversations/${main}`), value => value.busy);
     // Its first command: the card is drawn without the page being opened again.
-    log.ask(main, "request-1", { purpose: "Build the app", folder: "Project", command: "make" });
+    log.ask(main, "request-1", { purpose: "Build the app", folder: "Project", command: "make" } as Parameters<typeof log.ask>[2]);
     await page.getByTestId("run-card").waitFor({ state: "visible", timeout: 15_000 });
     expect(await page.getByTestId("run-card-title").innerText()).toBe("Coding · Project");
     expect(await page.getByTestId("run-card-chip").innerText()).toBe("Waiting for you");

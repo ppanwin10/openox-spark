@@ -111,7 +111,7 @@ async function snapshot(root: string, base = root): Promise<string[]> {
 }
 
 mac("CH-01 with the gate off, or on without the Run card, both routes are 404 and the feature is not offered; on, they answer", async () => {
-  for (const env of [{ OPENOX_RUN_CHANGES: "0" }, { OPENOX_RUN_CARD: "0" }]) {
+  for (const env of [{ OPENOX_RUN_CHANGES: "0" }, { OPENOX_RUN_CARD: "0" }] as Record<string, string>[]) {
     await changing(async world => {
       const id = await world.chat();
       expect((await world.f.api(`/api/conversations/${id}/changes`)).status).toBe(404);
@@ -147,7 +147,7 @@ mac("CH-02 one of each kind of change: the word, the counts git gives, the path 
     const id = await world.chat();
     const [folder] = (await world.changes(id)).folders;
     expect(folder).toMatchObject({ id: "Project", folder: "Project", git: true, more: 0 });
-    const files = byPath(folder!.files), expected = { ...await counts(world), "d2.txt": { added: 0, deleted: 0 } };
+    const files = byPath(folder!.files), expected: Record<string, { added: number; deleted: number }> = { ...await counts(world), "d2.txt": { added: 0, deleted: 0 } };
     expect(Object.keys(files).sort()).toEqual(["a.txt", "b.txt", "c.txt", "d2.txt", "e.txt", "f.txt", "g.txt"]);
     expect(Object.fromEntries(Object.entries(files).map(([path, file]) => [path, file.status]))).toEqual(
       { "a.txt": "modified", "b.txt": "modified", "c.txt": "deleted", "d2.txt": "renamed", "e.txt": "modified", "f.txt": "untracked", "g.txt": "added" });

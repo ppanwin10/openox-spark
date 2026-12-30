@@ -2154,7 +2154,7 @@ test("RA-53e (decision 0084) a follow-through of a chat that is rewritten, run o
     const relayed = (method: string, parts: string[], body?: object) => {
       const request = new Request(`https://relay.test/api/schedules/${parts.join("/")}`, { method, headers: { "content-type": "application/json" }, ...body ? { body: JSON.stringify(body) } : {} });
       requestChannels.set(request, { hostname: "relay.test", client: "203.0.113.5" });
-      return host.vm!.routes.schedules!(request, new URL(request.url), parts);
+      return (host as unknown as { vm: { routes: Record<string, (request: Request, url: URL, parts: string[]) => Promise<Response>> } }).vm.routes.schedules!(request, new URL(request.url), parts);
     };
     for (const [method, body] of [["PUT", { enabled: false }], ["PUT", { enabled: true }], ["POST", {}]] as const) {
       expect([method, (await api(method === "POST" ? `${path}/run` : path, method, body)).status]).toEqual([method, 200]);

@@ -634,7 +634,7 @@ test("PM-15 with the Host answering only from evidence, the note's run is not se
 test("PM-16 the switch is also consent for what the note reads, so nobody is asked at 07:30: the person's goals, Feed and Ideas, read only; a rule of their own is kept; nothing is allowed before it is turned on", async () => {
   const source = `const out = {}; const reads = { todos: () => ox.todo.list({ purpose: "List todos" }), goals: () => ox.goal.list({ purpose: "List goals" }), feed: () => ox.feed.list({ purpose: "List the feed" }), `
     + `ideas: () => ox.idea.list({ purpose: "List ideas" }) }; for (const [name, run] of Object.entries(reads)) { try { await run(); out[name] = "read"; } catch (error) { out[name] = "ERROR " + String(error && error.message ? error.message : error).slice(0, 120); } } return out;`;
-  const stored = (f: Fixture) => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).stored().actions;
+  const stored = (f: Fixture): Record<string, string | undefined> => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).stored().actions;
   const reads = ["ox.goal.list", "ox.feed.list", "ox.idea.list"];
   const asked = async (f: Fixture, rule?: Record<string, "allow" | "ask" | "block">) => {
     const requests: any[] = [];
@@ -788,7 +788,7 @@ test("PM-24 Send one now writes the wrap-up in the Main chat as the agent's own 
 test("PM-25 the wrap-up's switch allows only the goals read it needs, which the note's switch also allows with two more; the todo list and the scheduled tasks are read with no card; a rule of the person's own is kept", async () => {
   const plans = `const out = {}; const reads = { todos: () => ox.todo.list({ purpose: "List todos" }), tasks: () => ox.schedule.list({ purpose: "List tasks" }), goals: () => ox.goal.list({ purpose: "List goals" }) }; `
     + `for (const [name, run] of Object.entries(reads)) { try { await run(); out[name] = "read"; } catch (error) { out[name] = "ERROR " + String(error && error.message ? error.message : error).slice(0, 120); } } return out;`;
-  const stored = (f: Fixture) => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).stored().actions;
+  const stored = (f: Fixture): Record<string, string | undefined> => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).stored().actions;
   const reads = ["ox.goal.list", "ox.feed.list", "ox.idea.list"];
   const asked = async (f: Fixture, rule?: Record<string, "allow" | "ask" | "block">) => {
     const requests: any[] = [];
