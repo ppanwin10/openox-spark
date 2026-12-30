@@ -115,7 +115,7 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
 
   const target = (call: FunctionCall) => {
     const id = conversationNumber(profileID(), String(call.args.id));
-    if (id === undefined || id === call.conversationId) throw new OxError("not_found", unavailable, "Use the ID of another conversation in this Profile.");
+    if (id === undefined || id === call.conversationId || id === call.chat) throw new OxError("not_found", unavailable, "Use the ID of another conversation in this Profile.");
     return id;
   };
 
@@ -136,7 +136,8 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
         const begin = async () => {
           const profile = call.profile;
           // Decision 0106: where children are offered, the chat is a child of this one, and the link is in its own record.
-          const id = await profile.create(choice, { byAgent: true, ...children ? { parent: call.conversationId } : {} });
+          const id = await profile.create(choice, { byAgent: true, ...children ? { parent: call.chat } : {} });
+          children?.begun(call, id);
           // Decision 0084: what a relay chat's agent starts is relay work too, and cannot use the computer.
           context.relayInherit?.(call.conversationId, id);
           // Decision 0104: and the request a run nobody is in starts in it is not the person's either.
@@ -153,7 +154,7 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
           await children.working(profile, id);
           return { id: conversationUUID(profileID(), id), state: "running" as const };
         };
-        return children ? children.alone(call.conversationId, async () => {
+        return children ? children.alone(call.chat, async () => {
           // A start that waited its turn while the person stopped this chat makes no chat at all.
           call.signal.throwIfAborted();
           await children.admit(call);
@@ -176,6 +177,8 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
         if (!title) throw new OxError("invalid_argument", "ox.conversation.rename: title must not be empty.", "Use a concise title of at most 50 characters.");
         if ([...title].length > 50) throw new OxError("invalid_argument", "ox.conversation.rename: title must contain at most 50 characters.", "Use a concise title of at most 50 characters.");
         const id = call.conversationId, profile = call.profile;
+        // Decision 0307: a hidden chat has no name to give, and the one it works for keeps its own.
+        if (call.chat !== id) return { renamed: false, title: (await profile.summary(call.chat)).title };
         const stored = await loadTitles();
         const current = (await profile.summary(id)).title;
         const first = (await profile.view(id)).messages.find(message => message.role === "user");
@@ -206,7 +209,7 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
       },
       "ox.conversation.setModel": async call => {
         const input = (call.args as { selection: { provider: string; model: string; thinkingLevel?: string | null } }).selection;
-        const id = call.conversationId, profile = call.profile;
+        const id = call.chat, profile = call.profile;
         if (!context.providers.listed(input.provider) || !context.providers.models.getModel(input.provider, input.model)) {
           throw new OxError("invalid_argument", "Choose an existing provider from ox.provider.list and an exact available model ID from ox.provider.get", "List providers and models before retrying.");
         }

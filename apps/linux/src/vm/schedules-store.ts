@@ -51,7 +51,9 @@ export interface Schedule {
 export type SchedulePhase = "live" | "paused" | "ended";
 /** `asleepAt`: decision 0080, the time the run fell due while the Mac slept (it ran when the Mac woke). */
 /** Decision 0300: `result`: what a look came to, with `why` nobody saw it. Looks in a row that saw nothing for the same reason are one entry: `times` of them, the first at `since`. An earlier version, which knows only `outcome`, sees one that didn't count. */
-export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number; note?: string; result?: Verdict; why?: Unseen; since?: number; times?: number };
+export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number; note?: string; result?: Verdict; why?: Unseen; since?: number; times?: number } & Heard;
+/** Decision 0307: what came of work beside a chat, for the agent of that chat: whether the person was told, and what was said (or would have been). */
+export type Heard = { told?: boolean; said?: string };
 /** How often in a row nobody saw it, up to now. */
 export const unseenTimes = (schedule: Schedule) => { let times = 0; for (const run of schedule.runs ?? []) { if (run.result !== "unknown") break; times += run.times ?? 1; } return times; };
 /** What a wait or a follow-up last came to; for other work, how its last run went. */
@@ -60,7 +62,7 @@ export interface ScheduleDraft { name: string; prompt: string; services: string[
 export interface ScheduleEdit { name: string; prompt: string; condition: string | null; deadline: number | null; recurrence: Recurrence }
 type Verify = () => Promise<void>;
 
-export const scheduleLimits = { count: 100, text: 10_000, outcome: 500, requests: 1_000, runs: 20,
+export const scheduleLimits = { count: 100, text: 10_000, outcome: 500, requests: 1_000, runs: 20, said: 8_000,
   /** Decision 0296: ended follow-ups of the agent's own that are kept as a record; older ones make room. */
   ownRecords: 30 };
 export const scheduleErrors = {
@@ -178,6 +180,7 @@ function validated(schedules: Schedule[]) {
       && (schedule.runs === undefined || Array.isArray(schedule.runs) && schedule.runs.length <= scheduleLimits.runs
         && schedule.runs.every(run => typeof run?.at === "number" && Number.isFinite(run.at) && ["succeeded", "cancelled", "failed"].includes(run.outcome)
           && (run.note === undefined || text(run.note, scheduleLimits.outcome))
+          && (run.said === undefined || text(run.said, scheduleLimits.said)) && (run.told === undefined || typeof run.told === "boolean")
           && (run.result === undefined || ["met", "not_met", "unknown"].includes(run.result)) && (run.why === undefined || isUnseen(run.why))
           && (run.since === undefined || Number.isFinite(run.since) && run.since <= run.at) && (run.times === undefined || Number.isSafeInteger(run.times) && run.times > 0)
           && (run.asleepAt === undefined || typeof run.asleepAt === "number" && Number.isFinite(run.asleepAt) && run.asleepAt <= run.at)))
@@ -572,7 +575,7 @@ export class ScheduleStore {
   /** `gap`: decision 0073, the least time until the next check (a follow-through past its first half hour).
    * Decision 0295: a one-time task ends with its run, however it went; a repeating one goes on until its runs keep failing.
    * `over`: a follow-through that ends with this. Both are saved at once, so a restart in between can't leave it over without what was seen. */
-  record(id: string, token: string, outcome: ScheduleOutcome, conversationId: number | null, at: number, gap = 0, asleepAt?: number, look?: LookEnd, over = false) {
+  record(id: string, token: string, outcome: ScheduleOutcome, conversationId: number | null, at: number, gap = 0, asleepAt?: number, look?: LookEnd, over = false, heard?: Heard) {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
       if (!schedule) return;
@@ -581,7 +584,9 @@ export class ScheduleStore {
       const before = schedule.runs ?? [], same = look?.result === "unknown" && before[0]?.result === "unknown" && before[0].why === look.why ? before[0] : undefined;
       Object.assign(schedule, { lastRunAt: at, lastOutcome: bounded(outcome), lastConversationId: conversationId,
         runs: [{ at, outcome: outcome.kind, ...look ? { result: look.result, ...look.why ? { why: look.why } : {} } : {}, ...note ? { note: note.slice(0, scheduleLimits.outcome) } : {}, ...asleepAt === undefined ? {} : { asleepAt },
-          ...same ? { since: same.since ?? same.at, times: (same.times ?? 1) + 1 } : {} }, ...same ? before.slice(1) : before].slice(0, scheduleLimits.runs) });
+          ...same ? { since: same.since ?? same.at, times: (same.times ?? 1) + 1 } : {}, ...heard ? { told: heard.told === true, ...heard.said?.trim() ? { said: heard.said.trim().slice(0, scheduleLimits.said) } : {} } : {} },
+        // What was said before that is kept shorter, and longer ago as its first lines.
+        ...(same ? before.slice(1) : before).map((run, index) => { if (run.said === undefined) return run; const { said, ...rest } = run; return index < 2 ? { ...rest, said: said.slice(0, 1_500) } : { ...rest, note: rest.note ?? said.slice(0, scheduleLimits.outcome) }; })].slice(0, scheduleLimits.runs) });
       if (look && schedule.followThrough) {
         const { unseen, ...follow } = schedule.followThrough;
         const why = look.why ?? "unread";
@@ -610,6 +615,16 @@ export class ScheduleStore {
         schedule.token = null;
       }
       if (late(schedule, at) && schedule.state !== "completed") Object.assign(schedule, { state: "expired", token: null, nextFireAt: null });
+      await this.save(schedules);
+    });
+  }
+
+  /** Decision 0307: of the newest run, whose record said that they weren't told of it, they have been told since. */
+  markTold(id: string) {
+    return this.mutate(async schedules => {
+      const run = schedules.find(entry => entry.id === id)?.runs?.[0];
+      if (run?.told !== false) return;
+      run.told = true;
       await this.save(schedules);
     });
   }
@@ -697,18 +712,19 @@ export class ScheduleStore {
    * Decision 0295: a repeating task goes back to waiting too; it does each event once, so the next check repeats nothing. A one-time task may have done its work, so it is over; those are returned, to be told of. */
   recover(followThrough = false, now = Date.now()) {
     return this.mutate(async schedules => {
-      const running = schedules.filter(schedule => schedule.state === "running"), cut: Schedule[] = [];
+      const running = schedules.filter(schedule => schedule.state === "running"), cut: Schedule[] = [], halted: Schedule[] = [];
       for (const schedule of running) {
         const follow = schedule.followThrough;
         const unspent = !follow?.terminalApproval || !!follow.terminalApproval.text;
         if (schedule.authorization || followThrough && follow && !follow.finishing && unspent) { Object.assign(schedule, { state: "active", token: null }); continue; }
         Object.assign(schedule, { state: "paused", token: null, lastOutcome: { kind: "failed", message: interrupted } });
+        if (!follow && schedule.recurrence.type !== "once") halted.push(structuredClone(schedule));
         if (follow || schedule.recurrence.type !== "once") continue;
         Object.assign(schedule, { state: "completed", nextFireAt: null, lastRunAt: now });
         cut.push(structuredClone(schedule));
       }
       if (running.length) await this.save(schedules);
-      return { count: running.length, cut };
+      return { count: running.length, cut, halted };
     });
   }
 }

@@ -3,7 +3,7 @@ import { api, ask, failed, sheet, toast } from "./client";
 import { asleepRunText, runsOn } from "./always-on";
 import { h, icon } from "./dom";
 import { hostText, locale, region, t } from "./i18n";
-import { followUpRecord, lookWords, type FollowUp, type Look } from "./follow-ups";
+import { followUpRecord, heardOf, lookWords, type FollowUp, type Look } from "./follow-ups";
 import { editSchedule, recurrenceText, taskAuthorization, taskHistory, taskLife, taskPastText, taskPhase, taskStanding, type ScheduleRow } from "./capabilities";
 
 export type ReminderTodo = { id: string; title: string; revision: number; dueAt: string | null; timeZone: string | null; reminder: string | null;
@@ -67,7 +67,7 @@ function runs(task: ScheduledTask): (Look & { asleepAt?: number })[] {
   if (task.kind === "reminder") { const at = millis(task.todo.reminderQueuedAt); return at === null ? [] : [{ at, outcome: "succeeded" }]; }
   const list = (task.schedule.runs ?? []).flatMap(run => {
     const at = millis(run.at), asleepAt = millis(run.asleepAt);
-    return at === null ? [] : [{ at, outcome: run.outcome, note: run.note, result: run.result, because: run.because, becauseZh: run.becauseZh, times: run.times, ...asleepAt === null ? {} : { asleepAt } }];
+    return at === null ? [] : [{ at, outcome: run.outcome, note: run.note ?? (run.result ? undefined : run.said), result: run.result, because: run.because, becauseZh: run.becauseZh, times: run.times, said: run.said, told: run.told, ...asleepAt === null ? {} : { asleepAt } }];
   });
   if (list.length) return list;
   const last = millis(task.schedule.lastRunAt), outcome = task.schedule.lastOutcome;
@@ -100,7 +100,7 @@ export function openTaskDialog(task: ScheduledTask, changed: () => void) {
     list.replaceChildren(...history.slice(0, shown).map(run => h("div", { className: `task-run ${run.result ?? run.outcome}`, ...run.asleepAt === undefined ? {} : { "data-asleep": "" } },
       h("span", { className: "task-run-dot", "aria-hidden": "true" }),
       // Decision 0080: a run that fell due while the Mac slept says so.
-      h("span", {}, runWords(run) ?? (run.note ? hostText(run.note) : run.asleepAt === undefined ? `${outcomeLabel(run.outcome)} · ${t("taskTrigger")}` : `${outcomeLabel(run.outcome)} · ${asleepRunText(run.at, run.asleepAt)}`)),
+      h("span", {}, runWords(run) ?? (run.note ? hostText(run.note) : run.asleepAt === undefined ? `${outcomeLabel(run.outcome)} · ${t("taskTrigger")}` : `${outcomeLabel(run.outcome)} · ${asleepRunText(run.at, run.asleepAt)}`), heardOf(run) ? h("span", { className: "said", dir: "auto" }, heardOf(run)) : null),
       h("time", { datetime: new Date(run.at).toISOString() }, runTime(run.at)))));
     if (shown < history.length) list.append(h("button", { type: "button", className: "task-more", "data-testid": "task-runs-more", onclick: () => { shown += 10; drawRuns(); } }, t("taskSeeMore")));
   };

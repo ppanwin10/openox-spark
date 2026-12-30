@@ -11,8 +11,8 @@ import { taskBinding } from "../../../../../apps/linux/src/vm/task-authorization
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, textOf, useModel, view, type Model, type Wire } from "./fixtures/held-model";
 import { ask, lastUser, macApp, notices, parsed, say, sinceUser, turn, words, type Place, type Step } from "./fixtures/agent-turns";
-import { items, lines } from "./fixtures/limits";
-import { desk, finish, finishing, lists, looked, looking, looks, ownOf, run, start } from "./fixtures/looks";
+import { lines, notes, read } from "./fixtures/limits";
+import { desk, finish, finishing, lists, looked, looking, looks, ownOf, run, start, writing } from "./fixtures/looks";
 
 // Decision 0300: each look is aimed at one place, which OpenOx reads by itself behind the person's work. It ends as met, not met or unknown, and what nobody could see is said (SEE-01–SEE-32).
 const alone = { browser: false, name: "looks" };
@@ -31,12 +31,14 @@ const checking = (request: { messages: Wire[] }) => lastUser(request).includes("
 const given = (model: Model) => model.requests.filter(request => looking(request) || checking(request)).map(lastUser);
 const made = async (f: Fixture, model: Model, chat: number, step: Step) => parsed((await ask(f, model, chat, [step]))[0]!);
 const heard = async (f: Fixture, chat: number) => lines(await view(f, chat)).filter(line => line.kind === "unseen");
-const said = async (f: Fixture, chat: number, text: string) => items(await view(f, chat)).filter(item => item.text === text).length;
+const said = async (f: Fixture, chat: number, text: string) => read(await view(f, chat)).filter(words => words === text).length;
 const taskOf = async (f: Fixture, id: string) => (await f.json<any>("/api/schedules")).schedules.find((row: any) => row.id === id);
 /** It has ended, and its record says so. */
 const over = (f: Fixture, id: string) => f.until(() => ownOf(f, id), row => !row.watching && row.looks[0]?.result === "met");
 const settled = async (f: Fixture, id: string, times: number) => {
-  await run(f, id);
+  // It looks by itself once macOS lets it. A look that is under way already is the one that was wanted.
+  const asked = await f.api(`/api/schedules/${id}/run`, "POST");
+  if (!asked.ok) expect(asked.status).toBe(409);
   const count = (row: { looks: { times?: number }[] }) => row.looks.reduce((sum, look) => sum + (look.times ?? 1), 0), row = await f.until(() => ownOf(f, id) as Promise<any>, value => count(value) >= times && value.state !== "running");
   expect(count(row)).toBe(times);
   return row;
@@ -571,11 +573,31 @@ test("SEE-18 a line for a session is typed in its tab though the tab's title has
       await run(f, own.id);
       // In the tab that happened to be shown it isn't typed; in the one meant it is.
       if (index) expect(await over(f, own.id)).toMatchObject({ lastOutcome: "met" });
-      else await f.until(async () => lines(await view(f, chat)), value => value.length > 0);
+      else {
+        const [heard] = await f.until(async () => lines(await view(f, chat)), value => value.length > 0);
+        expect([heard?.kind, heard?.summary]).toEqual(["terminal", "It happened: It has finished. I didn’t send the line, because the terminal had changed. Please have a look there."]);
+      }
       expect([index, quiet.looks, typed(), places.map(place => place.text!.includes(line))]).toEqual([index, 1, index ? [line, "Enter"] : [], [false, !!index]]);
       await f.api(`/api/schedules/${own.id}`, "DELETE");
       model.plan = undefined;
     }
+  }, at(), alone);
+}, 60_000);
+
+test("SEE-33 a line that brings another app forward may well have been sent: neither they nor the agent hear that it wasn't", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), places = sessions(), mac = await macApp(f, { places }), line = "open report.pdf";
+    const steps: Step[] = [{ name: "ox_computer_open_app", args: { app: "Terminal" } }, { name: "ox_computer_observe", args: { screenshot: false } }, { name: "ox_computer_observe", args: { screenshot: false, tab: 1 } }, { name: "ox_computer_act", args: { action: "type", text: line } }, { name: "ox_computer_act", args: { action: "press", key: "Enter" } }];
+    const own = parsed((await turn(f, model, chat, [cleanup({ then: `In Terminal, type: ${line}`, asked: { app: "Terminal", text: line, key: "Enter" } })], [], `${words}: once it's done, type “${line}”.`)).results[0]!);
+    mac.idle = 600; places[1]!.text = `${report.trim()}\nann@mac ~ % `;
+    looks(model, [finish(true, "It has finished.")], "", request => { const step = steps[sinceUser(request).length]; return step ? callTool(step.name, { purpose: "Do it", ...step.args }) : say("Done."); });
+    mac.before = () => { if (mac.commands.at(-1)!.key === "Enter") mac.app = { name: "Preview", bundleID: "com.apple.Preview", pid: 909 }; };
+    await run(f, own.id);
+    const [heard] = await f.until(async () => lines(await view(f, chat)), value => value.length > 0);
+    expect(mac.did("act").map(command => command.text ?? command.key).filter(key => !/Shift/.test(key!))).toEqual([line, "Enter"]);
+    expect([heard?.kind, heard?.summary]).toEqual(["terminal", "It happened: It has finished. I’m not sure the line was sent. Please have a look there."]);
+    const ended = await f.until(() => ownOf(f, own.id), row => !row.watching) as unknown as { watching: boolean; looks: { said?: string }[] };
+    expect([ended.watching, ended.looks[0]!.said]).toEqual([false, "It isn't certain that the line was sent."]);
   }, at(), alone);
 }, 60_000);
 
@@ -601,12 +623,6 @@ test("SEE-19 Settings says how reading Terminal's tabs stands and, at the Mac, a
   }, at({ OPENOX_RICH_PAGES: "1", OPENOX_UI_POLISH: "1" }), { browser: true, name: "looks-settings" });
 }, 90_000);
 
-/** A reply that is still being written until `end` is called. */
-const writing = (text: string) => {
-  let send = (_bytes: ArrayBuffer) => {};
-  const body = new ReadableStream<Uint8Array>({ start(controller) { send = bytes => { controller.enqueue(new Uint8Array(bytes)); controller.close(); }; } });
-  return { reply: new Response(body, { headers: { "content-type": "text/event-stream" } }), send: (bytes: ArrayBuffer) => send(bytes), end: () => void say(text).arrayBuffer().then(bytes => send(bytes)) };
-};
 const free = "The cleanup has finished: 56.7 GB are free.";
 const doing = (request: { messages: Wire[] }) => lastUser(request).includes("Follow-through: do this now for the user");
 /** A person's wait whose look finds it done; `last`: its last step in the chat. */
@@ -677,7 +693,8 @@ test("SEE-21 a chat that stays busy doesn't keep the news: after a while OpenOx 
       expect(pushed.slice(from).filter(notice => notice.body.includes("56.7")).length).toBe(theirs ? 2 : 1);
       model.plan = undefined;
     }
-  }, at({ OPENOX_AWAY_TELL_MS: "1000" }), alone);
+    // Beside the chat nothing waits for it (decision 0307, BG-19).
+  }, at({ OPENOX_AWAY_TELL_MS: "1000", OPENOX_BACKGROUND_AGENT: "0" }), alone);
 }, 90_000);
 
 test("SEE-22 a restart in the middle of the last step isn't silent either: the chat hears what had happened, also for a follow-up nobody was promised", async () => {
@@ -728,10 +745,9 @@ test("SEE-23 a look or a last step that never ends is stopped: the look is unkno
     waitDone(model, () => slow.reply);
     await run(f, task.id);
     expect((await f.until(async () => lines(await view(f, other)), value => value.length > 0)).map(line => [line.kind, line.summary, line.summaryZh])).toEqual([["blocked", `It happened: ${free} I’m still on the last step.`, `已经等到了：${free} 最后一步还在做。`]]);
-    expect((await view(f, other)).busy).toBe(true);
     slow.end();
     await f.until(() => taskOf(f, task.id), row => row.state === "completed");
-    expect([await said(f, other, "56.7 GB are free now."), lines(await view(f, other)).length]).toEqual([1, 1]);
+    expect([await said(f, other, "56.7 GB are free now."), notes(await view(f, other)).length]).toEqual([1, 1]);
   }, at({ OPENOX_LOOK_LIMIT_MS: "1500", OPENOX_LAST_STEP_LIMIT_MS: "1500" }), alone);
 }, 60_000);
 
@@ -786,10 +802,12 @@ test("SEE-25 a last step that can't be done yet is said once, with what had happ
     await f.until(async () => f.host.computer!.desktop.accessibility, value => !value);
     await run(f, task.id);
     await f.until(() => taskOf(f, task.id), row => row.state === "active" && row.followThrough.blocked === "accessibility");
-    expect([last, checks, await said(f, chat, "The export is ready, but I may not use your Mac.")]).toEqual([1, 1, 1]);
+    // What it wrote isn't the end of it, so they hear once from OpenOx what happened and what keeps it.
+    const kept = async () => notes(await view(f, chat)).map(line => [line.kind, line.reason, line.summary.startsWith("It happened: The export is ready. To carry on, OpenOx needs Accessibility")]);
+    expect([last, checks, await f.until(kept, value => value.length > 0)]).toEqual([1, 1, [["blocked", "accessibility", true]]]);
     const heardBefore = pushed.length;
     for (let round = 0; round < 3; round++) { await run(f, task.id); await Bun.sleep(400); }
-    expect([last, checks, pushed.length, lines(await view(f, chat)).length]).toEqual([1, 1, heardBefore, 0]);
+    expect([last, checks, pushed.length, (await kept()).length]).toEqual([1, 1, heardBefore, 1]);
     mac.status(false, false);
     await f.until(() => taskOf(f, task.id), row => row.state === "completed");
     expect([last, await said(f, chat, "It's open now.")]).toEqual([2, 1]);
@@ -816,7 +834,7 @@ test("SEE-26 a look that is under way when the time runs out still counts", asyn
       };
       expect(await f.until(() => ownOf(f, own.id), row => !row.watching)).toMatchObject({ lastOutcome: "met", state: "completed" });
       await Bun.sleep(300);
-      expect([lines(await view(f, chat)), ending ? await said(f, chat, ending) : 0]).toEqual([[], ending ? 1 : 0]);
+      expect([notes(await view(f, chat)), ending ? await said(f, chat, ending) : 0]).toEqual([[], ending ? 1 : 0]);
     }
   }, at(), alone);
 }, 60_000);
@@ -859,7 +877,7 @@ test("SEE-28 what goes wrong around the end isn't mistaken for the end: a rename
     };
     await run(f, task.id);
     expect(await f.until(() => taskOf(f, task.id), row => row.state !== "running" && row.runs.length > 0)).toMatchObject({ state: "completed", lastOutcome: "met" });
-    expect([tried[1]!.includes("fills anything in"), await said(f, other, "The report is there."), lines(await view(f, other))]).toEqual([true, 1, []]);
+    expect([tried[1]!.includes("fills anything in"), await said(f, other, "The report is there."), notes(await view(f, other))]).toEqual([true, 1, []]);
     expect((await ownOf(f, own.id)).watching).toBe(true);
   }, at({ OPENOX_BROWSER_JOBS: "1", OPENOX_UNSEEN_TELL_MS: "3600000" }), alone);
   // The line the person asked for couldn't be typed; then its tab is closed, or the time is up. Both say first that it happened.
@@ -948,7 +966,8 @@ test("SEE-31 nothing is lost that is to start right after a reply, when the chat
     await closing(chat);
     f.host.handoffAnswered(chat, "Then the blue one.", "Which one?");
     expect(await f.until(() => said(f, chat, "The blue one it is."), count => count > 0)).toBe(1);
-  }, at({ OPENOX_AWAY_TELL_MS: "60000" }), alone);
+    // Beside the chat a last step doesn't wait for it (decision 0307).
+  }, at({ OPENOX_AWAY_TELL_MS: "60000", OPENOX_BACKGROUND_AGENT: "0" }), alone);
 }, 60_000);
 
 test("SEE-32 a window on another desktop, or one that has gone to sleep behind others, isn't said to lack the place: why is said, it is shown once nobody is there, and read where it is as soon as it can be", async () => {

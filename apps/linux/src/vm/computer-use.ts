@@ -2,7 +2,7 @@ import { contentRevision, OxError, windowImageAction, type FunctionCall, type Pr
 import { localDeviceID } from "../auth";
 import { holdsWords, isTabName, windowText } from "./looks";
 import { awayMs, awayRetryMs, clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
-import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
+import { isDesktopKey, type AgentTask, type ChatLabel, type CommandResult, type Computer } from "../computer";
 import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerHealthEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled, taskGrantsEnabled, terminalProgressEnabled, visibleTerminalEnabled, watchPreflightEnabled, windowViewEnabled, windowViewRequested } from "../config";
 import { existsSync } from "node:fs";
 import { realpath, unlink } from "node:fs/promises";
@@ -484,6 +484,11 @@ export const computerUseModule: VMFactory = context => {
       throw new OxError("permission_denied", "The assistant uses this computer only in chats the user starts.", "Tell the user to ask for this in a chat.");
     }
   };
+  /** The chat that the computer is used for: of work in a hidden one, that is the one it belongs to. */
+  const labelFor = async (call: FunctionCall): Promise<ChatLabel> => {
+    const home = call.chat === call.conversationId ? follows.get(call.conversationId)?.chat ?? call.chat : call.chat, summary = await call.profile.summary(home);
+    return { chat: summary.mainChat ? "Main chat" : summary.title, mainChat: summary.mainChat === true, home };
+  };
   const failure = (call: FunctionCall, error: string, op: "observe" | "open_app" | "act", message?: string) => {
     const blocker = blockerOf(error);
     if (blocker) follows.blocked(call.conversationId, blocker);
@@ -631,24 +636,24 @@ export const computerUseModule: VMFactory = context => {
   /** Decision 0058: the Mac is locked. With a saved password the Mac app unlocks it. Decision 0059: otherwise, in a chat the user can see,
    * the unlock card waits until it's unlocked (never in a quiet check). `asked`: the user asked for it (ox.computer.unlock), so the model says so. */
   const unlockFor = async (call: FunctionCall, computer: Computer, asked = false) => {
-    const follow = follows.get(call.conversationId), chat = follow?.chat ?? call.conversationId, quiet = follow?.phase === "check" || !!follow?.terminal?.scope;
+    const follow = follows.get(call.conversationId), chat = () => follow?.chat ?? call.conversationId, quiet = follow?.phase === "check" || !!follow?.terminal?.scope;
     let note = "", missed = false;
     if (follow?.task || follow?.terminal?.scope?.unlock === false) return;
     computer.warn ??= warn;
     if (computer.desktop.unlockSaved) {
-      const outcome = await computer.unlock(chat, asked);
+      const outcome = await computer.unlock(chat(), asked);
       log(call, "unlock", null, ` result=${outcome}`);
       if (outcome === "unlocked") {
         if (follow?.terminal) follow.terminal.unlockedByHost = true;
         if (follow?.desktop) follow.desktop.unlockedByHost = true;
-        if (!asked) await unlocked(call, chat);
+        if (!asked) await unlocked(call, chat());
         return;
       }
       if (outcome === "already" || outcome === "controlled") return;
       if (outcome === "rejected") {
         await computer.forgetPassword();
         for (let tries = 0; tries < 30 && computer.desktop.unlockSaved; tries++) await Bun.sleep(50);
-        if (quiet) { await tell(chat, { kind: "unlockFailed" }); return; }
+        if (quiet) { await tell(chat(), { kind: "unlockFailed" }); return; }
         note = `Your saved password didn't unlock ${host}, so OpenOx stopped using it.\n`;
       } else if (quiet) return;
       else { note = `OpenOx couldn't unlock ${host} with your saved password this time.\n`; missed = true; }
@@ -659,7 +664,7 @@ export const computerUseModule: VMFactory = context => {
    * the Host answers the card "Unlocked" and the step goes on; a password saved meanwhile (from the card or Settings) unlocks it once. Stop ends the step.
    * `missed`: the saved password didn't unlock it this time, so only unlocking ends the wait. `asked`: the user asked for it, so the model says it. */
   const waitUnlocked = async (call: FunctionCall, computer: Computer, note: string, missed: boolean, asked: boolean) => {
-    const follow = follows.get(call.conversationId), chat = follow?.chat ?? call.conversationId;
+    const follow = follows.get(call.conversationId), chat = () => follow?.chat ?? call.conversationId;
     // A Mac app that went away isn't an unlocked Mac: only the Mac reporting it's unlocked ends the wait.
     const open = () => computer.desktop.bridge && !computer.desktop.locked;
     let triedSaved = missed;
@@ -684,9 +689,9 @@ export const computerUseModule: VMFactory = context => {
         if (next !== "changed") { answer = next; break; }
         if (computer.desktop.bridge && computer.desktop.locked && computer.desktop.unlockSaved && !triedSaved) {
           triedSaved = true;
-          const outcome = await computer.unlock(chat, asked);
+          const outcome = await computer.unlock(chat(), asked);
           log(call, "unlock", null, ` result=${outcome}`);
-          if (outcome === "unlocked" && !asked) await unlocked(call, chat);
+          if (outcome === "unlocked" && !asked) await unlocked(call, chat());
         }
         // A lock on its way (a device took control as it typed) comes first.
         await computer.settled();
@@ -764,9 +769,7 @@ export const computerUseModule: VMFactory = context => {
       // Still locked while a device is in control: the step pauses, as for any device in control, and the next step unlocks once control has ended.
       controlled = lockOnly() && computer.controllers.length > 0;
       if (!controlled) ready(computer, need, call);
-      const follow = follows.get(call.conversationId);
-      const summary = await call.profile.summary(follow?.phase === "check" ? follow.chat : call.conversationId);
-      const label = summary.mainChat ? { chat: "Main chat", mainChat: true } : { chat: summary.title, mainChat: false };
+      const follow = follows.get(call.conversationId), label = await labelFor(call);
       task = computer.beginAgent(call.conversationId, label, follow?.chat);
       // A quiet follow-through check has the Mac (one resumed as the password was saved, say): it's short and nobody sees it, so a step the user
       // can see waits for it, up to 30 seconds, instead of failing. The same check, by its conversation: it stops being a check before its chat is removed.
@@ -1465,8 +1468,7 @@ export const computerUseModule: VMFactory = context => {
     follows.saw(call.conversationId, app, window?.title, elements);
     // A check does nothing at the computer, and its chat is gone afterwards. What it saw is in its own record.
     if (run?.phase !== "check") {
-      const summary = await call.profile.summary(call.conversationId);
-      computer.recordAgent(call.conversationId, app, "look", summary.mainChat ? { chat: "Main chat", mainChat: true } : { chat: summary.title, mainChat: false });
+      computer.recordAgent(call.conversationId, app, "look", await labelFor(call));
     }
     log(call, "look", app, ` elements=${elements.length}${truncated ? " truncated" : ""}`);
     return { background: true, app, window, windows, elements, truncated, screenshot: "not taken: read in the background" };
@@ -1918,7 +1920,8 @@ export const computerUseModule: VMFactory = context => {
         checked.bundleID === "com.apple.Terminal" && sameApp(checked, next)) terminal.sent = true;
       // Typing at a point clicks there first, so only typing into the focus or a named element counts as typing for the step asked for (decision 0073).
       if (action === "type" && !point) follows.typed(call.conversationId, checked, typed, element?.id); else follows.otherAction(call.conversationId, checked);
-      if (asked && follow) follow.sent = true;
+      // What they asked for has gone out, in a program at the prompt or in a message box.
+      if (follow && (asked || follows.askedFor(call.conversationId, checked, action === "press" ? key : ""))) follow.sent = true;
       computer.recordAgent(call.conversationId, checked, action);
       if (!fastComputerUseEnabled()) return front;
       // Decision 0071: what the step did (the focused control; for typing and keys, whether its value changed), and a look in the same call when asked.

@@ -265,7 +265,7 @@ export class MCPRuntime {
 
   private async readFile(call: FunctionCall, path: string) {
     if (call.page) throw fail("not_supported", "Pages can't send files to services", "Send the file from a conversation instead.");
-    const target = path.startsWith("/") ? path.replace(/^\/+/, "") : `conversations/${call.conversationId}/${path}`;
+    const target = path.startsWith("/") ? path.replace(/^\/+/, "") : `conversations/${call.chat}/${path}`;
     const { entry, file } = await call.profile.openFile(target);
     if (entry.size > maximumBytes) throw mcpError.protocol("file exceeds the 2 MiB transfer limit");
     return new Uint8Array(await file.arrayBuffer());
@@ -319,7 +319,7 @@ export class MCPRuntime {
       const name = basename(file.name.replaceAll("\\", "/")).replace(/[\x00-\x1f\x7f]/g, "").trim() || "FileItem.bin";
       const extension = extname(name), stem = extension ? name.slice(0, -extension.length) : name;
       for (let index = 1; index < 1_000; index++) {
-        const path = `conversations/${call.conversationId}/${index === 1 ? name : `${stem} (${index})${extension}`}`;
+        const path = `conversations/${call.chat}/${index === 1 ? name : `${stem} (${index})${extension}`}`;
         if (await call.profile.statFile(path).then(() => true, () => false)) continue;
         await call.profile.writeFile(path, file.data);
         break;

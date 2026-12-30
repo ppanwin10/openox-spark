@@ -189,7 +189,7 @@ export const libraryModule: VMFactory = context => {
     return publication;
   };
   const write = async <T>(call: FunctionCall, title: string, work: () => Promise<T>) => {
-    if ((await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot manage persistent Library metadata.");
+    if ((await call.profile.summary(call.chat)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot manage persistent Library metadata.");
     await authorize(call, title); await sync();
     const result = await work(); context.logs.info("library", `${call.name} by=agent`); changed(); return result;
   };

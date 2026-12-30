@@ -5,6 +5,7 @@ import type { Logger } from "../../logs";
 import { browserJobsEnabled, clearToolsEnabled, museParityEnabled, oneSignInEnabled } from "../../config";
 import { botCheck } from "../web/fetch";
 import { allowsURL, resolvesPublic } from "../net";
+import { unseenPage } from "../beside";
 import type { SiteApprovals } from "./approvals";
 import type { BrowserManager, LivePage } from "./manager";
 import { captureBinding, captureScript, injectedScript, pageStateScript, stopCaptureScript } from "./scripts";
@@ -817,7 +818,7 @@ export class BrowserSession {
       if (data.subarray(0, 5).toString("latin1") !== "%PDF-" || pages < 1) throw failed("Browser produced an invalid PDF");
       if (call.signal.aborted) throw cancelled();
       await this.approvals.guard(call);
-      const stored = await call.profile.writeFile(await availablePath(call.profile, `conversations/${call.conversationId}`, pdfName(call.args.filename)), data);
+      const stored = await call.profile.writeFile(await availablePath(call.profile, `conversations/${call.chat}`, pdfName(call.args.filename)), data);
       await call.update({ path: stored.path });
       this.logs.info("browser", `pdf conversation=${this.conversationId} pages=${pages} bytes=${data.length}`);
       return { url: tab.page.url() || null, contentType: "application/pdf", pages, bytes: data.length, attached: false, file: stored.name };
@@ -826,6 +827,7 @@ export class BrowserSession {
 
   async showPage(call: FunctionCall) {
     if (call.args.instructions !== undefined) throw new OxError("not_supported", "Browser showPage instructions require a native Host on this Linux version.", "Use ox.web.browser.waitForUserInteraction for an explicit human step, or omit instructions to present the page only.");
+    if (call.chat !== call.conversationId) throw unseenPage();
     const tab = await this.tab();
     await call.update({ page: { id: tab.live.id, title: await tab.page.title().catch(() => "") || "Browser", url: tab.page.url() } });
     return { shown: true };

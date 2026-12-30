@@ -693,6 +693,9 @@ details.code pre.result { color: var(--text-secondary); }
 .shimmer { background: linear-gradient(90deg, var(--text-tertiary) 0%, var(--text) 40%, var(--text-tertiary) 80%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 2s linear infinite; }
 
 .request-card { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--outline); border-radius: 18px; background: transparent; }
+.beside-card { display: grid; gap: 6px; margin: 4px 0 12px; }
+.beside-from { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; font-weight: 600; overflow-wrap: anywhere; }
+.beside-from svg { flex: none; }
 .request-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .request-head svg { flex: none; color: var(--text-secondary); }
 .request-title { min-width: 0; margin: 0; font-size: 17px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
@@ -2899,6 +2902,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .follow-up-looks li.unknown { border-left-style: dashed; }
 .follow-up-looks strong { font-weight: 600; }
 .follow-up-looks p { margin: 0; font-size: 14px; line-height: 20px; }
+.follow-up-looks p.said, .task-run .said { color: var(--text-secondary); }
+.task-run .said { display: block; }
 .follow-up-looks time { color: var(--text-secondary); font-size: 12px; line-height: 16px; }
 .follow-note-text.markdown > :first-child { margin-top: 0; }
 .follow-note-text.markdown > :last-child { margin-bottom: 0; }

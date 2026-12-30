@@ -17,10 +17,10 @@ export const finishing = (request: { messages: Wire[] }) => lastUser(request).in
 export const start = (args: Record<string, unknown> = {}): Step => ({ name: "ox_followUp_start", args: { name: "The export", where: { app: "Terminal", named: "Export" }, lookFor: "In the Terminal window Export, the export has finished", then: "Tell the user the export is ready.", every: 60, ...args } });
 export const finish = (tell: boolean, found: string): Step => ({ name: "ox_followUp_finish", args: { tell, found } });
 /** What each look does, call by call, and what it says at its end. */
-export const looks = (model: Model, calls: (() => Step[]) | Step[], line = "Still exporting.", last?: () => Response | undefined) => {
+export const looks = (model: Model, calls: (() => Step[]) | Step[], line = "Still exporting.", last?: (request: { messages: Wire[] }) => Response | undefined) => {
   const seen = { looks: 0, results: [] as string[] };
   model.plan = request => {
-    if (finishing(request)) return last?.();
+    if (finishing(request)) return last?.(request);
     if (!looking(request)) return undefined;
     const done = sinceUser(request), steps = typeof calls === "function" ? calls() : calls;
     if (!done.length) seen.looks++;
@@ -39,3 +39,10 @@ export async function looked(f: Fixture, id: string, count: number) {
 }
 export const background: Step = { name: "ox_computer_observe", args: { app: "Terminal", window: "Export" } };
 export const script = (source: string): Step => ({ name: "execute", args: { source } });
+/** A reply that is still being written until `end` is called, if nobody has stopped it by then. */
+export const writing = (text: string) => {
+  let send = (_bytes: ArrayBuffer) => {};
+  let stopped = false;
+  const body = new ReadableStream<Uint8Array>({ start(controller) { send = bytes => { if (stopped) return; controller.enqueue(new Uint8Array(bytes)); controller.close(); }; }, cancel() { stopped = true; } });
+  return { reply: new Response(body, { headers: { "content-type": "text/event-stream" } }), stopped: () => stopped, send: (bytes: ArrayBuffer) => send(bytes), end: () => void say(text).arrayBuffer().then(bytes => send(bytes)) };
+};

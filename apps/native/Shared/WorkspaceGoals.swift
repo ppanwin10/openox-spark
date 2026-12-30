@@ -190,6 +190,8 @@ extension WorkspaceClient {
             var note: String?
             var result, because, becauseZh: String?
             var times: Int?
+            var said: String?
+            var told: Bool?
         }
     }
 
@@ -220,6 +222,9 @@ extension WorkspaceClient {
             let note, result, because, becauseZh: String?
             let since: Double?
             let times: Int?
+            /// Decision 0307: what the last step told the person, or that they weren't told.
+            let said: String?
+            let told: Bool?
         }
         let id, name, lookFor: String
         let watching: Bool

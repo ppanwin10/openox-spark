@@ -232,7 +232,7 @@ export class PageCalls {
       controller.signal.throwIfAborted();
       const step: Step = { name, purpose: typeof args.purpose === "string" ? args.purpose : "", status: "running" };
       const call: FunctionCall = {
-        name, args, conversationId: session.owner, signal: controller.signal, step, execution: { fetches: 0, attachments: [] }, profile,
+        name, args, conversationId: session.owner, chat: session.owner, signal: controller.signal, step, execution: { fetches: 0, attachments: [] }, profile,
         update: async fields => { Object.assign(step, fields); if (fields.page) flow.shown = fields.page; },
         ask: request => this.ask(session, flow, clock, controller.signal, request),
         untimed: next => next(),

@@ -30,7 +30,7 @@ export function profilePath(path: string, conversationId: number) {
 }
 
 export async function readProfileFile(call: FunctionCall, path: string, limit: number, tooLarge: (size: number) => OxError) {
-  const target = profilePath(path, call.conversationId);
+  const target = profilePath(path, call.chat);
   const { entry, file } = await call.profile.openFile(target).catch(async error => {
     if ((target !== "app" && !target.startsWith("app/")) || !await call.profile.appFilesAvailable()) throw error;
     throw new OxError("not_supported", "App files cannot be attached or transferred.", "Read app files as text with ox.fs.read.");
@@ -115,7 +115,7 @@ export async function attach(call: FunctionCall, context: VMContext) {
   }
   const prepared = await prepare(source);
   const extension = prepared.raster ? prepared.raster.format === "jpeg" ? "jpg" : prepared.raster.format : extensionFor(source.type === "application/octet-stream" ? prepared.mimeType : source.type);
-  const reference = source.reference ?? `conversations/${call.conversationId}/media-${crypto.randomUUID().toUpperCase()}.${extension}`;
+  const reference = source.reference ?? `conversations/${call.chat}/media-${crypto.randomUUID().toUpperCase()}.${extension}`;
   const attachment = await modelContent(prepared, reference, await acceptsImages(call, context), context.paths.scratch);
   if (attachments.length >= limits.attachments) throw attachmentError.tooMany();
   if (attachments.reduce((total, item) => total + item.bytes, attachment.bytes) > limits.total) throw attachmentError.tooLarge();

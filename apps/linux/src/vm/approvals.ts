@@ -3,6 +3,7 @@ import { folderRequestAction, windowImageAction, OxError, rollReceipts, type App
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
+import { BesideRuns } from "./beside";
 import { appName } from "./app-names";
 import { isMail } from "./mail-programs";
 import { programName } from "./terminal-programs";
@@ -42,7 +43,7 @@ type TaskScope = { id: string; expires: number; foreground: boolean; person?: bo
 const initialDefaults = (): RiskDefaults => ({ connectors: "some", web: "some" });
 const ownerUnavailable = () => new HTTPError(503, "The original action policy is unavailable, changed or invalid. No permission was granted.");
 /** How long one scheduled run keeps its permission scope. A person's request keeps its own until it ends (decision 0293). */
-const taskLifetime = () => Number(process.env.OX_TEST_TASK_TTL_MS) || 15 * 60_000;
+export const taskLifetime = () => Number(process.env.OX_TEST_TASK_TTL_MS) || 15 * 60_000;
 /** Decision 0293: how many permission changes a repeated request is still recognized after, and how many decisions one request remembers: the oldest leave, and only ask again. */
 const requestReceipts = 2_000, rememberedDecisions = 256, taskRule = "ox.schedule.execute:";
 const remember = (decisions: Set<string>, key: string) => {
@@ -178,7 +179,7 @@ export async function recordApproval(call: FunctionCall, action: string, decisio
   }
   const origin = call.page || call.conversationId < 0 ? "page" : "conversation";
   await call.profile.approvalHistory.record({ action: safeAction, label: label ?? (named ? actionLabel(action) ?? safeAction : browser ? "Browser access" : "Service action"),
-    source, decision, scope, conversationId: origin === "conversation" ? audit?.conversation ?? call.conversationId : null, origin },
+    source, decision, scope, conversationId: origin === "conversation" ? audit?.conversation ?? call.chat ?? call.conversationId : null, origin },
   `${request}:${sha256(action)}:${safeAction}:${source ?? ""}:${decision}:${scope}`);
 }
 export async function approvalAnswer(call: FunctionCall, action: string, scope: ApprovalReceipt["scope"], request: Parameters<FunctionCall["ask"]>[0], sourceURL?: string) {
@@ -256,7 +257,8 @@ export class Approvals {
   private changes = new Set<() => void>();
   private newTaskRules = new Set<string>();
 
-  private constructor(state: string) { this.path = join(state, "action-policies.json"); }
+  private readonly beside: BesideRuns;
+  private constructor(state: string) { this.path = join(state, "action-policies.json"); this.beside = BesideRuns.for(state); }
 
   /** Decision 0098: whether a request's permission scope is still open for this chat (a new request cannot start until it closes). */
   scopeOpen(conversation: number) { return this.tasks.has(conversation); }
@@ -506,10 +508,10 @@ export class Approvals {
       this.file = next;
     });
   }
-  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>, person = false, discoveryActive?: () => boolean, answer = false) {
+  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; waits?: true; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>, person = false, discoveryActive?: () => boolean, answer = false) {
     if (!museParityEnabled()) return work();
     if (this.tasks.has(conversation) || this.tasks.size >= 128) throw fail("conflict", "This task's original permission identity is unavailable.");
-    const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, ...answer && this.left.get(conversation) === true ? { answer: true } : {}, discoveryURLs, expires: schedule ? Date.now() + taskLifetime() : Infinity, ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.unattended ? { unattended: true as const } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
+    const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, ...answer && this.left.get(conversation) === true ? { answer: true } : {}, discoveryURLs, expires: schedule && !schedule.waits ? Date.now() + taskLifetime() : Infinity, ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.unattended ? { unattended: true as const } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
       discoveryActive, grants: new Set([...schedule?.goal ? ["ox.goal.update"] : [], ...person && this.carried.delete(id) ? [carriedAction] : []]), denials: new Set() };
     this.tasks.set(conversation, task);
     if (answer) this.left.delete(conversation);
@@ -897,12 +899,13 @@ export class Approvals {
     }
     const detail = options.detail ?? (options.args === undefined ? undefined : JSON.stringify(options.args, null, 2).slice(0, 4000));
     const body = options.body ?? call.step.purpose ?? "";
-    const offered = ["Approve", ...messageGrantsEnabled() ? [] : ["Approve for this task", ...chat ? [chatApprovalAnswer] : []], alwaysApproveAnswer, "Deny"];
+    // Decision 0307: work beside a chat asks for this once. What is allowed for good is for what the person asks for there.
+    const offered = this.beside.get(call.conversationId) ? ["Approve", "Deny"] : ["Approve", ...messageGrantsEnabled() ? [] : ["Approve for this task", ...chat ? [chatApprovalAnswer] : []], alwaysApproveAnswer, "Deny"];
     const accepted = once || options.standing ? ["Approve"] : offered.filter(option => option !== "Deny");
     const answer = await approvalAnswer(call, action, snapshot.scope,
       { kind: "approval", title: options.title ?? actionLabel(action) ?? action, body, ...(detail ? { detail } : {}), action,
         ...(options.browser?.site ? { persistentScope: "site" } : {}), ...(options.standing || options.grants ? { grants: true as const } : {}),
-        ...(once || options.standing ? { options: ["Approve", "Deny"] } : { ...!call.page && snapshot.task ? { options: offered } : {}, ...messageGrantsEnabled() ? { allows: options.browser?.site ?? actionLabel(action) ?? options.title ?? action } : {} }) }, options.sourceURL);
+        ...(once || options.standing ? { options: ["Approve", "Deny"] } : { ...!call.page && snapshot.task ? { options: offered } : {}, ...messageGrantsEnabled() && offered.includes(alwaysApproveAnswer) ? { allows: options.browser?.site ?? actionLabel(action) ?? options.title ?? action } : {} }) }, options.sourceURL);
     try {
       await check();
       if (answer.kind !== "answer") { await record("cancelled"); throw fail("cancelled", "The permission request was cancelled."); }

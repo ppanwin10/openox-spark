@@ -234,7 +234,7 @@ export class Services {
   async attached(call: FunctionCall, domain: string) {
     if (domain.startsWith("ios:")) throw iosUnavailable(domain);
     if (call.page) return this.load((await this.selected(domain)).candidate);
-    const record = this.attachments.find(call.conversationId, domain);
+    const record = this.attachments.find(call.chat, domain);
     if (!record) throw fail("service_not_attached", `Service '${domain}' isn't attached to this conversation.`, "Attach it with ox.service.attach first.");
     return this.attachedSnapshot(record);
   }
@@ -254,11 +254,11 @@ export class Services {
     if (second > 0 && kinds.has(name.slice(0, first))) {
       const kind = name.slice(0, first) as Kind, identity = name.slice(first + 1, second);
       if (kind === "ios") throw iosUnavailable(`ios:${identity}`);
-      const record = this.attachments.find(call.conversationId, identity);
+      const record = this.attachments.find(call.chat, identity);
       if (!record || record.kind !== kind) throw notAttached(label, `${kind}:${identity}`);
       return { snapshot: await this.attachedSnapshot(record), actionId: name.slice(second + 1) };
     }
-    const records = this.attachments.list(call.conversationId);
+    const records = this.attachments.list(call.chat);
     if (records.length === 1) return { snapshot: await this.attachedSnapshot(records[0]!), actionId: name };
     throw fail("invalid_argument", `${label}: use 'web:<domain>:${name}', 'api:<service>:${name}', or 'mcp:<server>:${name}' — the conversation has ${records.length} services attached.`,
       "Use the backend-qualified action name.");
@@ -283,7 +283,7 @@ export class Services {
       if (!isObject(reference) || reference.id !== index || typeof reference.name !== "string" || typeof reference.mimeType !== "string") {
         throw fail("invalid_argument", "Invalid website attachment reference", "Pass the attachments array unchanged.");
       }
-      const opened = await call.profile.openFile(`conversations/${call.conversationId}/${reference.name}`).catch(() => undefined);
+      const opened = await call.profile.openFile(`conversations/${call.chat}/${reference.name}`).catch(() => undefined);
       const type = opened?.file.type.split(";")[0];
       if (!opened || type !== reference.mimeType || opened.entry.size > 32 * 1024 * 1024) {
         throw fail("invalid_argument", "Website attachment is unavailable, too large, or has a different MIME type", "Attach the file to this conversation first.");

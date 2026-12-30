@@ -127,6 +127,11 @@ struct TaskViews {
                             #"{"kind": "failed", "reason": "undone", "name": "Storage cleanup", "message": "400", "summary": "It happened.", "summaryZh": "已经等到了。"}"#].map(note)
         try check(happened.map { $0.updateText(chinese) } == ["56.7 GB are free.", "已经等到了。", "已经等到了。"] && happened.map { $0.updateText(english) } == ["56.7 GB are free.", "It happened.", "It happened."] && happened.allSatisfy(\.isUpdate))
 
+        // Decision 0307 (BG-34): the history has what the person was told, or that they weren't.
+        func runs(_ json: String) throws -> [WorkspaceClient.ScheduledTask.Run] { try JSONDecoder().decode([WorkspaceClient.ScheduledTask.Run].self, from: Data(json.utf8)) }
+        let heard = try runs(#"[{"at": 3, "outcome": "succeeded", "said": "56.7 GB are free now.", "told": true}, {"at": 2, "outcome": "succeeded", "said": "Nothing to tell.", "told": false}, {"at": 1, "outcome": "succeeded", "result": "met", "note": "The cleanup has finished.", "said": "56.7 GB are free now.", "told": true}, {"at": 0, "outcome": "succeeded", "result": "met", "note": "You saw it yourself.", "told": false}]"#)
+        try check(heard.map { $0.details(chinese) } == ["56.7 GB are free now.", "没有需要告诉你的。", "The cleanup has finished.\n告诉你：56.7 GB are free now.", "You saw it yourself.\n没有发消息给你。"])
+        try check(heard.map { $0.details(english) }.suffix(3) == ["Nothing to tell.", "The cleanup has finished.\nTold you: 56.7 GB are free now.", "You saw it yourself.\nYou weren’t sent a message."])
         for (name, ui, dark) in [("en-light", WorkspaceStrings(language: .en), false), ("zh-dark", WorkspaceStrings(language: .chinese), true)] {
             try await capture(mount(WorkspaceFollowUpDetail(row: work66.followUps[0], session: session, client: client) {}.workspaceLanguage(ui), in: aside, size: NSSize(width: 420, height: 440), dark: dark), "native-looks-\(name)")
             try await capture(mount(VStack(spacing: 12) { WorkspaceUpdate(note: hidden, session: session); WorkspaceUpdate(note: over, session: session) }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

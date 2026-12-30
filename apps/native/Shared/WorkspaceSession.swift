@@ -1203,7 +1203,10 @@ final class WorkspaceSession {
         }
     }
 
-    func respond(to value: WorkspaceClient.Chat, option: String? = nil, review: WorkspaceClient.Generation.Decision? = nil) async {
+    /// What is typed as an answer, by its question. A card beside the chat is drawn anew as the chat goes on, and the words stay.
+    var typedAnswers: [String: String] = [:]
+    /// `prompt`: what is answered, if not the question the chat itself waits on.
+    func respond(to value: WorkspaceClient.Chat, option: String? = nil, prompt asked: WorkspaceClient.Chat.Prompt? = nil, review: WorkspaceClient.Generation.Decision? = nil) async {
         if let review {
             guard let client, uses(client), client.matchesAccessHost(host), page == review.source.run.kind, !sending, !saving,
                   let option, let prompt = value.pendingPrompt, generationDecision?.id == prompt.id,
@@ -1226,8 +1229,9 @@ final class WorkspaceSession {
         sending = true
         defer { sending = false; chatRequest += 1 }
         do {
-            if let option, let prompt = value.pendingPrompt, let decision = value.decision, chat?.decision == decision {
+            if let option, let prompt = asked ?? value.pendingPrompt, let decision = value.decision(about: prompt), chat?.decision(about: prompt) == decision {
                 try await client.answer(prompt, in: id, option: option)
+                typedAnswers[prompt.id] = nil
             } else if option == nil, let started = value.runStartedAt {
                 try await client.stop(id, started: started)
             } else { throw WorkspaceClient.Issue.replaced }

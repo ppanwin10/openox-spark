@@ -287,7 +287,7 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
       return call.untimed(() => chat(call.conversationId, async () => {
         const { grant, inside, cwd: from } = await allowed(call);
         // Decision 0299: what is too much for the computer as it is waits, before anyone is asked about it.
-        const health = context.health?.(), fits = async () => { const held = await health?.hold(call.conversationId, policies.requestOf(call), command); if (held) throw held; };
+        const health = context.health?.(), fits = async () => { const held = await health?.hold(call.chat, policies.requestOf(call), command); if (held) throw held; };
         await fits();
         const reading = effectOf(command, { folder: from, there: standing }), harmless = computerTrustEnabled() && !network && ["look", "work"].includes(reading.kind);
         // Decision 0103: the Run card hears of the command from the moment it is asked for, and drops it if it never runs.
@@ -329,7 +329,7 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
               card?.started();
               const result = await runSandboxed({ cwd, command, profile, env, marker, signal: call.signal, timeoutMs: seconds * 1_000, register: controller => {
                   running.add(controller);
-                  const rest = health?.watch({ chat: call.conversationId, name: oneLine(calledIn(command)), pids: controller.pids, stop: controller.stop, stopped: why => { filled = why; } });
+                  const rest = health?.watch({ chat: call.chat, name: oneLine(calledIn(command)), pids: controller.pids, stop: controller.stop, stopped: why => { filled = why; } });
                   return () => { rest?.(); running.delete(controller); };
                 },
                 ...card ? { onOutput: chunk => card.output(chunk) } : {} });
@@ -376,9 +376,9 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
       call.signal.throwIfAborted();
       const commit = await headOf(folder, target.root);
       const at = new Date(), stamp = `${at.toISOString().replace(/\D/g, "").slice(0, 14)}${String(at.getMilliseconds()).padStart(3, "0")}`;
-      const file = `conversations/${call.conversationId}/capture-${name}-${stamp}.png`;
+      const file = `conversations/${call.chat}/capture-${name}-${stamp}.png`;
       await call.profile.writeFile(file, result.png);
-      await captures?.record({ chat: call.conversationId, request: policies.requestOf(call) ?? "", path: file, sha: hashOf(result.png), share: grant.id, page: target.relative, at: at.getTime(), ...commit ? { commit } : {}, ...result.problems ? { problems: result.problems } : {} });
+      await captures?.record({ chat: call.chat, request: policies.requestOf(call) ?? "", path: file, sha: hashOf(result.png), share: grant.id, page: target.relative, at: at.getTime(), ...commit ? { commit } : {}, ...result.problems ? { problems: result.problems } : {} });
       context.logs.info("code", `capture folder=${grant.id} steps=${result.steps.length} refused=${result.notes.filter(note => note.startsWith("refused")).length}`);
       return { path: `/${file}`, width: result.width, height: result.height, text: result.text, notes: result.notes, steps: result.steps, ...commit ? { commit } : {} };
     } } : {},

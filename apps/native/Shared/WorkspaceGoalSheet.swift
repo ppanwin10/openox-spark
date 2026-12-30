@@ -230,10 +230,20 @@ extension WorkspaceStrings {
         let parts = [code == "zh-Hans" ? becauseZh ?? because : because, note.map(catalog)].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: code == "zh-Hans" ? "" : " ")
     }
+    /// Decision 0307: what the person heard of it, where that isn't what stands there anyway.
+    func heard(said: String?, told: Bool?, note: String?, result: String?) -> String? {
+        if let said, note?.hasPrefix(said.prefix(400)) != true { return told == true ? self("Told you: \(catalog(said))") : self("Result: \(catalog(said))") }
+        return told == false && result == "met" ? self("You weren’t sent a message.") : nil
+    }
 }
 
 extension WorkspaceClient.ScheduledTask.Run {
-    func details(_ ui: WorkspaceStrings) -> String? { ui.seen(because: because, becauseZh: becauseZh, note: note) }
+    func details(_ ui: WorkspaceStrings) -> String? {
+        // What a plain run said is its result; only a look has something else to show beside it.
+        let note = note ?? (result == nil ? said : nil)
+        let parts = [ui.seen(because: because, becauseZh: becauseZh, note: note), ui.heard(said: said, told: told, note: note, result: result)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
+    }
     func label(_ ui: WorkspaceStrings) -> String {
         if let look = ui.look(result) { return (times ?? 1) > 1 ? "\(look) · \(ui("\(times ?? 1) looks"))" : look }
         return switch outcome {

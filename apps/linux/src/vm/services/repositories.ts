@@ -282,7 +282,7 @@ export function repositoryFunctions(services: Services, repositories: Repositori
         services.context.logs.info("repositories", `resolution service=${conflict.service} repository=${repository}`);
         services.changed();
       }
-      return { service: conflict.service, selectedRepository: repository, reloadRequired: changed && !!services.attachments.find(call.conversationId, conflict.service) };
+      return { service: conflict.service, selectedRepository: repository, reloadRequired: changed && !!services.attachments.find(call.chat, conflict.service) };
     }),
     "ox.repository.connect": untimed(async call => {
       const origin = String(call.args.origin).trim();

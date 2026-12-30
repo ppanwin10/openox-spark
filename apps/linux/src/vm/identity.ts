@@ -92,7 +92,7 @@ export const identityModule: VMFactory = context => {
   };
   const input = (call: FunctionCall) => { const { purpose: _purpose, ...fields } = call.args; return fields; };
   const write = async <T>(call: FunctionCall, title: string, work: () => Promise<T>) => {
-    if ((await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot change persistent Agent identity.");
+    if ((await call.profile.summary(call.chat)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot change persistent Agent identity.");
     await authorize(call, title); await call.profile.syncLibrary();
     const result = await work(); changed(); context.logs.info("identity", `${call.name} by=agent`); return result;
   };

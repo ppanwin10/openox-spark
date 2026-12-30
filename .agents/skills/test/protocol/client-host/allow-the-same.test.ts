@@ -7,6 +7,7 @@ import { callTool, lastUser, newChat, textOf, useModel, view, type Model } from 
 import { ask, macApp, say, sinceUser, turn, words, type Step } from "./fixtures/agent-turns";
 import { agentIn, running } from "./fixtures/agent-box";
 import { desk, finish, finishing, looking, run, start } from "./fixtures/looks";
+import { waitingCard } from "./fixtures/limits";
 import { handleAPI } from "../../../../../apps/linux/src/api";
 import { requestChannels } from "../../../../../apps/linux/src/auth";
 import { isMail } from "../../../../../apps/linux/src/vm/mail-programs";
@@ -825,8 +826,8 @@ test("AK-31 the last step of something the assistant follows up on is judged in 
       state.draft = draft; last = [...look, type("看一下日期"), press(key)]; found = []; const acts = mac.did("act").length, name = `Codex ${crypto.randomUUID()}`;
       const made = whose === "theirs" ? { name: "ox_schedule_create", args: { name, prompt: then, request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: done, where } } : start({ name, where, lookFor: done, then });
       await run(f, /"id": "([^"]+)"/.exec((await ask(f, model, chat, [made]))[0]!)![1]!);
-      const card = (await f.until(() => view(f, chat), value => !!value.pendingPrompt || found.length === last.length && !value.busy)).pendingPrompt;
-      if (card) { await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Deny" }); await f.until(() => view(f, chat), value => !value.busy); }
+      const card = waitingCard(await f.until(() => view(f, chat), value => !!waitingCard(value) || found.length === last.length && !value.busy));
+      if (card) { await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Deny" }); await f.until(() => view(f, chat), value => found.length === last.length && !value.busy); }
       return { card: card ? [card.prompt.split("\n")[0], card.prompt.includes(holdsMore)] : null, keys: mac.did("act").slice(acts).filter(command => command.action === "press").map(command => command.key), refused: found.length === last.length && found.at(-1)!.includes("permission_denied") };
     };
     const asks = { card: ["Confirm in Terminal", true], keys: [], refused: true }, no = { card: null, keys: [], refused: true };

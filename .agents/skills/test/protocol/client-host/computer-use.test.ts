@@ -8,6 +8,7 @@ import { machine } from "../../../../../apps/linux/src/machine";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { encryptedTransport, requestChannels } from "../../../../../apps/linux/src/auth";
 import { FollowThroughRuns } from "../../../../../apps/linux/src/vm/follow-through";
+import { withoutChat } from "./fixtures/agent-turns";
 import { answered } from "./fixtures/answered";
 import { usageChunk } from "./fixtures/provider-fakes";
 
@@ -231,12 +232,12 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
       return new Response(chunk({ role: "assistant", ...call }, null) + chunk({}, "tool_calls") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
     }
     requests.push(body);
-    const namedIn = (content: unknown) => [...scripted.keys()].find(key => plain(content).includes(key));
-    const index = body.messages.findLastIndex(message => message.role === "user" && (plain(message.content).includes("SCRIPT:") || !!namedIn(message.content)));
+    const words = (content: unknown) => withoutChat(plain(content)), namedIn = (content: unknown) => [...scripted.keys()].find(key => words(content).includes(key));
+    const index = body.messages.findLastIndex(message => message.role === "user" && (words(message.content).includes("SCRIPT:") || !!namedIn(message.content)));
     // A message with a SCRIPT: of its own runs that one.
-    const key = index < 0 || plain(body.messages[index]!.content).includes("SCRIPT:") ? undefined : namedIn(body.messages[index]!.content);
+    const key = index < 0 || words(body.messages[index]!.content).includes("SCRIPT:") ? undefined : namedIn(body.messages[index]!.content);
     const named = key === undefined ? undefined : scripted.get(key);
-    const script = (named ?? JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}")) as
+    const script = (named ?? JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(words(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}")) as
       { nonce?: string; calls?: Call[]; sibling?: Call; waits?: Record<string, number>; when?: string; then?: Call[]; say?: string; drip?: number; fail?: string; think?: string };
     const routing = options.routed && body.tools?.length === 1 && body.tools[0]!.function.name === "ox_evidence_route";
     const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content))
@@ -253,7 +254,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     }
     // Decision 0296: a task quotes what the person wrote, as a real model does.
     if (next?.name === "ox_schedule_create" && next.arguments.request === "latest") {
-      next.arguments.request = key ?? /SCRIPT:[A-Za-z0-9+/=]{1,200}/.exec(plain(body.messages[index]!.content))![0];
+      next.arguments.request = key ?? /SCRIPT:[A-Za-z0-9+/=]{1,200}/.exec(words(body.messages[index]!.content))![0];
     }
     // `fail`: once its steps are done, the model refuses the request, as a provider does with an error.
     if (!next && script.fail) return Response.json({ error: { message: script.fail, type: "invalid_request_error" } }, { status: 400 });
@@ -1971,7 +1972,7 @@ type Row = { id: string; state: string; nextFireAt: number | null; deadline: num
   followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; where?: Record<string, string>; asked?: { app: string; text: string; key: string };
     terminalCheck?: { at: number; range: string; status: string; unlockedByHost: boolean };
     desktopCheck?: { at: number; status: string; unlockedByHost: boolean } } };
-type View = { busy: boolean; blocks: { kind: Record<string, unknown> }[]; messages: { role: string; content: unknown }[]; pendingPrompt?: Prompt | null };
+type View = { busy: boolean; blocks: { kind: Record<string, unknown> }[]; messages: { role: string; content: unknown }[]; pendingPrompt?: Prompt | null; background?: { name: string; prompt: Prompt }[] };
 const encoded = (value: object) => `SCRIPT:${Buffer.from(JSON.stringify(value)).toString("base64")}`;
 const later = (milliseconds: number) => new Date(Date.now() + milliseconds).toISOString();
 const scheduleCall = (name: string, args: Record<string, unknown> = {}): Call => name === "complete"
@@ -1994,6 +1995,13 @@ const rowOf = async (api: Fixture["api"], id: string) => ((await (await api("/ap
 const viewOf = async (api: Fixture["api"], id: number) => (await (await api(`/api/conversations/${id}`)).json()) as View;
 const runNow = async (api: Fixture["api"], id: string) => expect((await api(`/api/schedules/${encodeURIComponent(id)}/run`, "POST")).status).toBe(200);
 const said = (view: View) => view.blocks.flatMap(block => block.kind.type === "agentContent" ? (block.kind.items as Record<string, unknown>[]) : []).filter(item => item.followThrough);
+/** Decision 0307: a last step as a turn of its chat, as it was before, and beside the chat, where its card stands under its name and what it says comes as a message. */
+const bothWays = async (work: () => Promise<void>) => { for (const beside of ["0", "1"]) await withGates({ OPENOX_BACKGROUND_AGENT: beside }, work); };
+const cardIn = (view: View) => view.pendingPrompt ?? view.background?.[0]?.prompt;
+const begun = (requests: any[], marker: string) => until(() => requests.some(body => body.messages.some((message: { role: string; content: unknown }) => message.role === "user" && plain(message.content).includes(marker) && plain(message.content).includes("do this now for the user"))), "the step");
+/** The Host's own lines, without what a last step beside the chat said at its end. */
+const kinds = (view: View) => said(view).map(item => (item.followThrough as { kind: string }).kind).filter(kind => kind !== "finished");
+const stepSaid = (view: View, start: string) => !view.busy && [plain(view.messages.at(-1)?.content), ...said(view).map(item => (item.followThrough as { text?: string }).text ?? "")].some(text => text.startsWith(start));
 const userBubbles = (view: View) => view.blocks.filter(block => block.kind.type === "userText").length;
 const toolResults = (requests: any[], marker: string) => {
   const sent = (message: { role: string; content: unknown }) => message.role === "user" && plain(message.content).includes(marker);
@@ -2031,8 +2039,8 @@ test("Follow-through FT-01/02/10 without the gate a condition check nobody asked
   });
 }, 120_000);
 
-test("Follow-through FT-03/04/05/09 a check is quiet and only looks; when the condition is met the step runs in the chat, its reply is pushed, and the Mac stays awake only meanwhile", async () => {
-  await fixture({ rich: true, follow: true, planning: true }, async ({ api, requests, flags, notices, bridge, chat }) => {
+test("Follow-through FT-03/04/05/09 a check is quiet and only looks; when the condition is met the step runs, in the chat or beside it, its reply is pushed, and the Mac stays awake only meanwhile", async () => {
+  await bothWays(() => fixture({ rich: true, follow: true, planning: true }, async ({ api, requests, flags, notices, bridge, chat }) => {
     const mac = await bridge();
     const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
     const check = encoded({ nonce: "check", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "t1" } }),
@@ -2064,7 +2072,7 @@ test("Follow-through FT-03/04/05/09 a check is quiet and only looks; when the co
     const done = await poll(() => rowOf(api, id), row => row.state === "completed", "the final step");
     expect(done.runs).toHaveLength(2);
     expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
-    const view = await poll(() => viewOf(api, main), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("RESULT final "), "the reply");
+    const view = await poll(() => viewOf(api, main), view => stepSaid(view, "RESULT final "), "the reply");
     expect(userBubbles(view)).toBe(userBubbles(before.view));
     // Decision 0074: without its gate the view doesn't mark where the step starts.
     expect(view.blocks.some(block => block.kind.type === "run" || block.kind.run !== undefined)).toBe(false);
@@ -2079,11 +2087,11 @@ test("Follow-through FT-03/04/05/09 a check is quiet and only looks; when the co
     expect((await rowOf(api, parsed(quiet.results[0]!).id)).followThrough).toMatchObject({ computer: false });
     await Bun.sleep(300);
     expect(awake().at(-1)).toEqual({ type: "awake", on: false });
-  });
+  }));
 }, 90_000);
 
 test("RA-53d (decision 0084) a follow-through set up in a chat that came through the relay looks at nothing and does nothing at the Mac, in its checks and in its step", async () => {
-  await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, bridge, chat }) => {
+  await bothWays(() => fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, bridge, chat }) => {
     const mac = await bridge();
     const refusal = "can't be used from this connection";
     const check = encoded({ nonce: "check-relay", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false })], when: "done", then: [lookHere, scheduleCall("complete")] });
@@ -2108,12 +2116,12 @@ test("RA-53d (decision 0084) a follow-through set up in a chat that came through
     flags.add("done");
     await runNow(api, id);
     await poll(() => rowOf(api, id), row => row.state === "completed", "the final step");
-    await poll(() => viewOf(api, away), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("RESULT final-relay "), "the step's reply");
+    await poll(() => viewOf(api, away), view => stepSaid(view, "RESULT final-relay "), "the step's reply");
     const step = toolResults(requests, final);
     expect(step).toHaveLength(2);
     for (const result of step) expect(result).toContain(refusal);
     expect(acts(mac)).toEqual([]);
-  });
+  }));
 }, 90_000);
 
 test("RA-53f (decision 0084) a chat that came through the relay can't set up a follow-through step that runs without asking; a follow-through whose step asks as usual, or one made at home, can", async () => {
@@ -2165,7 +2173,7 @@ test("RA-53e (decision 0084) a follow-through of a chat that is rewritten, run o
 }, 90_000);
 
 test("RA-53j (decision 0084) a follow-through a relay chat's agent set up stays relay work in its checks and in its step, after the person has spoken in that chat at home", async () => {
-  await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, bridge, chat }) => {
+  await bothWays(() => fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, bridge, chat }) => {
     const mac = await bridge();
     const refusal = "can't be used from this connection";
     const check = encoded({ nonce: "check-authored", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false })], when: "done", then: [lookHere, scheduleCall("complete")] });
@@ -2189,16 +2197,16 @@ test("RA-53j (decision 0084) a follow-through a relay chat's agent set up stays 
     flags.add("done");
     await runNow(api, id);
     await poll(() => rowOf(api, id), row => row.state === "completed", "the final step");
-    await poll(() => viewOf(api, away), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("RESULT final-authored "), "the step's reply");
+    await poll(() => viewOf(api, away), view => stepSaid(view, "RESULT final-authored "), "the step's reply");
     const step = toolResults(requests, final);
     expect(step).toHaveLength(2);
     for (const result of step) expect(result).toContain(refusal);
     expect(acts(mac)).toEqual([]);
-  });
+  }));
 }, 90_000);
 
 test("Follow-through FT-06 a final step that needs a card asks in the chat with an attention notice, and runs after Approve; it can't remove its own follow-through", async () => {
-  await fixture({ rich: true, follow: true, planning: true }, async ({ api, requests, flags, notices, bridge, chat }) => {
+  await bothWays(() => fixture({ rich: true, follow: true, planning: true }, async ({ api, requests, flags, notices, bridge, chat }) => {
     const mac = await bridge();
     flags.add("ready");
     const check = encoded({ nonce: "check", calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] });
@@ -2209,16 +2217,19 @@ test("Follow-through FT-06 a final step that needs a card asks in the chat with 
     const made = await chat([followThrough({ condition: `${check} Ready`, prompt: `${final} Send the next task` })]);
     const id = parsed(made.results[0]!).id as string;
     await runNow(api, id);
-    const asking = await poll(() => viewOf(api, made.id), view => !!view.pendingPrompt, "the card");
-    expect(asking.pendingPrompt!.prompt).toContain("Run a command");
+    const asking = await poll(() => viewOf(api, made.id), view => !!cardIn(view), "the card");
+    expect(cardIn(asking)!.prompt).toContain("Run a command");
     expect(notices.filter(notice => notice.urgency === "high")).toHaveLength(1);
     expect(acts(mac).some(step => step.key === "Enter")).toBe(false);
-    expect((await api(`/api/conversations/${made.id}/respond`, "POST", { promptId: asking.pendingPrompt!.id, answer: "Approve once" })).status).toBe(200);
+    expect((await api(`/api/conversations/${made.id}/respond`, "POST", { promptId: cardIn(asking)!.id, answer: "Approve once" })).status).toBe(200);
     await poll(() => rowOf(api, id), row => row.state === "completed", "the final step");
     expect(acts(mac).at(-1)).toEqual({ action: "press", key: "Enter" });
     expect(toolResults(requests, final)[4]).toContain("Ox marks this follow-through done itself");
-  });
+  }));
 }, 60_000);
+
+/** The notifications that lead to a chat, whichever earlier one they replace (decision 0307: a task has one of its own). */
+const leadTo = (notices: any[], id: number) => notices.filter(notice => notice.url === `/#/c/${id}`);
 
 test("Follow-through FT-07 when the Mac is locked the chat hears it once, later checks don't ask the model, and unlocking carries on at once; a new lock isn't told again the same day", async () => {
   await fixture({ rich: true, follow: true, planning: true, unseenTold: true }, async ({ host, api, requests, flags, notices, bridge, chat }) => {
@@ -2226,12 +2237,12 @@ test("Follow-through FT-07 when the Mac is locked the chat hears it once, later 
     const status = async (locked: boolean) => { mac.send({ ...ready, type: "status", locked }); await until(() => host.computer!.desktop.locked === locked, "the lock state"); };
     // Each chat's own replies are notified too; these count what came after the follow-through was set up.
     const since = new Map<number, number>();
-    const told = (id: number) => notices.filter(notice => notice.tag === `conversation-${id}`).slice(since.get(id) ?? 0);
+    const told = (id: number) => leadTo(notices, id).slice(since.get(id) ?? 0);
     const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
     const check = encoded({ nonce: "check-a", calls: [call("observe", { screenshot: false })], when: "done", then: [call("observe", { screenshot: false }), scheduleCall("complete")] });
     const a = await chat([call("observe", { screenshot: false }), followThrough({ condition: `${check} Done`, prompt: `${final} Type it` })]);
     const id = parsed(a.results[1]!).id as string;
-    since.set(a.id, notices.filter(notice => notice.tag === `conversation-${a.id}`).length);
+    since.set(a.id, leadTo(notices, a.id).length);
     // As a wait from before places were named: with new words it no longer says where it looks, only that its looks use the Mac.
     const { deadline } = await rowOf(api, id);
     expect((await api(`/api/schedules/${id}`, "PATCH", { name: "Send the prompt to the Terminal agent", prompt: `${final} Type it`, condition: `${check} Done now`, deadline, recurrence: { type: "interval", seconds: 60 } })).status).toBe(200);
@@ -2259,7 +2270,7 @@ test("Follow-through FT-07 when the Mac is locked the chat hears it once, later 
     // B: once unlocked it looks again by itself and waits as before. A new lock, minutes later, is nothing new to the person.
     const b = await chat([followThrough({ condition: `${encoded({ nonce: "check-b", calls: [call("observe", { screenshot: false })] })} Never`, prompt: `${final} Type it` })]);
     const other = parsed(b.results[0]!).id as string;
-    since.set(b.id, notices.filter(notice => notice.tag === `conversation-${b.id}`).length);
+    since.set(b.id, leadTo(notices, b.id).length);
     await status(true);
     await runNow(api, other);
     await poll(() => viewOf(api, b.id), view => said(view).length === 1, "B's line about the lock");
@@ -2277,11 +2288,11 @@ test("Follow-through FT-07 when the Mac is locked the chat hears it once, later 
 test("Follow-through FT-08 at its deadline it stops waiting and says so; a Host restart resumes an interrupted check but pauses an interrupted final step", async () => {
   await fixture({ rich: true, follow: true, planning: true }, async ({ api, notices, chat }) => {
     const made = await chat([followThrough({ intervalSeconds: 30, deadline: later(31_000), condition: `${encoded({ nonce: "never", calls: [] })} Never` })]);
-    const id = parsed(made.results[0]!).id as string, before = notices.filter(notice => notice.tag === `conversation-${made.id}`).length;
+    const id = parsed(made.results[0]!).id as string, before = leadTo(notices, made.id).length;
     await poll(() => rowOf(api, id), row => row.state === "expired", "the deadline", 50_000);
     const view = await poll(() => viewOf(api, made.id), view => said(view).length === 1, "the message");
     expect(said(view)[0]!.followThrough).toMatchObject({ kind: "expired", name: "Send the prompt to the Terminal agent" });
-    expect(notices.filter(notice => notice.tag === `conversation-${made.id}`)).toHaveLength(before + 1);
+    expect(leadTo(notices, made.id)).toHaveLength(before + 1);
   });
   const directory = await mkdtemp(join(tmpdir(), "ox-follow-store-"));
   try {
@@ -2312,12 +2323,12 @@ test("Follow-through FT-07b Stop at the Mac during a check pauses it and says so
       if (stopNext && command.op === "observe") { stopNext = false; setTimeout(() => mac.send({ type: "agent-stop" }), 50); return undefined; }
       return desk(command);
     });
-    const told = (id: number, since: number) => notices.filter(notice => notice.tag === `conversation-${id}`).slice(since);
+    const told = (id: number, since: number) => leadTo(notices, id).slice(since);
     const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
 
     // Stop at the Mac while a check looks.
     const stopped = await chat([followThrough({ condition: `${encoded({ nonce: "check-s", calls: [call("observe", { screenshot: false })] })} Never`, prompt: `${final} Type it` })]);
-    const stoppedID = parsed(stopped.results[0]!).id as string, before = notices.filter(notice => notice.tag === `conversation-${stopped.id}`).length;
+    const stoppedID = parsed(stopped.results[0]!).id as string, before = leadTo(notices, stopped.id).length;
     stopNext = true;
     await runNow(api, stoppedID);
     await poll(() => rowOf(api, stoppedID), row => row.state === "paused", "the pause");
@@ -2435,7 +2446,7 @@ test("Follow-through FT-07c repeated checks share one approval record; a stop at
     const paused = await chat([followThrough({ condition: met("check-p"), prompt: `${slow} Type it` })]);
     const pausedID = parsed(paused.results[0]!).id as string;
     await runNow(api, pausedID);
-    await poll(() => viewOf(api, paused.id), view => view.busy, "the step");
+    await begun(requests, slow);
     expect((await api(`/api/schedules/${pausedID}`, "PUT", { enabled: false })).status).toBe(200);
     await poll(() => viewOf(api, paused.id), view => !view.busy, "the step to end");
     await Bun.sleep(300);
@@ -2444,14 +2455,14 @@ test("Follow-through FT-07c repeated checks share one approval record; a stop at
 }, 120_000);
 
 test("Follow-through FT-08b a Host shutting down during the final step leaves it to the restart, which pauses it rather than sending again", async () => {
-  await fixture({ rich: true, follow: true, planning: true }, async ({ host, data, api, flags, bridge, chat }) => {
+  await bothWays(() => fixture({ rich: true, follow: true, planning: true }, async ({ host, data, api, requests, flags, bridge, chat }) => {
     await bridge();
     flags.add("ready");
     const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })], waits: { 1: 3_000 } });
     const made = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] })} Ready`, prompt: `${final} Type it` })]);
     const id = parsed(made.results[0]!).id as string;
     await runNow(api, id);
-    await poll(() => viewOf(api, made.id), view => view.busy, "the final step");
+    await begun(requests, final);
     await (host as unknown as { vm: { close(): Promise<void> } }).vm.close();
     expect((await api(`/api/conversations/${made.id}/stop`, "POST")).status).toBeLessThan(300);
     await poll(() => viewOf(api, made.id), view => !view.busy, "the stop");
@@ -2468,7 +2479,7 @@ test("Follow-through FT-08b a Host shutting down during the final step leaves it
       expect((await store.recover(true)).count).toBe(1);
       expect(store.get(id)).toMatchObject({ state: "paused", followThrough: { finishing: true } });
     } finally { await rm(copy, { recursive: true, force: true }); }
-  });
+  }));
 }, 60_000);
 
 test("Always on WR-05b (decision 0080) a follow-through's card in the chat says where it runs, and follows the Mac's readings live", async () => {
@@ -2544,7 +2555,7 @@ test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting,
       await page.goto(origin); await onboarded();
 
       await open(main);
-      const note = page.getByTestId("follow-note");
+      const note = page.getByTestId("follow-note").first();
       await note.waitFor();
       expect(await note.getAttribute("data-kind")).toBe("unseen");
       expect(await note.locator(".follow-note-name").innerText()).toBe("Send the prompt to the Terminal agent");
@@ -2576,7 +2587,7 @@ test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting,
       await mobile.goto(`${origin}/#/c/${main}`); await mobile.reload();
       const start = mobile.getByTestId("onboarding-start");
       if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await mobile.getByTestId("onboarding").waitFor({ state: "hidden" }); }
-      const zhNote = mobile.getByTestId("follow-note");
+      const zhNote = mobile.getByTestId("follow-note").first();
       await zhNote.waitFor();
       expect(await zhNote.locator(".follow-note-text").innerText()).toBe(`${hostName} 锁着，我看不到「What the screen shows」。解锁后我会马上再看。`);
       await mobile.locator(`[data-testid="schedule-card"][data-schedule="${id}"]`).getByTestId("schedule-card-summary").filter({ hasText: "已完成" }).waitFor();
@@ -2766,7 +2777,7 @@ test("Follow-through FU-05/06/07 (decision 0073) the step the person asked for r
       for (const deadline = Date.now() + 30_000; ; await Bun.sleep(50)) {
         if (Date.now() > deadline) throw new Error(`The final step didn't finish: ${JSON.stringify(cards)}`);
         if ((await rowOf(api, id)).state === "completed") break;
-        const pending = ((await (await api(`/api/conversations/${made.id}`)).json()) as { pendingPrompt?: Prompt | null }).pendingPrompt;
+        const pending = cardIn(await viewOf(api, made.id));
         if (pending && !cards.some(card => card.id === pending.id)) {
           cards.push(pending);
           expect((await api(`/api/conversations/${made.id}/respond`, "POST", { promptId: pending.id, answer: "Approve once" })).status).toBe(200);
@@ -2798,17 +2809,15 @@ test("Follow-through FU-05/06/07 (decision 0073) the step the person asked for r
       call("act", { action: "type", text: "task" }), press()], { ...askedStep, app: "iTerm2" })).cards).toEqual([]);
     expect(high()).toBe(quiet);
 
-    // Paused during its step, it asks, and the follow-through keeps the step asked for.
+    // Paused during its step, it stops there, and the follow-through keeps the step asked for (as a turn of the chat, before decision 0307, the step went on and asked).
     const pausing = encoded({ nonce: "final-pause", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false }), typed("Next task"), press()], waits: { 3: 1_500 } });
     const paused = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [lookHere, scheduleCall("complete")] })} Ready`, prompt: `${pausing} ${askedPrompt}`, asked: askedStep })]);
     const pausedID = parsed(paused.results[0]!).id as string, before = acts(mac).length;
     await runNow(api, pausedID);
     await poll(async () => acts(mac).slice(before), sent => sent.some(item => item.text === "Next task"), "the typing");
     expect((await api(`/api/schedules/${encodeURIComponent(pausedID)}`, "PUT", { enabled: false })).status).toBe(200);
-    const pending = await poll(async () => ((await (await api(`/api/conversations/${paused.id}`)).json()) as { pendingPrompt?: Prompt | null }).pendingPrompt, prompt => !!prompt, "the card");
-    expect(pending!.prompt).toContain("Run a command");
-    expect((await api(`/api/conversations/${paused.id}/respond`, "POST", { promptId: pending!.id, answer: "Deny" })).status).toBe(200);
-    await poll(() => viewOf(api, paused.id), view => !view.busy, "the step to end");
+    await Bun.sleep(2_000);
+    expect(cardIn(await viewOf(api, paused.id)) ?? null).toBeNull();
     expect(await rowOf(api, pausedID)).toMatchObject({ state: "paused", followThrough: { asked: askedStep } });
     expect(acts(mac).at(-1)).toEqual({ action: "type", element: "t1", text: "Next task" });
     // Set up again for the same step, the paused one gives it up: resuming it later asks.
@@ -4269,7 +4278,7 @@ test("Mac unlock MU-01/21/22/23/25/26 without the gate a locked Mac is just repo
     expect(unlockCards(view)).toMatchObject([{ answer: "Unlocked" }]);
     // The person unlocked it, so there's no "Unlocked with your saved password" line or notification.
     expect(said(view)).toEqual([]);
-    expect(notices.filter(notice => notice.tag === `conversation-${run.id}` && /Unlocked/.test(notice.body("en")))).toEqual([]);
+    expect(leadTo(notices, run.id).filter(notice => /Unlocked/.test(notice.body("en")))).toEqual([]);
     // The password went only to the Mac app: not to the model, the chat, the logs or the Host's files.
     expect(JSON.stringify(requests)).not.toContain(macPassword);
     expect(JSON.stringify(view)).not.toContain(macPassword);
@@ -4388,7 +4397,7 @@ test("Mac unlock MU-06/07 in a follow-through: the first locked check offers the
     await poll(() => rowOf(api, id), row => row.state === "completed", "carrying on once the password is saved");
     expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
     await until(() => unlockOps(mac).at(-1) === "lock", "the Mac locked again");
-    expect(said(await viewOf(api, made.id)).map(item => (item.followThrough as { kind: string }).kind)).toEqual(["unseen", "unlocked"]);
+    expect(kinds(await viewOf(api, made.id))).toEqual(["unseen", "unlocked"]);
     // MU-07: locked again during the next wait; each check unlocks with the saved password and the Mac locks again after it, while the follow-through
     // still waits (never left unlocked between checks). The chat hears "Unlocked" once, and no locked line.
     flags.delete("done");
@@ -4403,13 +4412,13 @@ test("Mac unlock MU-06/07 in a follow-through: the first locked check offers the
     // With one, only the Mac stays on: its display may sleep, so the person's own auto-lock applies meanwhile.
     expect(awake()).toEqual({ type: "awake", on: true, displaySleep: true });
     expect(unlockOps(mac).slice(from)).toEqual(["unlock", "lock", "unlock", "lock"]);
-    expect(said(await viewOf(api, second.id)).map(item => (item.followThrough as { kind: string }).kind)).toEqual(["unlocked"]);
+    expect(kinds(await viewOf(api, second.id))).toEqual(["unlocked"]);
     flags.add("done");
     await runNow(api, next);
     await poll(() => rowOf(api, next), row => row.state === "completed", "the step");
     expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
     await until(() => screen.locked, "the Mac locked again after the follow-through");
-    expect(said(await viewOf(api, second.id)).map(item => (item.followThrough as { kind: string }).kind)).toEqual(["unlocked"]);
+    expect(kinds(await viewOf(api, second.id))).toEqual(["unlocked"]);
     // Decision 0059: a quiet check can't ask for the Mac unlocked (ox.computer.unlock): refused, and nothing is typed.
     const asking = encoded({ nonce: "ask", calls: [call("unlock")] });
     const third = await chat([followThrough({ condition: `${asking} Never` })]);
@@ -5678,7 +5687,8 @@ test("Status UI ST-05/06 (decision 0074) a quiet check's lines stay lines, with 
   const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
-    await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, unseenTold: true, until: true }, async ({ origin, api, local, localCookie, flags, scripted, bridge }) => {
+    // Decision 0307: with the background agent a last step isn't a turn of the chat (BG-01, BG-30).
+    await withGates({ ...statusGates(true), OPENOX_BACKGROUND_AGENT: "0" }, () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, unseenTold: true, until: true }, async ({ origin, api, local, localCookie, flags, scripted, bridge }) => {
       let mac!: Bridge;
       const screen = lockScreen(() => mac), desk = desktop();
       mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));

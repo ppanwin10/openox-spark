@@ -281,7 +281,7 @@ export const discoveryModule: VMFactory = context => {
     call.signal.throwIfAborted();
   };
   const write = async <T>(call: FunctionCall, title: string, work: () => Promise<T>) => {
-    if ((await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot publish persistent Feed or Ideas.");
+    if ((await call.profile.summary(call.chat)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot publish persistent Feed or Ideas.");
     await authorize(call, title); await context.profile().syncLibrary();
     const result = await work(); context.logs.info("discovery", `${call.name} by=agent`); changed(); return result;
   };
@@ -291,7 +291,7 @@ export const discoveryModule: VMFactory = context => {
     const key = call.requestID, draft = discoveryPublication(kind, input(call));
     return write(call, kind === "feed" ? "Publish Feed updates" : "Save actionable Ideas", async () => {
       await call.profile.validateEvidencePublication(call);
-      return store().publish(kind, draft, key, call.conversationId);
+      return store().publish(kind, draft, key, call.chat);
     });
   };
   return {

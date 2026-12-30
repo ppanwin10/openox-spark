@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
+import { withoutChat } from "./fixtures/agent-turns";
 import { duplex, hear, simulatedSpeech, tracks } from "./fixtures/model-browser";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import type { Browser, Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
@@ -79,8 +80,8 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
     const body = await request.json() as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
     if (extra.OPENOX_TALK_GUIDE === "1" && extra.OPENOX_COMPUTER_PLANS !== "1" && body.tools?.some(tool => tool.function.name === "ox_computer_plan"))
       throw new Error("Watch-only guidance offered planned input");
-    const index = body.messages.findLastIndex(message => message.role === "user" && plain(message.content).includes(chart?.request ?? "SCRIPT:"));
-    const script = JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}") as { nonce?: string; calls?: Call[] };
+    const index = body.messages.findLastIndex(message => message.role === "user" && withoutChat(plain(message.content)).includes(chart?.request ?? "SCRIPT:"));
+    const script = JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(withoutChat(plain(body.messages[index]?.content)))?.[1] ?? "", "base64").toString() || "{}") as { nonce?: string; calls?: Call[] };
     const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content));
     // With OPENOX_NONBLOCKING_HANDOFFS a card left waiting ends the turn, as its note asks; the turn its answer starts goes on with the script.
     const last = body.messages.at(-1);

@@ -47,6 +47,7 @@ import { Computer, type Readiness } from "./computer";
 import { DataControls } from "./data-controls";
 import { GlobalSearch } from "./global-search";
 import { HTTPError } from "./http";
+import { BesideRuns } from "./vm/beside";
 import { Approvals } from "./vm/approvals";
 import { requestedPublicLookup } from "./vm/public-lookup";
 import { automaticHelpChoice, discoveryLinks, requestsChatOnly } from "./vm/discovery";
@@ -390,6 +391,7 @@ export class Host {
       relayClear: taskId => host.relayChats.deleteTask(taskId),
       continueChat: (id, text, follow) => host.submitTask(false, id, text, [], { continuation: true }, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: follow.title }),
       chatNotice: (id, notice, options) => host.profile.postNotice(id, notice, options),
+      conversationStopped: id => host.conversationStopped(id),
       ...(phoneHostEnabled() ? { deviceReminders: () => phoneReminders(host.profile, host.settings, host.away !== null), away: () => host.away } : {}),
       todosChanged: async () => { await host.vm?.todosChanged(); },
       disabledSkills: () => host.vm?.disabledSkills() ?? new Set<string>(),
@@ -878,6 +880,8 @@ export class Host {
   /** Decision 0062: a side chat deleted from its menu, with its messages and files, the messages waiting for it and its run card (decision 0105, step 3, 3e:
    * or on a device without the Host). */
   async deleteChat(id: number, admit?: () => Promise<void>) {
+    // Decision 0307: a hidden chat goes by itself when its work ends; a page that has shown it must not end the work by leaving.
+    if (this.beside.get(id)) throw new HTTPError(409, "This work runs in the background. Pause or delete its task to end it.");
     await this.profile.remove(id, admit);
     this.chatVersions.delete(id);
     this.relayChats.delete(id); this.queue.drop(id); this.commands?.forget(id);
@@ -967,7 +971,7 @@ export class Host {
     // Decision 0103: the Run card is let go of two minutes after the request ends.
     if (requestID) this.commands?.requestEnded(id, requestID);
     // Decision 0299: work has just ended, so this is a moment to see whether something is really wrong, and what it left behind may go later.
-    if (this.health && !this.runsClosed) { void this.health.check(id, outcome.stopped === true).catch(error => this.logs.warning("health", describe(error))); if (!this.health.planned) this.health.plan(); }
+    if (this.health && !this.runsClosed) { void this.health.check(this.profile.homeOf(id), outcome.stopped === true).catch(error => this.logs.warning("health", describe(error))); if (!this.health.planned) this.health.plan(); }
     // Decision 0098: a stop means nothing starts by itself afterwards, so what waits is held; otherwise the next waiting message goes.
     if (sendWhileWorkingEnabled()) {
       if (outcome.stopped && this.queue.hold(id)) this.changed(id);
@@ -1320,15 +1324,40 @@ export class Host {
       title: language => language === "zh-Hans" ? "摘要页已生成" : "Summary page ready", body: () => page.title });
   }
 
+  /** Decision 0307: what runs in hidden chats, by the chat it runs beside. */
+  get beside() { return BesideRuns.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")); }
+  /** The chat whose step asked a card that stands in this one: this one's own, or a hidden one's beside it. */
+  cardChat(id: number, promptId: string) {
+    return this.profile.pendingPrompt(id)?.id === promptId ? id : this.beside.of(id).find(({ worker }) => this.profile.pendingPrompt(worker)?.id === promptId)?.worker ?? id;
+  }
+  /** The cards that wait beside a chat, with the name of the work that asks. */
+  besideCards(id: number) {
+    return this.beside.of(id).flatMap(({ worker, name }) => {
+      const block = this.profile.waitingBlock(worker), prompt = this.profile.pendingPrompt(worker);
+      if (!block || !prompt) return [];
+      // An answer to it isn't kept on a device that is away from the Host.
+      const { offline: _offline, ...kind } = block.kind;
+      return [{ name, prompt, block: { ...block, kind } }];
+    });
+  }
+
   attention(id: number, request: PromptRequest) {
     if (request.kind === "page") Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).leavesCard(id);
     if (this.vm?.quietRun(id)) return;
     const text = request.kind === "approval" ? "approval" : request.kind === "page" && request.page !== "desktop" ? "login" : "input";
-    void this.profile.summary(id).then(summary => this.notify({ tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "high",
-      title: () => summary.title, body: language => noticeText(language, text) }), error => this.logs.warning("notifications", describe(error)));
+    const beside = this.beside.get(id), chat = beside?.chat ?? id;
+    void this.profile.summary(chat).then(summary => this.notify({ tag: beside ? `task-${beside.schedule}` : `conversation-${chat}`, url: `/#/c/${chat}`, urgency: "high",
+      title: () => beside?.name ?? summary.title, body: language => noticeText(language, text) }), error => this.logs.warning("notifications", describe(error)));
   }
 
   changed(id: number) {
+    // Decision 0307: of hidden work a chat shows only the card it waits on.
+    const beside = this.beside.get(id);
+    if (beside) {
+      const card = this.profile.pendingPrompt(id)?.id;
+      if (card === beside.card) return;
+      beside.card = card; id = beside.chat;
+    }
     // Decision 0105 (2a): once the Host is closing, a change is sent at once, so it's numbered before the change log closes.
     if (this.closing) { this.emit({ type: "conversation", id }); return; }
     this.changes.add(id);
@@ -1408,7 +1437,7 @@ export class Host {
   /** Decision 0094: a routine's note is announced by the routine's name, not by the prompt it was written from. */
   private readonly routineTitles = new Map<string, (language: "en" | "zh-Hans") => string>();
   private submitTask(foreground: boolean, id: number, text: string, attachments: string[] = [], origin?: Parameters<LinuxProfile["send"]>[3], requestID: string = crypto.randomUUID(),
-    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string,
+    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; waits?: true; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string,
     follow?: { trusted: true; title: string }, directOwner?: string, windowReview = false) {
     const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));
     // Decision 0099: a follow-through's own final step is a scheduled run that tells of its own failure; the turn an answer to a waiting card starts is the person's.

@@ -291,10 +291,18 @@ nonisolated struct WorkspaceClient: Sendable {
             let steer, held: Bool?
             var attachments: [Attachment] { files.map { Attachment(path: $0, name: ($0 as NSString).lastPathComponent) } }
         }
+        /// Decision 0307: a card of work beside this chat, by the name of its task. The chat goes on meanwhile.
+        struct Beside: Decodable, Identifiable, Sendable {
+            let name: String
+            let prompt: Prompt
+            let block: Block
+            var id: String { prompt.id }
+        }
         var summary: Summary
         let blocks: [Block]
         let busy: Bool
         let pendingPrompt: Prompt?
+        let background: [Beside]?
         let proactive: ChatEvents?
         let messageActions: MessageActions?
         /// Decision 0303: what no longer asks since the person said so on a card. Nil where the Host doesn't have it, and its cards have their earlier answers.
@@ -949,7 +957,7 @@ nonisolated struct WorkspaceClient: Sendable {
             throw Issue.incompatible
         }
         let current = if let review { try await generationChat(review.source) } else { try await chat(id) }
-        guard current.summary.id == id, current.pendingPrompt == prompt, let decision = current.decision else { throw Issue.replaced }
+        guard current.summary.id == id, let decision = current.decision(about: prompt) else { throw Issue.replaced }
         if let review {
             guard review.source.run.awaitingDecision == true, review.id == prompt.id, review.chat.pendingPrompt == prompt,
                   review.chat.decision == decision else { throw Issue.replaced }
@@ -1071,6 +1079,8 @@ nonisolated struct WorkspaceClient: Sendable {
         let conversationId: Int
         let title, label, site: String
         let readOnly: Bool
+        /// Decision 0307: work beside that chat has it open. It is there for as long as that goes on, and the chat's Stop isn't for it.
+        let beside: Bool?
         var key: String { id.uuidString.lowercased() }
         private func displayLabel(_ ui: WorkspaceStrings) -> String { label == "Browser" ? ui("Browser") : label }
         func subtitle(_ ui: WorkspaceStrings) -> String {

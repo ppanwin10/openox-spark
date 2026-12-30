@@ -61,6 +61,7 @@ private struct WorkspaceBrowserPage: View {
         phase == .active && session.uses(client) && client.matchesAccessHost(session.host) && session.index?.nativeBrowserTasks == true
     }
     private var busy: Bool {
+        if item.beside == true { return true }
         if let chat = session.chat, chat.summary.id == item.conversationId { return chat.busy }
         return session.index?.chats.first { $0.id == item.conversationId }?.busy == true
     }
@@ -87,7 +88,7 @@ private struct WorkspaceBrowserPage: View {
                     }
             }
             if control && keyboard { keys }
-            if busy, let started {
+            if busy, item.beside != true, let started {
                 Button(ui("Stop task")) { stop(started) }
                     .buttonStyle(PillButtonStyle(kind: .secondary)).padding(12)
                     .disabled(stopping).accessibilityIdentifier("workspace.browser-stop")

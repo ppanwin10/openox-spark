@@ -8,7 +8,7 @@ import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, textOf, useModel, view, type Model, type Wire } from "./fixtures/held-model";
 import { ask, lastUser, macApp, notices, parsed, say, sinceUser, terminal, turn, words, type Place, type Step } from "./fixtures/agent-turns";
 import { background, desk, finish, finishing, gates, lists, looked, looking, looks, ownOf, run, script, start, type Own } from "./fixtures/looks";
-import { items, lines } from "./fixtures/limits";
+import { items, lines, notes, read, waitingCard } from "./fixtures/limits";
 
 // Decision 0296: what the agent follows up on by itself isn't a task: no card, no list, no word unless the person needs it, and never at the computer while they use it (QFU-01–QFU-28).
 const alone = { browser: false, name: "follow-ups" };
@@ -243,7 +243,7 @@ test("QFU-05b a touch between two steps, or a device that has just let go of the
 test("QFU-06 it speaks once when the person needs to know, says nothing when they don't, and is over either way", async () => {
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f), mac = await macApp(f), pushed = notices(f);
-    const said = async () => items(await view(f, chat)).map(item => item.text).filter(text => typeof text === "string" && text.includes("export is ready"));
+    const said = async () => read(await view(f, chat)).filter(text => text.includes("export is ready"));
     const [quiet, told] = (await ask(f, model, chat, [start({ name: "Seen already", where: { other: "The exports" } }), start({ name: "Needed", lookFor: "In the Terminal window Export, the export asks for nothing more" })])).map(result => parsed(result).id as string);
     // Saying it's over without having looked is a guess.
     const guess = looks(model, [finish(true, "It must be done by now.")]);
@@ -383,14 +383,14 @@ test("QFU-13 its last step shows no card either: what needs the person's approva
     };
     await run(f, id);
     const cards: string[] = [];
-    await f.until(async () => { const card = (await view(f, chat)).pendingPrompt; if (card) cards.push(card.prompt); return (await ownOf(f, id)).state === "completed" || cards.length > 0; }, value => value);
+    await f.until(async () => { const card = waitingCard(await view(f, chat)); if (card) cards.push(card.prompt); return (await ownOf(f, id)).state === "completed" || cards.length > 0; }, value => value);
     expect(cards).toEqual([]);
     expect([results[2], results[5], results[6]].map(result => result?.includes("shows no card"))).toEqual([true, true, true]);
     expect([results[7], results[8]].map(result => result?.includes("Only the user can have this deleted"))).toEqual([true, true]);
     expect([(await lists(f)).schedules.map(row => row.name), (await f.json<any>("/api/watches")).watches.length]).toEqual([["Morning look"], 1]);
     expect(mac.did("act")).toEqual([]);
     expect((await f.json<any>("/api/todos")).todos).toHaveLength(1);
-    expect(items(await view(f, chat)).filter(item => item.text === reply)).toHaveLength(1);
+    expect(read(await view(f, chat)).filter(text => text === reply)).toHaveLength(1);
     await f.until(async () => pushed.length, value => value > 0);
     expect(pushed.map(notice => notice.body)).toEqual([reply]);
     const kept = (await f.json<any>("/api/approvals/history")).records as { action: string; decision: string }[];
@@ -566,7 +566,7 @@ test("QFU-18 a line the assistant wrote is shown once, as the person asks for it
       mac.idle = 600;
       await run(f, id);
       await f.until(async () => {
-        const card = (await view(f, chat)).pendingPrompt as { id: string; prompt: string; options: string[] } | null | undefined;
+        const card = waitingCard(await view(f, chat));
         if (card) { cards.push(card); await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Deny" }); }
         return (await lists(f) as unknown as { schedules: Own[] }).schedules.find(row => row.id === id)!.state;
       }, state => !["active", "running"].includes(state));
@@ -618,7 +618,7 @@ test("QFU-19 what happened is told once, even when the last step wanted the scre
     expect(await f.until(() => ownOf(f, id), row => !row.watching && row.lastOutcome !== null)).toMatchObject({ watching: false, lastOutcome: "met" });
     expect(seen.results[0]).toContain("using");
     expect([seen.looks, seen.finals]).toEqual([1, 1]);
-    expect(JSON.stringify((await view(f, chat)).messages).split(news)).toHaveLength(2);
+    expect(read(await view(f, chat)).filter(text => text === news)).toHaveLength(1);
     expect((await f.api(`/api/schedules/${id}/run`, "POST")).status).toBe(409);
     // A step of its own that was refused isn't tried again either: it has said what is left, and they can tell it to go on.
     const other = await newChat(f), next = parsed((await ask(f, model, other, [start({ name: "Another export" })]))[0]!).id as string, again = happened(model, [{ name: "ox_computer_open_app", args: { app: "Terminal" } }], news);
@@ -730,7 +730,7 @@ test("QFU-23 a wait the person asked for reads behind their work; what needs the
     await run(f, id);
     expect(await f.until(row, value => value.state === "completed")).toMatchObject({ lastOutcome: "met", runs: [{ result: "met", note: "The export has finished." }, {}, {}, {}, {}] });
     expect(mac.did("open_app", "observe")).toHaveLength(2);
-    expect(lines(await view(f, chat))).toEqual([]);
+    expect([notes(await view(f, chat)), read(await view(f, chat)).at(-1)]).toEqual([[], "It's ready."]);
   }, desk, alone);
 }, 90_000);
 
@@ -775,7 +775,8 @@ test("QFU-25 a last step stopped in the chat isn't tried again by itself: the pe
       await Bun.sleep(2_500);
       expect(mac.commands.slice(from).filter(command => command.op === "act")).toEqual([]);
     }
-  }, desk, alone);
+    // Beside the chat its Stop is only for what the person asked for there (decision 0307, BG-01).
+  }, { ...desk, OPENOX_BACKGROUND_AGENT: "0" }, alone);
 }, 90_000);
 
 test("QFU-26 a last step nobody named word for word doesn't take the Mac from someone who is using it: it says so once, goes on once they have left, and its card is still there when they come back", async () => {
@@ -795,29 +796,32 @@ test("QFU-26 a last step nobody named word for word doesn't take the Mac from so
     mac.idle = 0; mac.text = "The export has finished.";
     const id = parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name: "The export", prompt: "Tell Ann in Messages that the export is done.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "In the Terminal window Export, the export has finished", where: { app: "Terminal", named: "Export" } } }]))[0]!).id as string;
     await run(f, id);
-    const told = async () => JSON.stringify((await view(f, chat)).messages).split(news).length - 1;
-    expect(await f.until(told, count => count > 0)).toBe(1);
+    // What it wrote then isn't the end of it, so they hear from OpenOx that it happened and what it waits for.
+    const told = async () => { const shown = await view(f, chat); return [...lines(shown).map(line => [line.kind, line.reason, line.summary]), ...read(shown).filter(text => text === news)]; };
+    const once = [["blocked", "inUse", "It happened: READY. I’ll do the last step once nobody is using the computer."]];
+    expect(await f.until(told, value => value.length > 0)).toEqual(once);
     expect(refused).toContain("Someone is using");
     mac.text = "ann@mac ~ % ";
     await f.until(async () => (await lists(f) as unknown as { schedules: Own[] }).schedules.find(row => row.id === id)!.state, value => value === "active");
     await run(f, id);
     await Bun.sleep(3_000);
-    expect([await told(), mac.did("open_app", "act"), lines(await view(f, chat))]).toEqual([1, [], []]);
+    expect([await told(), mac.did("open_app", "act")]).toEqual([once, []]);
     mac.idle = 600; left = true;
-    const card = (await f.until(() => view(f, chat), value => !!value.pendingPrompt)).pendingPrompt;
+    const card = waitingCard(await f.until(() => view(f, chat), value => !!waitingCard(value)))!;
     expect(card?.prompt).toContain("Send \"The export is done\" to Ann");
     // They are back, and it is for them to answer. What they typed there meanwhile isn't what the card said, so it isn't sent: it looks again and asks again.
     mac.idle = 0; mac.send({ type: "local-input" }); mac.draft = "Half a message to someone else";
     await Bun.sleep(1_000);
-    expect((await view(f, chat)).pendingPrompt?.id).toBe(card.id);
+    expect(waitingCard(await view(f, chat))?.id).toBe(card.id);
     await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Approve once" });
-    const again = (await f.until(() => view(f, chat), value => !!value.pendingPrompt && value.pendingPrompt.id !== card.id)).pendingPrompt;
+    const again = waitingCard(await f.until(() => view(f, chat), value => ![undefined, card.id].includes(waitingCard(value)?.id)))!;
     expect(mac.did("act").map(command => command.text ?? command.key)).toEqual(["The export is done", "The export is done"]);
     // Only the mouse was used now.
     mac.send({ type: "local-input" });
     await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: again.id, answer: "Approve once" });
     expect(await f.until(async () => (await lists(f) as unknown as { schedules: Own[] }).schedules.find(row => row.id === id)!.state, value => value === "completed")).toBe("completed");
     expect(mac.did("act").map(command => command.text ?? command.key)).toEqual(["The export is done", "The export is done", "Enter"]);
+    expect(read(await view(f, chat)).at(-1)).toBe("I told Ann.");
   }, desk, alone);
 }, 90_000);
 
@@ -863,21 +867,22 @@ test("QFU-27 a last step nobody named word for word: a refused step is still to 
     let seen = 0;
     mac.before = () => { if (mac.commands.at(-1)!.op === "look" && ++seen === 2) setTimeout(() => mac.status(true, false), 20); };
     const opened = mac.did("open_app").length, locked = await tried([open], 600);
-    expect((await f.until(() => view(f, locked.chat), value => !!value.pendingPrompt)).pendingPrompt?.prompt).toContain("Unlock");
+    expect(waitingCard(await f.until(() => view(f, locked.chat), value => !!waitingCard(value)))?.prompt).toContain("Unlock");
     mac.before = undefined;
     mac.idle = 0; mac.send({ type: "local-input" }); mac.status(false, false);
-    await f.until(() => view(f, locked.chat), value => !value.pendingPrompt && !value.busy);
+    await f.until(() => view(f, locked.chat), value => !waitingCard(value) && !value.busy);
     await Bun.sleep(500);
     expect([mac.did("open_app").length, await state(locked.id)]).not.toContain("completed");
     expect(mac.did("open_app")).toHaveLength(opened);
     // They leave and lock it again: it has asked once, so it waits without a word until the Mac is both open and free.
     await f.until(() => state(locked.id), value => value === "active");
-    const before = finals;
+    const before = finals, heard = lines(await view(f, locked.chat)).map(line => [line.kind, line.reason]);
+    expect(heard).toEqual([["blocked", "inUse"]]);
     mac.idle = 600; mac.status(true, false);
     await f.until(async () => f.host.computer!.desktop.locked, value => value);
     await run(f, locked.id);
     await Bun.sleep(2_500);
-    expect([finals, (await view(f, locked.chat)).pendingPrompt ?? null, lines(await view(f, locked.chat))]).toEqual([before, null, []]);
+    expect([finals, waitingCard(await view(f, locked.chat)) ?? null, lines(await view(f, locked.chat)).map(line => [line.kind, line.reason])]).toEqual([before, null, heard]);
     mac.status(false, false);
     expect(await f.until(() => state(locked.id), value => value === "completed")).toBe("completed");
     expect(mac.did("open_app")).toHaveLength(opened + 1);

@@ -92,6 +92,9 @@ struct WorkspaceFollowUpDetail: View {
                         VStack(alignment: .leading, spacing: 2) {
                             let words = look.words(ui)
                             (Text(verbatim: words.label ?? "").fontWeight(.semibold) + Text(verbatim: words.text)).font(.callout).fixedSize(horizontal: false, vertical: true)
+                            if let heard = ui.heard(said: look.said, told: look.told, note: look.note, result: look.result) {
+                                Text(verbatim: heard).font(.callout).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+                            }
                             Text(verbatim: look.time(ui)).font(.caption).foregroundStyle(Theme.secondaryText)
                         }.accessibilityElement(children: .combine)
                     }

@@ -113,8 +113,9 @@ export const Schemas = {
   ConversationSnapshot: object("ConversationSnapshot", {
     id: S(), model: R("ProviderModel"), systemPrompt: S(), renderedSystemPrompt: S(), soul: S(), memory: S(),
     tools: A(R("ConversationTool")), messages: A(R("Message")), blocks: A(R("Block")),
-    isBusy: optional(B()), pendingPrompt: optional(R("PendingConversationPrompt")),
+    isBusy: optional(B()), pendingPrompt: optional(R("PendingConversationPrompt")), background: optional(A(R("BackgroundConversationPrompt"))),
   }),
+  BackgroundConversationPrompt: object("BackgroundConversationPrompt", { name: S(), prompt: R("PendingConversationPrompt") }),
   PendingConversationPrompt: object("PendingConversationPrompt", {
     id: S(), prompt: S(), options: A(S()), allowsCustomAnswer: B(), requiresApp: B(), fields: optional(A(R("PendingConversationPromptField"))),
   }),

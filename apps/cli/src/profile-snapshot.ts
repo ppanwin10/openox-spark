@@ -1,5 +1,7 @@
 export type ToolDeclaration = { name: string; description: string; parameters: unknown };
 
+type PendingPrompt = { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; fields?: { name: string; label: string }[] };
+
 export type ConversationSnapshot = {
   id: string;
   model: { id: string; maxTokens: number; maxContext: number };
@@ -11,7 +13,8 @@ export type ConversationSnapshot = {
   messages: unknown[];
   blocks: unknown[];
   isBusy?: boolean;
-  pendingPrompt?: { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; fields?: { name: string; label: string }[] };
+  pendingPrompt?: PendingPrompt;
+  background?: { name: string; prompt: PendingPrompt }[];
 };
 
 export type ModelEntry = { id: string; displayName: string; maxTokens: number; maxContext: number };

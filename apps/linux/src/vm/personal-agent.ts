@@ -151,7 +151,7 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
   };
   const write = async (call: FunctionCall, title: string, operation: () => Promise<unknown>, proposal?: unknown) => {
     const job = FollowThroughRuns.for(context.paths.state).get(call.conversationId)?.task;
-    if (planning && !job && (await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot save persistent plans or preferences.");
+    if (planning && !job && (await call.profile.summary(call.chat)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot save persistent plans or preferences.");
     const disclosure = planning ? reminderDisclosure(proposal) : undefined;
     await approvals.require(call, { action: call.name, title, ...(disclosure ? { disclosure } : {}) });
     call.signal.throwIfAborted();
@@ -197,7 +197,7 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
         if (!requestID) throw new OxError("invalid_state", "This Todo creation has no Host request identity.");
         const value = planned(input(call));
         const job = FollowThroughRuns.for(context.paths.state).get(call.conversationId)?.task;
-        const source = job ? job.schedule.conversationId : call.conversationId;
+        const source = job ? job.schedule.conversationId : call.chat;
         return write(call, "Create a Todo", () => store().create(value, requestID, planning && source !== null ? { conversationId: source } : undefined,
           job ? { verify: () => { call.signal.throwIfAborted(); job.check(); } } : {}), value);
       },

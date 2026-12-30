@@ -50,7 +50,7 @@ export async function downloadText(call: FunctionCall, context: VMContext) {
   }
   const base = webFilename(response.url, "text/plain").replace(/^\.+/, "");
   const name = /\.txt$/i.test(base) ? base : `${base}.txt`;
-  const path = `conversations/${call.conversationId}/downloads/${crypto.randomUUID()}/${name}`;
+  const path = `conversations/${call.chat}/downloads/${crypto.randomUUID()}/${name}`;
   await approvals.guard(call);
   const stored = await call.profile.writeFile(path, response.data);
   await call.update({ path: stored.path });

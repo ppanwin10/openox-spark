@@ -319,7 +319,7 @@ function projectSnapshot(snapshot: ConversationSnapshot | null, sections: Set<st
     ...(sections.has("tools") ? { tools: snapshot.tools } : {}),
     ...(sections.has("messages") ? { messages: snapshot.messages } : {}),
     ...(sections.has("blocks") ? { blocks: snapshot.blocks } : {}),
-    ...(sections.has("pending") ? { isBusy: snapshot.isBusy, pendingPrompt: snapshot.pendingPrompt ?? null } : {}),
+    ...(sections.has("pending") ? { isBusy: snapshot.isBusy, pendingPrompt: snapshot.pendingPrompt ?? null, ...(snapshot.background ? { background: snapshot.background } : {}) } : {}),
   };
 }
 
@@ -357,16 +357,18 @@ function printSnapshot(snapshot: ConversationSnapshot, options: ConversationOpti
   console.log(`${terminalText("Model", [C.sky])}      ${snapshot.model.id}`);
   console.log(`${terminalText("Context", [C.sky])}    system ${formatTokenCount(usage.system)} · tools ${formatTokenCount(usage.tools)} · messages ${formatTokenCount(usage.messages)} · ${formatTokenCount(usage.input)}/${formatTokenCount(usage.maximumContext)} (${percentage}%) · ${cache}`);
   if (show("pending")) {
-    const prompt = snapshot.pendingPrompt;
+    const waiting = [...snapshot.pendingPrompt ? [{ name: undefined, prompt: snapshot.pendingPrompt }] : [], ...snapshot.background ?? []];
     console.log(`\n${terminalText("PENDING PROMPT", [C.sky])}`);
-    if (prompt) {
+    for (const { name, prompt } of waiting) {
+      if (name !== undefined) console.log(`  Background task: ${name}`);
       console.log(`  ${prompt.id}  ${prompt.prompt}`);
       if (prompt.fields) console.log(`  Fields: ${prompt.fields.map(field => `${field.name} (${field.label})`).join(", ")}`);
       else console.log(`  Options: ${prompt.options.join(" | ")}`);
       if (prompt.requiresApp) console.log("  Complete this form in Ox.");
       else if (prompt.fields) console.log("  Answer with a JSON object of the field names.");
       else console.log(`  Custom answer: ${prompt.allowsCustomAnswer ? "allowed" : "not allowed"}`);
-    } else console.log("  (none)");
+    }
+    if (!waiting.length) console.log("  (none)");
   }
   if (show("system")) {
     console.log(`\n${terminalText("SYSTEM PROMPT", [C.sky])}`);

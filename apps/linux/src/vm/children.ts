@@ -54,7 +54,7 @@ export function childrenHandlers(context: VMContext, ids: Ids, unattended: (call
   const childOf = async (call: FunctionCall, value: string, action: string) => {
     const number = ids.number(value);
     const summary = number === undefined ? undefined : await call.profile.summary(number).catch(() => undefined);
-    if (!summary || summary.parent !== call.conversationId) {
+    if (!summary || summary.parent !== call.chat) {
       throw new OxError("not_found", `${action}: ${value} is not a child of this chat.`, "Use an id from ox.conversation.start or ox.conversation.children.");
     }
     return summary;
@@ -72,9 +72,12 @@ export function childrenHandlers(context: VMContext, ids: Ids, unattended: (call
   const working = async (profile: LinuxProfile, id: number) => {
     for (const deadline = Date.now() + limits.started; Date.now() < deadline && !profile.busy(id);) await Bun.sleep(10);
   };
+  /** Decision 0307: which hidden chat asked for a child, where one did. The child is the chat's all the same. */
+  const from = new Map<number, number>();
+  const begun = (call: FunctionCall, child: number) => { if (call.chat === call.conversationId) from.delete(child); else from.set(child, call.conversationId); };
   /** Three children working at once is the most, counted over every child of this chat (the list shows only the newest 50) and by a start and a send alike. */
   const capacity = async (call: FunctionCall, action: string) => {
-    if ((await call.profile.workingChildren(call.conversationId)).length >= limits.running) {
+    if ((await call.profile.workingChildren(call.chat)).length >= limits.running) {
       throw new OxError("delegation_limit", `${action}: at most ${limits.running} child chats can work at once.`, "Wait for one with ox.conversation.wait, or stop it with ox.conversation.stop.");
     }
   };
@@ -82,7 +85,7 @@ export function childrenHandlers(context: VMContext, ids: Ids, unattended: (call
   return {
     /** Before a chat starts a child: a child or a temporary chat cannot, and three at a time is the most. */
     async admit(call: FunctionCall) {
-      const caller = await call.profile.summary(call.conversationId).catch(() => undefined);
+      const caller = await call.profile.summary(call.chat).catch(() => undefined);
       if (!caller || caller.temporary) throw unavailable("a temporary chat can't start chats.", "Do the work in this chat.");
       if (caller.parent !== undefined) throw unavailable("a child chat can't start another chat.", "Do the work in this chat.");
       await capacity(call, "ox.conversation.start");
@@ -96,7 +99,7 @@ export function childrenHandlers(context: VMContext, ids: Ids, unattended: (call
         const { id: value, text } = call.args as { id: string; text: string };
         const child = await childOf(call, value, "ox.conversation.send");
         if (!text.trim()) throw new OxError("invalid_argument", "ox.conversation.send: text must not be empty.", "Write the message to send.");
-        return alone(call.conversationId, async () => {
+        return alone(call.chat, async () => {
           if (call.profile.busy(child.id) || call.profile.pendingPrompt(child.id)) {
             throw new OxError("conflict", "ox.conversation.send: the child is still working.", "Wait for it with ox.conversation.wait, or stop it with ox.conversation.stop.");
           }
@@ -104,6 +107,7 @@ export function childrenHandlers(context: VMContext, ids: Ids, unattended: (call
           // The person may stop this chat while the send waited its turn or counted the places: nothing starts after that.
           call.signal.throwIfAborted();
           context.logs.info("conversation", `send caller=${call.conversationId} target=${child.id}`);
+          begun(call, child.id);
           context.submit(child.id, text).then(result => {
             if (result.outcome === "failed") context.logs.warning("conversation", `run failed conversation=${child.id}: ${result.error}`);
           }, error => context.logs.error("conversation", `run error conversation=${child.id}: ${error instanceof Error ? error.message : String(error)}`));
@@ -136,16 +140,18 @@ export function childrenHandlers(context: VMContext, ids: Ids, unattended: (call
       },
       "ox.conversation.children": async (call: FunctionCall) => {
         await attended(call);
-        const family = await call.profile.childrenOf(call.conversationId);
+        const family = await call.profile.childrenOf(call.chat);
         const children: Snapshot[] = [];
         for (const child of family) children.push(await snapshot(call.profile, child, false));
         return { children };
       },
     },
-    /** The person stopped this chat: its working children stop with it, however many there are. */
+    begun,
+    /** The person stopped this chat: its working children stop with it, however many there are. Decision 0307: not those that work beside the chat has asked; they stop with that work (`id` is its hidden chat). */
     async stopped(id: number) {
-      const profile = context.profile();
-      await Promise.all((await profile.workingChildren(id).catch(() => [])).map(child => halt(profile, child).catch(() => false)));
+      const profile = context.profile(), beside = [...from].filter(([, worker]) => worker === id).map(([child]) => child);
+      const mine = beside.length ? beside.filter(child => profile.busy(child)) : (await profile.workingChildren(id).catch(() => [])).filter(child => !from.has(child));
+      await Promise.all(mine.map(child => halt(profile, child).catch(() => false)));
     },
     /** An edited message run again made `to` the chat that replaces `from`: it takes over the children. */
     async replaced(from: number, to: number) { await context.profile().reparent(from, to); },

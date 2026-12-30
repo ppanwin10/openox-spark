@@ -544,6 +544,7 @@ extension WorkspaceClient.Chat {
         if index.clearStatus, let pendingPrompt, !busy || pendingPrompt.handedOff != true {
             return (ui("Waiting for you"), nil)
         }
+        if index.clearStatus, !busy, background?.isEmpty == false { return (ui("Waiting for you"), nil) }
         guard busy else { return nil }
         let start = index.clearStatus && index.runSignals ? runStartedAt.map { Date(timeIntervalSince1970: Double($0) / 1000) } : nil
         for block in blocks.reversed() {
@@ -627,8 +628,15 @@ extension WorkspaceClient.Chat {
         return WorkspaceClient.TurnChoice(review: offer.review, entry: entry, source: ref.source)
     }
 
-    nonisolated var decision: WorkspaceClient.Block? {
-        guard let pending = pendingPrompt, !pending.id.isEmpty, !pending.requiresApp,
+    nonisolated var decision: WorkspaceClient.Block? { Self.decision(pendingPrompt, in: blocks) }
+
+    /// The card with this question: the chat's own, or one of the work beside it.
+    nonisolated func decision(about prompt: Prompt) -> WorkspaceClient.Block? {
+        pendingPrompt == prompt ? decision : background?.first { $0.prompt == prompt }?.decision
+    }
+
+    nonisolated fileprivate static func decision(_ prompt: Prompt?, in blocks: [WorkspaceClient.Block]) -> WorkspaceClient.Block? {
+        guard let pending = prompt, !pending.id.isEmpty, !pending.requiresApp,
               pending.secure != true, pending.handedOff != true,
               let block = blocks.last(where: { $0.kind.promptId == pending.id }) else { return nil }
         let kind = block.kind
@@ -721,4 +729,8 @@ extension WorkspaceClient {
         struct Reply: Decodable { let ended: Int }
         let _: Reply = try await write("DELETE", "approvals/allowed?action=\(ComputerAPI.segment(action))", [String: String]())
     }
+}
+
+extension WorkspaceClient.Chat.Beside {
+    nonisolated var decision: WorkspaceClient.Block? { WorkspaceClient.Chat.decision(prompt, in: [block]) }
 }

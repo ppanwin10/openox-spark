@@ -131,8 +131,13 @@ const browserTask = (live: LivePage) => live.conversationId !== undefined && liv
 async function taskState(host: Host, live: LivePage) {
   const { id, conversationId, label, title, url } = await host.browser.state(live);
   const site = URL.canParse(url) ? new URL(url).host.replace(/^www\./, "") : "";
-  return { id, conversationId, label, title, site, readOnly: live.owner.endsWith("#reading") };
+  return { id, ...placeOf(host, conversationId), label, title, site, readOnly: live.owner.endsWith("#reading") };
 }
+/** Decision 0307: a page of work beside a chat is listed as that chat's, as its hidden one is nothing to go to. */
+const homeOf = <T extends number | null | undefined>(host: Host, chat: T) => (typeof chat === "number" ? host.profile.homeOf(chat) : chat) as T;
+/** `beside`: the background works there, and not the answer in that chat. */
+const placeOf = <T extends number | null | undefined>(host: Host, chat: T) => { const home = homeOf(host, chat); return { conversationId: home, ...home === chat ? {} : { beside: true as const } }; };
+const stateOf = async (host: Host, live: LivePage) => { const state = await host.browser.state(live); return { ...state, ...placeOf(host, state.conversationId) }; };
 
 function checkTaskRequest(host: Host, request: Request, url: URL, parts: string[]) {
   if (!nativeBrowserTasksEnabled() || url.searchParams.getAll("native").join() !== "1" || parts.length > 2 ||
@@ -149,7 +154,7 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
     const conversation = url.searchParams.get("conversation");
     const pages = host.browser.list().filter(page => conversation === null || String(page.conversationId) === conversation);
     if (native) return json({ pages: await Promise.all(pages.filter(browserTask).map(page => taskState(host, page))) });
-    return json({ pages: await Promise.all(pages.map(page => host.browser.state(page))) });
+    return json({ pages: await Promise.all(pages.map(page => stateOf(host, page))) });
   }
   if (!id && request.method === "POST" && multiBrowserEnabled()) {
     const body = await payload<{ conversation?: unknown; url?: unknown }>(request);
@@ -172,7 +177,7 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
   }
   if (native) {
     if (!browserTask(live)) throw new HTTPError(403, "Only browser tasks are available here.");
-    if (url.searchParams.getAll("conversation").join() !== String(live.conversationId)) throw new HTTPError(409, "This browser belongs to another chat.");
+    if (url.searchParams.getAll("conversation").join() !== String(homeOf(host, live.conversationId))) throw new HTTPError(409, "This browser belongs to another chat.");
   }
   if (!action && request.method === "DELETE" && multiBrowserEnabled()) {
     if (!browserOwner.test(live.owner)) throw new HTTPError(403, "Only browsers can be closed here");
@@ -197,7 +202,7 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
       return json({ page, related: related.filter((item, i) => host.browser.find(item.id) === group[i]) });
     }
     if (native) return json({ page: await taskState(host, live) });
-    return json({ page: await host.browser.state(live), related: await Promise.all(host.browser.related(live.id).map(page => host.browser.state(page))) });
+    return json({ page: await stateOf(host, live), related: await Promise.all(host.browser.related(live.id).map(page => stateOf(host, page))) });
   }
   if (action === "stream" && request.method === "GET") return stream(host, request, url, live);
   if (action === "snapshot" && request.method === "GET") {

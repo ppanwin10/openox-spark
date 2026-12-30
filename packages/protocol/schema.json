@@ -1351,6 +1351,28 @@
         },
         "pendingPrompt": {
           "$ref": "#/definitions/PendingConversationPrompt"
+        },
+        "background": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BackgroundConversationPrompt"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "BackgroundConversationPrompt": {
+      "type": "object",
+      "required": [
+        "name",
+        "prompt"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "prompt": {
+          "$ref": "#/definitions/PendingConversationPrompt"
         }
       },
       "additionalProperties": true

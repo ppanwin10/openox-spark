@@ -10,7 +10,7 @@ struct Feel {
     struct Input: Decodable {
         let origin: URL
         let cookie, latestRelease: String
-        let first, chat, waiting: Int
+        let first, chat, waiting, beside: Int
         let shots: String?
     }
     struct Facts: Encodable {
@@ -22,6 +22,7 @@ struct Feel {
         var others: [[String]] = []
         var log: [String] = []
         var header: [Double] = []
+        var beside: [String] = []
     }
     struct Failure: Error { let line: Int }
 
@@ -193,6 +194,29 @@ struct Feel {
             let place = list.convert(list.bounds, to: content), top = content.isFlipped ? place.minY : content.bounds.height - place.maxY
             facts.header.append(contentsOf: [Double(top), Double(list.contentInsets.top)])
         }
+        // Decision 0307 (BG-34): a card of work beside the chat stands at its end under the name of its task, and the chat is free. Its answer goes to that work.
+        session.select(.side(input.beside))
+        try await until { session.chat?.summary.id == input.beside && session.chat?.background?.isEmpty == false }
+        guard let free = session.chat, let card = free.background?.first, card.decision != nil, let index = session.index else { throw Failure(line: #line) }
+        for (name, dark) in [("light", false), ("dark", true)] {
+            let shown = mount(WorkspaceBesideCard(session: session, chat: free, card: card) { EmptyView() }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(Color.workspaceBackground).workspaceLanguage(ui), in: aside, size: NSSize(width: 390, height: 260), dark: dark)
+            try await capture(shown, "native-beside-card-\(name)")
+        }
+        let whole = mount(RootView(), in: window, size: NSSize(width: 1100, height: 700))
+        try await Task.sleep(for: .milliseconds(900))
+        try await capture(whole, "native-beside-chat")
+        facts.beside = [card.name] + answers(card.prompt.options, ui) + [free.presence(in: index, ui: ui)?.label ?? "-", free.pendingPrompt == nil && !free.busy ? "free" : "held"]
+        // What is typed there outlives the card, which is drawn anew as the chat goes on. Its notice counts as read with the card, not with the reply above it.
+        session.typedAnswers[card.prompt.id] = "Photos"
+        _ = mount(WorkspaceDecisionCard(session: session, chat: free, prompt: card.prompt, block: card.block).workspaceLanguage(ui), in: aside, size: NSSize(width: 390, height: 260))
+        facts.beside.append(session.typedAnswers[card.prompt.id] ?? "-")
+        let update = #"{"nativeUpdates":{"connection":"mac","device":"mac","epoch":0},"conversationId":\#(input.beside),"unreadCount":1,"limit":100,"available":true,"ids":["n1"]}"#
+        facts.beside.append((try? JSONDecoder().decode(WorkspaceClient.ChatSnapshot.self, from: Data(update.utf8)).presented(in: free).latest) == card.id ? "card" : "reply")
+        await session.respond(to: free, option: "Approve", prompt: card.prompt)
+        facts.beside.append(session.typedAnswers[card.prompt.id] ?? "-")
+        try await until { session.chat?.background == nil && session.chat?.requests.flatMap(\.body).contains { $0.note?.kind == "finished" } == true }
+        facts.beside.append(session.chat?.requests.flatMap(\.body).last { $0.note?.kind == "finished" }?.message(ui) ?? "-")
         window.contentView = nil
         aside.contentView = nil
         aside.orderOut(nil)

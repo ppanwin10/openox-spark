@@ -12,7 +12,10 @@ export const lastUser = (request: { messages: Wire[] }) => textOf(request.messag
 export const sinceUser = (request: { messages: Wire[] }) => request.messages.slice(request.messages.findLastIndex(message => message.role === "user") + 1).filter(message => message.role === "tool");
 export const say = (text: string) => new Response(`data: ${JSON.stringify({ id: "said", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] })}\n\n`
   + `data: ${JSON.stringify({ id: "said", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
-export const parsed = (text: string) => { try { return JSON.parse(text) as Record<string, any>; } catch { return { error: text } as Record<string, any>; } };
+/** What a message asks for, without what work beside a chat is told of that chat (decision 0307). */
+export const withoutChat = (text: string) => text.replace(/<chat>[\s\S]*?<\/chat>/g, "");
+/** What a tool gave back. A note from OpenOx may follow it (decision 0302). */
+export const parsed = (text: string) => { try { return JSON.parse(text.slice(0, text.lastIndexOf("}") + 1)) as Record<string, any>; } catch { return { error: text } as Record<string, any>; } };
 
 /** `detail`: what is folded on the card. `zh`: its words in Chinese, where the Host gives them. */
 export type Card = { title: string; prompt: string; options: string[]; detail?: string; zh?: string };

@@ -76,7 +76,8 @@ type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since
   frame(frame: Frame): void; notice(event: string, data: unknown): void; end(reason: EndReason): void };
 /** `device` (decision 0092): the device that took control, still named once it has let go. `locked` (decision 0306): OpenOx had it unlocked, and has locked it for whoever touched it. */
 type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control"; device?: string; locked?: true } | { kind: "stopped"; by: "mac" | "off" | "person" };
-export type ChatLabel = { chat: string; mainChat: boolean };
+/** `home` (decision 0307): the chat that a hidden one works for, which is where its steps lead. */
+export type ChatLabel = { chat: string; mainChat: boolean; home?: number };
 export interface AgentTask extends ChatLabel { readonly conversation: number; readonly stopped: AbortSignal; state: AgentState; asking: number; quietUntil: number;
   /** Decision 0306: when the agent last began or went on with a step here, since when the person has been asked something, and whether that card goes by itself in a minute and needs the screen as it is. */ usedAt: number; askedAt?: number; brief?: boolean;
   /** Decision 0306: the person has had the card about the Mac that was locked under the agent's hands. */ told?: boolean;
@@ -538,7 +539,7 @@ export class Computer {
     if (this.unlockedByOx) this.openedFor = chat;
     if (this.task) {
       this.task.usedAt = Date.now();
-      if (this.task.chat !== label.chat || this.task.mainChat !== label.mainChat) {
+      if (this.task.chat !== label.chat || this.task.mainChat !== label.mainChat || this.task.home !== label.home) {
         Object.assign(this.task, label);
         this.sync();
         this.agentChanged();
@@ -630,7 +631,7 @@ export class Computer {
   recordAgent(conversation: number, app: AgentApp | null, action: string, label?: ChatLabel) {
     const task = label ?? (this.task?.conversation === conversation ? this.task : this.stoppedChats.get(conversation));
     if (!task) return;
-    this.actions.push({ at: new Date().toISOString(), conversation, ...labelOf(task), app: app && { name: app.name, bundleID: app.bundleID }, action });
+    this.actions.push({ at: new Date().toISOString(), conversation: task.home ?? conversation, ...labelOf(task), app: app && { name: app.name, bundleID: app.bundleID }, action });
     if (this.actions.length > 50) this.actions.shift();
     this.agentChanged();
   }
@@ -700,7 +701,7 @@ export class Computer {
 
   private agentStatus(device: DeviceInfo) {
     return { name: this.host.hostID, enabled: this.agentEnabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
-      local: device.id === localDeviceID, task: this.task && { conversation: this.task.conversation, ...labelOf(this.task), state: this.task.state.kind, ...waitingOf(this.task) }, actions: [...this.actions].reverse(),
+      local: device.id === localDeviceID, task: this.task && { conversation: this.task.home ?? this.task.conversation, ...labelOf(this.task), state: this.task.state.kind, ...waitingOf(this.task) }, actions: [...this.actions].reverse(),
       ...macUnlockEnabled() ? { unlock: { saved: this.state.unlockSaved, choice: this.state.unlockSaved ? "saved" : this.host.settings.macUnlock ?? null } } : {},
       ...this.readsPlaces ? { terminalTabs: this.terminalTabs } : {} };
   }

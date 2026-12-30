@@ -4,7 +4,8 @@ import { t } from "./i18n";
 import { host, type Handoff } from "./prompts";
 import { bindPointer, framePoint, type Gesture, type MouseInput } from "./stage-input";
 
-type PageState = { id: string; owner: string; label: string; conversationId: number | null; url: string; title: string; viewport: { width: number; height: number } };
+type PageState = { id: string; owner: string; label: string; conversationId: number | null; url: string; title: string; viewport: { width: number; height: number };
+  /** Decision 0307: work beside that chat has it open. It is there for as long as that goes on, and the chat's Stop isn't for it. */ beside?: true };
 type Input = { type: "tap"; x: number; y: number } | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number } | { type: "text"; text: string }
   | MouseInput | { type: "key"; key: string } | { type: "back" } | { type: "forward" } | { type: "reload" } | { type: "touch"; events: Gesture[] } | { type: "navigate"; url: string };
 const coarse = matchMedia("(pointer: coarse)"), gestureLimit = 200;
@@ -63,6 +64,7 @@ class Viewer {
   private watching = false;
   private readOnly?: boolean;
   private conversationId: number | null = null;
+  private beside = false;
   private site = "";
   private tick?: ReturnType<typeof setInterval>;
   constructor(id: string, handoff?: Handoff, container: HTMLElement = document.body, focusPage = true, replace = false, options: ViewerOptions = {}) {
@@ -173,7 +175,7 @@ class Viewer {
         this.readOnly = page.owner.endsWith("#reading");
         if (this.readOnly) this.setControl(false);
       }
-      this.conversationId = page.conversationId ?? null; this.site = host(page.url);
+      this.conversationId = page.conversationId ?? null; this.beside = page.beside === true; this.site = host(page.url);
       if (this.muse) this.museState();
       else this.heading.replaceChildren(h("div", { className: "viewer-title" }, page.title || page.label), h("div", { className: "viewer-host" }, host(page.url)));
       const focused = checked && this.tabs.contains(document.activeElement) ? document.activeElement?.getAttribute("data-page") : null;
@@ -221,7 +223,7 @@ class Viewer {
     this.keys.hidden = true;
     this.root.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.value = ""; });
     this.readOnly = undefined;
-    this.conversationId = null;
+    this.conversationId = null; this.beside = false;
     this.site = "";
     this.image.hidden = true;
     delete this.stage.dataset.zoom;
@@ -337,7 +339,7 @@ class Viewer {
     const muse = this.muse;
     if (!muse || this.closed) return;
     const confirmed = !muse.checked || this.readOnly !== undefined;
-    const busy = this.conversationId !== null && muse.busy(this.conversationId), name = muse.agentName();
+    const busy = this.beside || this.conversationId !== null && muse.busy(this.conversationId), name = muse.agentName();
     this.heading.replaceChildren(h("div", { className: "viewer-title" }, this.watching ? t("browserPill") : t("viewerInControl")),
       ...this.watching && confirmed ? [h("div", { className: "viewer-host" }, [t(busy ? "browserPillWorking" : "viewerCompleted"), this.site].filter(Boolean).join(" · "))] : []);
     const bar = this.root.querySelector<HTMLElement>("[data-testid=viewer-banner]");
@@ -350,7 +352,7 @@ class Viewer {
       takeOver.disabled = !this.frame.width || this.gone;
     }
     const stop = this.root.querySelector<HTMLButtonElement>("[data-testid=viewer-stop]");
-    if (stop) stop.hidden = !busy;
+    if (stop) stop.hidden = !busy || this.beside;
   }
 
   private send(input: Input) {

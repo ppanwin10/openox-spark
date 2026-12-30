@@ -120,6 +120,7 @@ type Block = { id: string; createdAt: number; kind: Kind };
 type Prompt = { id: string; prompt: string; options: string[]; handedOff?: true };
 type View = { summary: Summary; blocks: Block[]; busy: boolean; pendingPrompt?: Prompt; follow: { label: string; message: string }[]; error: string | null; messageActions?: MessageActionsView; proactive?: ProactiveConversation;
   /** Decision 0302: the language of the person's messages, if they tell. */ language?: "zh" | "en";
+  /** Decision 0307: the cards of work beside this chat, by the name of its task. The chat goes on meanwhile. */ background?: { name: string; block: { id: string; kind: Kind } }[];
   /** Decision 0303 (gate on): the permissions to write without a card, in this chat and in every one. */
   allowed?: string[];
   modelIssue?: string; modelChanged?: boolean; queueTarget?: string;
@@ -432,7 +433,7 @@ function selectMessageReply(ref: MessageRef) {
 }
 /** Decision 0302: marks a message for a moment, once it is in view. */
 function flash(target: HTMLElement) {
-  const surface = target.querySelector<HTMLElement>(".bubble,.message-text") ?? target;
+  const surface = target.querySelector<HTMLElement>(".bubble,.message-text,.follow-note-text") ?? target;
   document.querySelector("[data-flash]")?.removeAttribute("data-flash");
   surface.setAttribute("data-flash", "");
   setTimeout(() => surface.removeAttribute("data-flash"), 1_800);
@@ -2698,9 +2699,9 @@ function connectEvents() {
     if (state.agent === "browsers") refreshMuseAgent();
 
     void refreshOpenPages().then(() => {
-      if (state.route.name !== "chat" || !state.view?.blocks.some(block => JSON.stringify(block.kind).includes('"page"'))) return;
+      if (state.route.name !== "chat" || ![...state.view?.blocks ?? [], ...(state.view?.background ?? []).map(card => card.block)].some(block => JSON.stringify(block.kind).includes('"page"'))) return;
       const pending = (element: HTMLElement) => element.matches("[data-testid=pending-page]") || !!element.querySelector("[data-testid=pending-page]");
-      for (const block of state.view.blocks) {
+      for (const block of state.view!.blocks) {
         const cached = blockCache.get(block.id);
         if (cached && JSON.stringify(block.kind).includes('"page"') && !pending(cached.element)) blockCache.delete(block.id);
       }
@@ -3344,7 +3345,7 @@ function drawPresence(view: View | null, offline: string) {
     }
   }
   // Decision 0076: a card the person hands back waits after the agent's turn has ended.
-  else if (clearStatus() && view?.pendingPrompt) label = t("statusWaitingForYou");
+  else if (clearStatus() && (view?.pendingPrompt || view?.background?.length)) label = t("statusWaitingForYou");
   const text = stageStatus.lastElementChild!;
   if (text.textContent !== label) text.textContent = label;
   if (stageStatus.hidden !== !label) stageStatus.hidden = !label;
@@ -5778,6 +5779,9 @@ function legacyMessageItems(target: MessageTarget, shareCancelled?: () => void):
         label: t("editMessage"), icon: "pencil" as const, testID: "edit-message", run: () => startEdit(entry, text),
       }] : [])];
   }
+  // Decision 0307: a message of the background is one by itself: it is no part of the reply before it, and there is no request of theirs to run again for it.
+  const beside = ((view.blocks[at]!.kind.items as Item[] | undefined) ?? []).find(item => item.source === target.ref.source)?.followThrough?.text;
+  if (beside) return replyMenuItems(view, undefined, beside, target.ref.source, target.ref.source, shareCancelled);
   const text = view.blocks.slice(first, last).flatMap(block => block.kind.type === "agentContent" && !block.kind.failure
     ? ((block.kind.items as Item[] | undefined) ?? []).flatMap(item => item.text ? [item.text] : []) : []).join("\n\n");
   return replyMenuItems(view, entry, text, String(at), target.ref.source, shareCancelled);
@@ -5979,6 +5983,13 @@ function renderConversation(initial = false) {
   });
   revealFrom = Number.POSITIVE_INFINITY;
   appendEventsBefore(Infinity);
+  // Decision 0307: at the end of all, so that it isn't lost above what they write meanwhile.
+  const beside = (view.background ?? []).map(({ name, block }) => {
+    const card = { ...block, id: `beside:${block.id}`, createdAt: 0 };
+    seen.add(card.id);
+    return cachedBlock(card, `${name}${JSON.stringify(block.kind)}`, () => h("section", { className: "beside-card", "data-testid": "background-card", "aria-label": t("besideTask", { name }) },
+      h("p", { className: "beside-from" }, icon("clock", 14), h("span", { dir: "auto" }, t("besideTask", { name }))), blockElement(card, resolve, true, false, false)));
+  });
   for (const key of [...blockCache.keys()]) if (!seen.has(key)) blockCache.delete(key);
   if (state.optimistic) {
     state.optimistic.element ??= state.optimistic.skill ? skillMessage(state.optimistic.skill, state.optimistic.files, resolve, true)
@@ -6004,6 +6015,7 @@ function renderConversation(initial = false) {
   if (view.error && !view.busy && !failedTurn) elements.push(museMode() ? h("div", { className: "turn agent failure" },
     runFailure(view.error, view.modelIssue, view.modelChanged ? "changed" : "current"))
     : h("div", { className: "turn agent failure", "data-testid": "run-error" }, h("p", {}, hostText(view.error))));
+  elements.push(...beside);
   if (spacer) elements.push(spacer);
   reconcile(transcriptRoot, elements);
   if (!pending) openingCard = undefined;
@@ -6748,7 +6760,7 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
       : item.progress !== undefined ? clearStatus() ? h("div", { className: "markdown", "data-testid": "progress" }, h("p", {}, item.progress))
         : h("div", { className: "progress-line", "data-testid": "progress" }, icon("spark", 14), h("span", {}, item.progress))
       : item.downloadedText && museMode() ? downloadedTextCard(item.downloadedText)
-      : item.followThrough ? followNote(item.followThrough)
+      : item.followThrough ? actionable ? h("div", { className: "message-part", "data-search-source": item.source! }, followNote(item.followThrough), messageControls(item.source!, messageActionHost)) : followNote(item.followThrough)
       : item.skills ? skillLine(item.skills)
       : item.skillNote ? skillNoteLine(item.skillNote)
       : item.phoneCard ? phoneCardItem(item.phoneCard, phoneCards)
@@ -6758,7 +6770,7 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
       : item.page ? pageItem(item.page, promptContext(pending)) : h("div");
     element.dataset.key = key;
     // Rich pages, like Muse: on phones a tap on the message shows its actions (desktop shows them on hover).
-    if (actionable && text) element.addEventListener("click", event => {
+    if (actionable && (text || item.followThrough)) element.addEventListener("click", event => {
       if (touch.matches && richPagesOn() && !(event.target as Element).closest("a, button, summary, input, [role=button]")) element.classList.toggle("show-actions");
     });
     if (item.ref && item.text && !live.has(item.ref) && revealFrom === 0) live.set(item.ref, { text: item.text, shown: 0, kind: "text" });

@@ -112,7 +112,8 @@ extension WorkspaceClient {
             let tasks = Set(proactiveIds ?? [])
             let active = Set(cards.filter(\.unread).map(\.id))
             let readable = !view.busy || view.decision != nil
-            let latest = view.pendingPrompt == nil ? view.requests.last?.body.last(where: { !$0.fromPerson && $0.message != nil })?.id : view.decision?.id
+            // A card of work beside the chat is the last thing there (decision 0307), so its notice is read once that has been seen.
+            let latest = view.pendingPrompt == nil ? view.background?.last?.id ?? view.requests.last?.body.last(where: { !$0.fromPerson && $0.message != nil })?.id : view.decision?.id
             return ChatDisplay(chat: conversationId, scope: nativeUpdates, cards: cards,
                                latest: readable && view.error == nil ? latest : nil,
                                results: ids.filter { !tasks.contains($0) && !active.contains($0) },

@@ -1,4 +1,4 @@
-import type { AppFileRequest, ConversationWatch, AttachedService, FileBackend, FileMount, FunctionCall, FunctionHandler, GoalTaskBinding, LinuxProfile, ModelChoice, ServiceKind, SpaceScheduleBinding, TransientImage } from "@openox/agent/linux";
+import type { AppFileRequest, BesideWork, ConversationWatch, AttachedService, FileBackend, FileMount, FunctionCall, FunctionHandler, GoalTaskBinding, LinuxProfile, ModelChoice, ServiceKind, SpaceScheduleBinding, TransientImage } from "@openox/agent/linux";
 import type { HostSettings } from "../config";
 import type { Logger } from "../logs";
 import type { PromptResponse, QuietGoalReport } from "@openox/agent/linux";
@@ -44,7 +44,7 @@ export interface VMContext {
   readonly commands?: CommandLog;
   profile(): LinuxProfile;
   submit(id: number, text: string, attachments?: string[], origin?: Parameters<LinuxProfile["send"]>[3], requestID?: string,
-    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string): ReturnType<LinuxProfile["send"]>;
+    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; unattended?: true; waits?: true; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string): ReturnType<LinuxProfile["send"]>;
   settings(): HostSettings;
   updateSettings(change: Partial<HostSettings>, verify?: () => void | Promise<void>): Promise<void>;
   defaultModel(): ModelChoice | undefined;
@@ -106,6 +106,8 @@ export interface VMContext {
   continueChat?(id: number, text: string, options: { title: string }): ReturnType<LinuxProfile["send"]>;
   /** Decision 0057: a message from the Host in a chat (a follow-through is blocked or ended); shown, not part of the model's context. `keepRead` (decision 0097): a chat that was read stays read. */
   chatNotice?(id: number, notice: Record<string, string | number>, options?: { keepRead?: boolean }): Promise<void>;
+  /** Decision 0307: work in a hidden chat was called off, so what it had asked chats of its own to do stops as well. */
+  conversationStopped?(id: number): Promise<void>;
   /** Decision 0082 (12b): on This iPhone, hands the app the pending reminders to schedule as local notifications; says whether notifications are allowed. */
   deviceReminders?(): Promise<"allowed" | "denied" | "unknown">;
   /** Decision 0085: on an away space's core, the computer it stands in for (null on This iPhone itself). */
@@ -179,6 +181,8 @@ export interface VMModule {
   transientImages?(conversationId: number): TransientImage[];
   hiddenFunctions?(conversation?: number): readonly string[];
   noCards?(conversationId: number): boolean;
+  /** Decision 0307: what the agent of a chat has to know of the work beside it. */
+  besideWork?(conversationId: number): BesideWork | undefined;
 }
 export type VMRoute = (request: Request, url: URL, parts: string[], owner?: string) => Promise<Response>;
 export type VMFactory = (context: VMContext) => VMModule | Promise<VMModule>;

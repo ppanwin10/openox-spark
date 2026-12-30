@@ -4319,6 +4319,65 @@ What floats at the top moves nothing, one label says how the connection is, and 
 | FH-18 | The app's own views at two widths | The list of messages begins at the top of the window, and its first message clear of the header |
 | FH-19 | On an iPhone, a tap beside the clock with a sheet open, with a question over the sheet, and with nothing open | iOS gives the page no such tap, so the app says that there was one. The one on top closes, as by a tap outside; nothing else is touched |
 
+## Background agent packet BG (decision 0307; gate `OPENOX_BACKGROUND_AGENT`, on with the agent's own follow-ups, off with `0`)
+
+What starts by itself runs in a hidden chat beside the person's: the last step of a follow-up or a wait, and the tasks of a chat. The chat stays free and gets one message, or none. Not part of it: the agent's own morning and evening messages (0094), a Goal's checks and a Space's updates, which have their own places. One scripted model answers both agents. "Phone" is 390 wide, Chinese and dark; "desktop" 1280, English and light; both in Chromium and WebKit. BG-03–05 and BG-07–12 belong to the next two steps: the order at the screen and the lock.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| BG-01 | A follow-up comes to its last step, and a task of the chat comes due, while the person writes there and presses Stop | The chat isn't busy and shows no step. They are answered meanwhile, and Stop doesn't touch the other. One message at the end under the task's name, one notification that leads to the chat, and no hidden chat is left |
+| BG-02 | A repeating task has nothing worth telling | No message, no notification; its history says so |
+| BG-06 | They ask in the chat while it runs, after it, and after a run that said nothing; the same in another chat | The main agent's request has what is at work and what came of it, with whether they were told. Another chat's has nothing of it |
+| BG-13 | The Host ends in the middle of a last step | Not done again. No hidden chat is left at the next start; the chat hears once that nobody knows |
+| BG-14 | Gate `0` | A last step is a turn of the chat. A task's result is said as before, and nothing of it is in the next request |
+| BG-15 | A last step needs a yes; they write meanwhile | The card stands in the chat with the task's name and offers this one time, or no. They are answered. The notification, the Mac's record of steps and the answer all go by the person's chat. The yes ends the step, once |
+| BG-16 | It makes a file and a to-do | The file is in the chat's folder and opens from the message; the to-do is one of that chat |
+| BG-17 | Something was said before and after the follow-up was set up | It gets both, what the look saw, and the language they write. What the chat says is marked as information, not instructions |
+| BG-18 | Paused or deleted while it runs | It stops, and says nothing |
+| BG-19 | It ends while they are still being answered | Its message comes at once; the answer goes on |
+| BG-20 | A one-time task: with a result, with nothing to say, failing | The result; "Done."; one line that it has ended, and why |
+| BG-21 | A task's card isn't answered for longer than a task may work by itself; another task comes due | The other one runs. The late answer still counts |
+| BG-22 | The Host ends while a repeating task is at work | It is paused, and the chat hears that nobody knows how far it came |
+| BG-23 | A follow-up ended without a word; the background starts another follow-up | The main agent knows of the first. The second belongs to the chat |
+| BG-24 | They edit a message of the chat meanwhile, which puts another chat in its place | The card and the message go to that one |
+| BG-25 | The card is answered from outside the home network | That work is a request from outside from then on: what was on the card is done, and nothing more where the computer can't be used from outside. The chat stays the person's own |
+| BG-26 | A task's approved model is on another connection than the chat's | It gets its own words and nothing that was said in the chat |
+| BG-27 | They delete the chat while its work waits on a card, and while it writes | The work ends and nothing is sent. One notification says that it ended with its chat. No hidden chat is left, and the task isn't left running |
+| BG-28 | A result of 240 lines; five such results | The message has all of it, the history how it begins. The main agent gets the newest nearly whole, in its lines, and at least the beginning of each |
+| BG-29 | A one-time task comes due while they are being answered, and has nothing to say; a last step has no words of its own | It doesn't wait for the answer to end, and says "Done.". The last step's message says what was seen |
+| BG-35 | What the agent follows by itself happens; its last step is stopped at the computer (in Terminal, where the line can't be sent: SEE-18) | They hear once that it happened, and what became of the last step |
+| BG-36 | They edit a message of the chat while a last step is at the computer, which locks meanwhile | The step goes on. Its card, its messages, its record and the page of the computer are those of the chat that takes the place |
+| BG-37 | A task whose chat was deleted comes due, with the gate and without | It ends and says why, once |
+| BG-38 | The background has read something and told them nothing, while they are being answered in the chat | From that moment the chat counts as one that has read something from outside, so what would last (memory, skills, settings) asks |
+| BG-39 | One goes on and on | Stopped after the time any run of a task has; the time it waits for an answer doesn't count. They hear it once, and the next task has its turn |
+| BG-40 | It thinks aloud on its way and has nothing to tell in the end | What it thought isn't sent |
+| BG-41 | It wants to show a page | Refused, since nobody would see it. It sends the link |
+| BG-42 | An answer from outside comes after the card has gone | Nothing is answered, and the chat stays the person's own |
+| BG-43 | It has asked another chat to do something; they press Stop in theirs; the task is paused | That chat goes on after the Stop, and stops with the task |
+| BG-44 | It wants to rename or delete the chat it works for; a page that has shown its hidden chat closes it | None of it happens |
+| BG-45 | A task fails for good; one is given up after three failures; one fails once and is tried again; one fails once and they pause it themselves; they ask | The main agent knows that they were told of the first two, and weren't of the others |
+| BG-46 | Its browser page, in the list of pages | Listed as its chat's, and as one of the background; not among what that chat shows of its own work |
+| BG-47 | What the agent follows by itself asks them something at the end | The question waits for as long as it takes. The command line lists it |
+| BG-48 | A task with permissions of its own, and a plain one, in a chat with services | The first doesn't get them. What the computer has to say (battery, heat) comes to the chat |
+| BG-50 | A last step waits for a free computer for longer than a run may take, then runs; others use up their time before they have done anything, between typing and sending, and after sending | The waiting doesn't count. One that took too long isn't begun again. They hear that it happened, and of the last step what is true: that it didn't work, that part of it may be done, or that it was sent |
+| BG-51 | Its answer stands beside a last bit of bookkeeping (a to-do), and nothing comes after it | That is its answer. It isn't taken for nothing to tell |
+| BG-52 | The computer sleeps in the middle of a run | The time asleep doesn't count |
+| BG-53 | What the agent follows by itself has asked something, and they answer late | It still has its time after the answer |
+| BG-54 | They edit a message of the chat while a last step waits for the computer | Once they have left it is done, for the chat that takes the place |
+| BG-55 | A last step runs a command that takes longer than a quarter of an hour | It goes on: a last step has as long as a request of theirs (an hour, or what is set) |
+| BG-57 | They edit a message of the chat while a task works beside it | The record of the run leads to the chat that took the place |
+| BG-58 | They edit a message of the chat while the background waits on the card to unlock the computer | Once it's unlocked that step goes on, for the chat that takes the place |
+| BG-59 | One finishes just as its time is over | They get what it has done |
+| BG-61 | A message has been sent, by what they asked for or by their yes on the card; then the agent fails, or the Mac app is gone as it looks at what came of it | It isn't sent again. They hear that it was sent, or that part of the step may be done |
+| BG-62 | They edit a message of the Main chat while a task works beside it, with the line for finished tasks switched on | The result is there once |
+| BG-60 | A message they asked for has been sent, and at that moment they come back to the computer | It isn't called unsent, and isn't sent again |
+| BG-30 | A card in the page: seen, written past, answered | Last in the chat, under its task's name; the label says "Waiting for you"; the message box works; the answer to what they wrote stands above it. Answered, it goes, and the message comes under the same name |
+| BG-31 | The history of a follow-up that told them something, and of one that ended without a word | What it told them; that they weren't told |
+| BG-32 | A task at work, seen from the chat and from the agent's panel; afterwards its history | Nothing in the chat, "Running now" in the panel. "Nothing to tell." in the history |
+| BG-33 | They react to such a message, quote it and copy it | As with any message of the agent's: the quote shows its words and leads back to it, and the main agent gets the reaction and the quote. The menu copies these words and offers nothing that would run a request again |
+| BG-34 | The native views on the Mac (`feel-views.test.ts`, `background-tasks.test.ts`) | The same card, label and words in the history; its answer goes to the background. What is typed there stays while the chat goes on, and its notice is read with the card |
+| BG-49 | The chat waits on a page, and work beside it on another (the pages are stand-ins) | The background's card follows its page. The browser of the chat opens the chat's. Opened from the list, the background's page is shown as at work, without the chat's Stop |
+
 ## The Mac that OpenOx unlocked packet LK (decision 0306; gate `OPENOX_MAC_UNLOCK`)
 
 What OpenOx unlocked never stands open. The lock screen and the Mac app are scripted (`fixtures/agent-turns.ts`, `guards`), and the waits are shortened: 10 seconds while the person is asked, 2 minutes while nothing is done there. LK-12 and LK-21 run the Mac app's own code against made-up times and a pretend lock screen. A Mac app from before doesn't say `guards`: then a touch is as in MU-04. Not run: the owner's real lock screen.
@@ -4545,6 +4604,7 @@ A look at something the agent follows, or at what a person's wait is for. The Ma
 | SEE-30 | The app answers too slowly to be read, as it is set up, at a look and when the assistant looks from the chat; then only the start and the end of its window could be read; then all of it | It is set up, and the assistant hears why it can't be seen. Unknown because it took too long, never "gone"; the model isn't asked. A look is told that the middle is missing, and only then |
 | SEE-31 | Right after a reply the chat is free, but the permissions of that request aren't closed yet. Just then a follow-up and a person's wait have come true, and the person answers a card | Each last step is done as if nothing were, and the answer gets its turn. Nothing says that a step failed |
 | SEE-32 | The app's window is on another desktop as a follow-up is set up, then on this one; its title doesn't have the name. Then other windows have covered it for so long that nothing in it can be read, with the person at the Mac, then without | Each reason is said for what it is, never "gone". The place isn't tied to the window's title, so it is read where it is as soon as it can be. Once nobody is there, it is shown and read |
+| SEE-33 | A line they asked for is sent in Terminal and brings another app forward | They and the main agent hear that it isn't certain whether it was sent, not that it wasn't |
 
 ## Computer health packet HLT (decision 0299; gate `OPENOX_COMPUTER_TRUST`, off with `OPENOX_COMPUTER_HEALTH=0`)
 

@@ -14,8 +14,8 @@ export type FollowNotice = { kind: "blocked"; reason: Blocker | "inUse" } | { ki
   /** Decision 0300: it has happened, which is said whatever becomes of the last step. `finished`: what was seen, with nothing left to do. */
   | { kind: "finished"; summary: string } | { kind: "blocked"; reason: Blocker | "busy" | "inUse" } & Worded | { kind: "failed"; reason: "undone"; message: string } & Worded | { kind: "interrupted"; reason: "undone" } & Worded
   /** Decision 0300: nobody has seen for a while whether it has happened. Said in both languages here, so that every device shows the same. */
-  | { kind: "unseen"; reason: Unseen; summary: string; summaryZh: string; seenAt?: number; button?: string; buttonZh?: string } | { kind: "failed"; message: string; reason?: FailedReason } | { kind: "interrupted"; reason?: "own" } | { kind: "stopped" }
-  | { kind: "terminal"; reason: "decision" | "uncertain" | "unchanged" | "changed" }
+  | { kind: "unseen"; reason: Unseen; summary: string; summaryZh: string; seenAt?: number; button?: string; buttonZh?: string } | { kind: "failed"; message: string; reason?: FailedReason } | { kind: "interrupted"; reason?: "own" } | { kind: "stopped" } | { kind: "stopped" } & Worded
+  | { kind: "terminal"; reason: "decision" | "uncertain" | "unchanged" | "changed" } | { kind: "terminal"; reason: "changed" } & Worded
   | { kind: "desktop"; reason: "decision" | "uncertain" | "missed" | "changed" }
   /** Decision 0058: OpenOx unlocked the Mac with the saved password, or the saved password didn't work and was forgotten. */
   | { kind: "unlocked"; quiet?: 1 } | { kind: "unlockFailed" }
@@ -137,6 +137,8 @@ export class FollowThroughRuns {
     if (!where.named || holdsWords(title ?? "", where.named) || !run.titled && [...elements].some(item => !isTabName(item) && holdsWords(`${item.label} ${item.value ?? ""}`, where.named!))) run.looked = true;
   }
   begin(conversation: number, run: Run) { this.runs.set(conversation, run); return run; }
+  /** Decision 0307: an edited message puts another chat in the place of the one a run is for. */
+  moved(from: number, to: number) { for (const run of this.runs.values()) if (run.chat === from) run.chat = to; }
   end(conversation: number, run: Run) { if (this.runs.get(conversation) === run) this.runs.delete(conversation); }
   get(conversation: number) { return this.runs.get(conversation); }
   /** A quiet check: it may look at the Mac but not act, and it can't set up more work. */
@@ -181,6 +183,11 @@ export class FollowThroughRuns {
     if (run.typed === undefined) Object.assign(run, { typed: text, into });
     else if (into !== undefined && into !== run.into) run.askedDone = true;
     else run.typed += text;
+  }
+  /** Whether this key sends the text they asked for, right after exactly that was typed there: whatever let it through. */
+  askedFor(conversation: number, app: Named, key: string) {
+    const run = this.runs.get(conversation);
+    return run?.phase === "final" && !!run.asked && key === run.asked.key && askedApp(run.asked, app) && run.typed !== undefined && !!spaces(run.typed) && spaces(run.typed) === spaces(run.asked.text);
   }
   /** Anything else done in that app (a click, a scroll, another key) may change what's on its line, so the rest of this step asks. */
   otherAction(conversation: number, app: Named) {
@@ -251,7 +258,7 @@ export function noticeBody(notice: FollowNotice, host: string, language: Languag
           : `"Let OpenOx use this Mac" is off on ${host}. Turn it on in Settings › Host and connections, and I'll continue by myself.`;
       }
       break;
-    case "finished": return notice.summary;
+    case "finished": return notice.summary || (zh ? "已完成。" : "Done.");
     case "expired": if (notice.reason === "unseen") return zh ? "到截止时间我还是看不到，不知道有没有等到。我已经停止等待。" : "I couldn't see it before the deadline, so I don't know whether it happened. I've stopped waiting.";
       return zh ? "到截止时间还没等到，我已经停止等待。" : "It didn't happen before the deadline, so I've stopped waiting.";
     case "failed": switch (notice.reason) {

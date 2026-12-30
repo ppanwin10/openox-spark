@@ -132,7 +132,7 @@ export const reviewModule: VMFactory = (context: VMContext) => {
     await store().requireEnabled();
     if (learning && call.page) throw new OxError("permission_denied", "Personal suggestions require a regular chat.");
     if (learning) await call.profile.requirePersonalLearning(call.conversationId);
-    if ((await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot retain long-term suggestions.");
+    if ((await call.profile.summary(call.chat)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot retain long-term suggestions.");
     const { purpose: _purpose, reason, ...fields } = call.args;
     const draft = normalize({ data: { type, ...fields }, reason });
     await approvals.require(call, { action: call.name, title: type === "memory" ? "Save a memory suggestion" : "Save a Skill suggestion",
@@ -140,11 +140,11 @@ export const reviewModule: VMFactory = (context: VMContext) => {
     if (learning) await call.profile.requirePersonalLearning(call.conversationId);
     call.signal.throwIfAborted();
     if (!call.requestID) throw new OxError("invalid_state", "This suggestion has no Host request identity.");
-    return create(draft, call.requestID, { kind: "agent", conversationId: call.conversationId });
+    return create(draft, call.requestID, { kind: "agent", conversationId: call.chat });
   };
   const remember = async (call: FunctionCall) => {
     if (learning && call.page) throw new OxError("permission_denied", "Memory changes require a regular chat.");
-    if ((await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot save memory.");
+    if ((await call.profile.summary(call.chat)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot save memory.");
     if (learning) await call.profile.requirePersonalLearning(call.conversationId);
     const forget = call.name === "ox.memory.forget", text = String(call.args.text ?? "").trim();
     const replaces = forget ? text : typeof call.args.replaces === "string" ? call.args.replaces.trim() : undefined;

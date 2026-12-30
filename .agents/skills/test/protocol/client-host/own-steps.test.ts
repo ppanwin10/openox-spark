@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, textOf, useModel, view } from "./fixtures/held-model";
 import { ask, lastUser, macApp, parsed, say, sinceUser, terminal, turn, words, type Step } from "./fixtures/agent-turns";
+import { lines, waitingCard } from "./fixtures/limits";
 
 // Decision 0297: the agent's own steps never ask. What reaches other people, spends, deletes or opens something of the person's still does, and what they allowed isn't asked again (INT-01–INT-10).
 const gates = { OPENOX_FOLLOW_THROUGH: "1", OPENOX_FOLLOW_THROUGH_UNTIL_DONE: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_IMPLICIT_PLANNING: "1" };
@@ -136,11 +137,11 @@ test("INT-05 a reminder or task starts without a card and says so in the chat; w
     model.plan = request => lastUser(request).includes("Delete the old list.") && !sinceUser(request).length
       ? callTool("execute", { purpose: "Delete it", source: `const [todo] = (await ox.todo.list({ purpose: "Look" })).todos; return await ox.todo.delete({ purpose: "Delete", id: todo.id, expectedRevision: todo.revision });` }) : undefined;
     await f.json(`/api/schedules/${id}/run`, "POST");
-    const waiting = await f.until(() => view(f, chat), value => !!value.pendingPrompt);
-    expect(waiting.pendingPrompt?.prompt).toStartWith("Delete a Todo");
-    await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: waiting.pendingPrompt.id, answer: "Approve" });
-    const over = await f.until(() => view(f, chat), value => !value.busy);
-    expect(over.pendingPrompt ?? null).toBeNull();
+    const card = waitingCard(await f.until(() => view(f, chat), value => !!waitingCard(value)))!;
+    expect(card.prompt).toStartWith("Delete a Todo");
+    await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Approve" });
+    // The answer comes as a message of the task's (decision 0307).
+    expect(waitingCard(await f.until(() => view(f, chat), value => lines(value).length > 0))).toBeUndefined();
     expect((await f.json<any>("/api/todos")).todos).toEqual([]);
   }, gates, alone);
 }, 60_000);
@@ -163,13 +164,13 @@ test("INT-08 a run nobody asked for just then shows no card for plans and lists 
       return steps[done.length] ? callTool("execute", { purpose: "Plan", source: steps[done.length]! }) : undefined;
     };
     await f.json(`/api/schedules/${made}/run`, "POST");
-    const waiting = await f.until(() => view(f, chat), value => !!value.pendingPrompt);
-    expect(waiting.pendingPrompt?.prompt).toStartWith("Delete a schedule");
+    const card = waitingCard(await f.until(() => view(f, chat), value => !!waitingCard(value)))!;
+    expect(card.prompt).toStartWith("Delete a schedule");
     expect(results.slice(0, 2)).toEqual([expect.stringContaining("Plan Monday"), expect.stringContaining("active")]);
     for (const result of results.slice(2)) expect(result).toMatch(/refused: .*runs by itself/);
     expect(results).toHaveLength(5);
-    await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: waiting.pendingPrompt.id, answer: "Deny" });
-    expect((await f.until(() => view(f, chat), value => !value.busy)).pendingPrompt ?? null).toBeNull();
+    await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Deny" });
+    expect(waitingCard(await f.until(() => view(f, chat), value => lines(value).length > 0))).toBeUndefined();
     const left = async () => (await f.json<any>("/api/schedules")).schedules.filter((row: any) => row.phase === "live").map((row: any) => row.name) as string[];
     expect(await f.until(left, names => names.length === 1)).toEqual(["Daily"]);
     expect((await f.json<any>("/api/watches")).watches).toEqual([]);

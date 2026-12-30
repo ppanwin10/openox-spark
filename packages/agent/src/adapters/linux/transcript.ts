@@ -213,6 +213,8 @@ const promptFields = (prompt?: PromptDetails): Record<string, JsonValue> => {
     ...(prompt.fields ? { fields: prompt.fields.map(field => ({ ...field })) } : {}), ...(prompt.page ? { page: prompt.page } : {}),
     ...(prompt.done ? { done: prompt.done } : {}), ...(prompt.submit ? { submit: prompt.submit } : {}), ...(prompt.login ? { login: true } : {}), ...(prompt.saveLogin ? { saveLogin: true } : {}) };
 };
+/** The card that waits for the person, as a chat shows it. */
+export const waitingKind = (prompt: LivePrompt): Record<string, JsonValue> => ({ type: "confirm", ...promptFields(prompt), prompt: prompt.prompt, options: prompt.options, promptId: prompt.id });
 export function stableID(seed: string) {
   const hash = new Bun.CryptoHasher("sha256").update(seed).digest("hex");
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-${"89ab"[parseInt(hash[16]!, 16) % 4]}${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
@@ -249,8 +251,15 @@ export function splitUserInput(content: string) {
   const lines = content.split("\n");
   return { text: lines.filter(line => !attachment.test(line.trim())).join("\n").trim(), files: lines.flatMap(line => attachment.exec(line.trim())?.[1] ?? []) };
 }
+/** Decision 0307: what the agent said at the end of work beside a chat. It is one of its messages there, though the model of the chat is told of it in another way. */
+function saidBeside(entry: EntryRecord) {
+  const data = entry.kind === followNoticeKind && entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data.followThrough as { kind?: unknown; text?: unknown; beside?: unknown } | undefined : undefined;
+  return data?.kind === "finished" && data.beside === 1 && typeof data.text === "string" && data.text ? { source: `${entry.id}:0:0`, text: data.text } : undefined;
+}
 /** `quiet`: without the agent's remarks to itself (decision 0302). */
 export function visibleMessageParts(entry: EntryRecord, note?: { schedule?: string; skill?: { name: string; argument: string }; continuation?: true }, quiet = false): { source: string; text: string; entry: number; role: "user" | "assistant" }[] {
+  const beside = saidBeside(entry);
+  if (beside) return [{ ...beside, entry: entry.id as number, role: "assistant" }];
   if (!displayed(entry)) return [];
   return entry.model!.flatMap<{ source: string; text: string; entry: number; role: "user" | "assistant" }>((message, index) => {
     if (isReplyNote(message)) return [];
@@ -562,8 +571,7 @@ class Blocks {
     this.waitingCard = false;
     this.promptShown = true;
     this.closeTrace(); this.closeContent();
-    this.push(`prompt:${this.live.prompt.id}`, { type: "confirm", ...promptFields(this.live.prompt), prompt: this.live.prompt.prompt,
-      options: this.live.prompt.options, promptId: this.live.prompt.id });
+    this.push(`prompt:${this.live.prompt.id}`, waitingKind(this.live.prompt));
   }
   at(milliseconds: number | undefined) { if (milliseconds) this.time = milliseconds; }
   notice(record: EntryRecord) {
@@ -574,9 +582,9 @@ class Blocks {
     if (data.kind === "limit") this.request.broken = true;
     this.aside();
     this.at(typeof data.at === "number" ? data.at : undefined);
-    const open = this.live.openNotice, shown = data.kind !== "health" || data.id === open?.id ? data : Object.fromEntries(Object.entries(data).filter(([key]) => !["press", "button", "buttonZh"].includes(key))) as typeof data;
+    const said = saidBeside(record), open = this.live.openNotice, shown = data.kind !== "health" || data.id === open?.id ? data : Object.fromEntries(Object.entries(data).filter(([key]) => !["press", "button", "buttonZh"].includes(key))) as typeof data;
     this.item(`notice:${record.id}`, data.kind === "automaticHelp" && typeof data.message === "string" ? { text: data.message }
-      : { followThrough: data.kind === "health" && data.id === open?.id && open?.busy ? { ...shown, busy: true, button: "Clearing…", buttonZh: "正在清理…" } : shown });
+      : { followThrough: data.kind === "health" && data.id === open?.id && open?.busy ? { ...shown, busy: true, button: "Clearing…", buttonZh: "正在清理…" } : shown, ...said ? { source: said.source } : {} });
     this.closeContent();
   }
   /** Decision 0072: "Learned: …" or "Updated: …" with Undo, or that it was undone. */

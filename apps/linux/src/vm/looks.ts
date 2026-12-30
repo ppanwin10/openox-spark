@@ -1,4 +1,5 @@
 import { OxError } from "@openox/agent/linux";
+import { replyStart } from "../notifications";
 import { hostTimeZone } from "./schedules-recurrence";
 import { isObject } from "./services/support";
 
@@ -151,6 +152,11 @@ export function unseenNote(where: Where | undefined, why: Unseen, host: string, 
 export const lastStep = {
   busy: ["I’ll do the last step once this chat is free.", "等这个聊天空下来，我就做最后一步。"], going: ["I’m still on the last step.", "最后一步还在做。"],
   inUse: ["I’ll do the last step once nobody is using the computer.", "等没人用电脑的时候，我就做最后一步。"], late: ["There was no time left for the last step. Tell me if you still want it.", "最后一步没来得及做。还需要的话告诉我。"],
+  stopped: ["I stopped the last step, as asked at the computer. Tell me if you still want it.", "最后一步按你在电脑上的意思停下了。还需要的话告诉我。"],
+  unsent: ["I didn’t send the line, because the terminal had changed. Please have a look there.", "那一行没有发出去，因为终端里的内容变了。请看一眼。"],
+  unsure: ["I’m not sure the line was sent. Please have a look there.", "不确定那一行有没有发出去。请看一眼。"],
+  sent: ["I sent it, but couldn’t see what came of it.", "已经发出去了，但没能看到后来怎么样。"],
+  partly: ["The last step was cut short. Part of it may be done. Please have a look there.", "最后一步没能做完，有一部分可能已经做了。请看一眼。"],
   restarted: ["OpenOx restarted during the last step, so I’m not sure it was finished. Tell me if you still want it.", "做最后一步时 OpenOx 重启了，不确定有没有做完。还需要的话告诉我。"],
 } satisfies Record<string, [en: string, zh: string]>;
 export const lastStepFailed = (fault: string): [en: string, zh: string] => { const [en, zh] = faultOf(fault); return [`The last step didn’t work: ${en}. Tell me if you still want it.`, `最后一步没做成：${zh}。还需要的话告诉我。`]; };
@@ -168,8 +174,10 @@ const unreadLines: Record<Unseen, [en: string, zh: string]> = {
   unclear: ["What is there doesn’t show it.", "看到的内容说明不了。"], failed: ["The look failed.", "没看成。"],
 };
 export const unreadLine = (why: Unseen) => unreadLines[why][0].replace(/’/g, "'");
-/** A look as the clients get it. */
-export function lookRow<T extends { why?: Unseen; note?: string }>(run: T) {
+/** A look as the clients get it. The whole of what was said is in the chat; the history has how it begins. */
+export function lookRow<T extends { why?: Unseen; note?: string; said?: string }>(look: T) {
+  const plain = look.said && replyStart(look.said, 600);
+  const run = plain ? { ...look, said: plain, ...look.note && look.said!.startsWith(look.note.slice(0, 400)) ? { note: plain } : {} } : look;
   if (!run.why) return run;
   const [because, becauseZh] = unreadLines[run.why];
   if (run.why !== "failed" || !run.note) return { ...run, because, becauseZh };

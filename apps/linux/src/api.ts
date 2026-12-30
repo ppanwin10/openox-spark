@@ -5,7 +5,7 @@ import { fileRemovalLimits, folderRequestAction, largeFileRemovalLimits, noticeC
 import type { Host, SideChange, SideReview, TurnChoice } from "./host";
 import { queueID } from "./message-queue";
 import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, feedPicturesEnabled, liveTalkEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, taskGrantsEnabled, uiPolishEnabled, voiceSteerEnabled, webWatchTalkEnabled } from "./config";
-import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
+import { backgroundAgentEnabled, defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestAddresses, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, differentModel, localMachines, modelIssue, vertexProviderID } from "./providers";
@@ -110,6 +110,8 @@ async function conversationView(host: Host, id: number, relayed: boolean) {
   }
   // Decision 0098: the messages waiting for this chat, oldest first. Decision 0099: when the request now working began.
   const started = runSignalsEnabled() ? host.profile.runStartedAt(id) : undefined;
+  // Decision 0307: the cards of work beside this chat. They don't hold it up.
+  const cards = host.besideCards(id);
   // Decision 0303: for the lines that say what no longer asks.
   const allowed = await host.noLongerAsks().catch(() => undefined);
   // Decision 0120: a waiting message is "for the run" only while the run it was sent to is the one that works; one whose run ended unread waits like any message.
@@ -119,6 +121,7 @@ async function conversationView(host: Host, id: number, relayed: boolean) {
       ...held && checkedFor ? { manual: true as const } : {}, ...steer && steerRunEnabled() && steer === host.ownRun(id) ? { steer: true as const } : {} })) } : {},
     ...started !== undefined && profileView.busy ? { runStartedAt: started } : {},
     ...allowed ? { allowed } : {},
+    ...cards.length ? { background: cards } : {},
     ...target && profileView.busy && !profileView.pendingPrompt && target === host.queueTarget(id) ? { queueTarget: target } : {},
     // Decision 0120: a message can go to this run, which is the person's own and works now, if the device reading the view could join it (one away from home cannot join a run that was started at home).
     ...host.steerRun(id, relayed) !== undefined ? { steerable: true as const } : {} };
@@ -576,7 +579,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   let relayedAnswer: { promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown } | undefined;
   if (relayed && method === "POST" && action === "respond") {
     relayedAnswer = await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
-    const action = host.profile.waitingCard(id, String(relayedAnswer?.promptId ?? ""))?.action;
+    const card = String(relayedAnswer?.promptId ?? ""), action = host.profile.waitingCard(host.cardChat(id, card), card)?.action;
     if (action === windowImageAction) throw new HTTPError(403, "Answer the window request from the original paired workspace.");
     if (action === folderRequestAction)
       throw new HTTPError(403, "Answer the folder request from a direct paired workspace.");
@@ -587,7 +590,11 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   // a message they send at home or at the computer makes it their own again once it is accepted (below). Opening, reading, renaming or stopping a chat does neither. Only a chat that
   // exists is marked, so requests for numbers that are not chats mark nothing and cannot push a real mark out.
   const markRelay = async () => {
-    if (relayed && !host.relayChats.has(id) && await host.profile.summary(id).then(() => true, () => false)) host.relayChats.add(id);
+    // Decision 0307: a card of work beside the chat makes that work relay work, not what the person asks for in the chat.
+    const card = String(relayedAnswer?.promptId ?? ""), chat = action === "respond" ? host.cardChat(id, card) : id;
+    // One that has gone meanwhile was the background's as well as the chat's: nothing is answered, so nothing is marked.
+    if (action === "respond" && backgroundAgentEnabled() && host.profile.pendingPrompt(chat)?.id !== card) return;
+    if (relayed && !host.relayChats.has(chat) && await host.profile.summary(chat).then(() => true, () => false)) host.relayChats.add(chat);
   };
   if (method === "POST" && (action === "messages" || action === "rerun" || action === "respond")) await markRelay();
   if (["message-source", "reactions", "submissions"].includes(action ?? "")) return messageActionRoute(host, request, url, id, parts.slice(1), owner);
@@ -852,8 +859,8 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     const body = relayedAnswer !== undefined ? relayedAnswer : await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
     const values = body.values && typeof body.values === "object" && !Array.isArray(body.values)
       ? Object.fromEntries(Object.entries(body.values as Record<string, unknown>).map(([key, value]) => [key, String(value ?? "")])) : undefined;
-    const promptId = String(body.promptId ?? "");
-    const requested = host.profile.waitingCard(id, promptId)?.action;
+    const promptId = String(body.promptId ?? ""), asks = host.cardChat(id, promptId);
+    const requested = host.profile.waitingCard(asks, promptId)?.action;
     const folder = requested === folderRequestAction, windowImage = requested === windowImageAction;
     if (windowImage && (relayed || !sameOrigin(request) || !encryptedTransport(request) || request.signal.aborted || host.windowRun(id)?.owner !== owner))
       throw new HTTPError(403, "Answer the window request from the original paired workspace.");
@@ -863,7 +870,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
       throw new HTTPError(403, "Answer the folder request from a direct, secure connection to the computer.");
     if (folder && (typeof body.promptId !== "string" || typeof body.answer !== "string" || !["Approve", "Deny"].includes(body.answer) ||
       body.values !== undefined || body.cancel !== undefined)) throw new HTTPError(400, "Choose Approve or Deny on the current folder request.");
-    host.answerCard(request, id, promptId, body.cancel === true ? { cancel: true } : values ? { values } : answerText(body.answer), folder || windowImage ? owner : undefined);
+    host.answerCard(request, asks, promptId, body.cancel === true ? { cancel: true } : values ? { values } : answerText(body.answer), folder || windowImage ? owner : undefined);
     return json({ answered: true });
   }
   if (method === "POST" && action === "skill-undo" && skillsFromHistoryEnabled()) {

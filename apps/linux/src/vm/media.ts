@@ -38,7 +38,7 @@ function failure(name: string, error: unknown): never {
 
 async function target(call: FunctionCall, requested: unknown, fallback: string, extension: string) {
   if (typeof requested === "string" && requested.trim()) {
-    const path = profilePath(requested.trim(), call.conversationId);
+    const path = profilePath(requested.trim(), call.chat);
     const root = path.split("/")[0]!;
     if (reservedRoots.has(root) || path === "MEMORY.md") {
       throw new OxError("permission_denied", `${call.name}: generated media can't be saved in ${root}/`, "Omit path to save in the conversation folder, or use a shared folder such as reports/.");
@@ -46,7 +46,7 @@ async function target(call: FunctionCall, requested: unknown, fallback: string, 
     if (extname(path).toLowerCase() !== extension) throw new OxError("invalid_argument", `${call.name}: path must end in ${extension}`, `Pass a path ending in ${extension}, or omit path.`);
     return path;
   }
-  const directory = `conversations/${call.conversationId}`;
+  const directory = `conversations/${call.chat}`;
   for (let index = 1; index < 1_000; index++) {
     const candidate = `${directory}/${fallback}${index === 1 ? "" : `-${index}`}${extension}`;
     if (!await call.profile.statFile(candidate).then(() => true, () => false)) return candidate;
@@ -55,7 +55,7 @@ async function target(call: FunctionCall, requested: unknown, fallback: string, 
 }
 
 async function emptyFolder(call: FunctionCall, base: string) {
-  const directory = `conversations/${call.conversationId}`;
+  const directory = `conversations/${call.chat}`;
   for (let index = 1; index < 1_000; index++) {
     const candidate = `${directory}/${base}${index === 1 ? "" : `-${index}`}`;
     if (!await call.profile.statFile(candidate).then(() => true, () => false)) return candidate;

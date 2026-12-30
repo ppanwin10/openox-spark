@@ -16,7 +16,7 @@ export const goalsModule: VMFactory = context => {
     call.signal.throwIfAborted();
   };
   const write = async <T>(call: FunctionCall, title: string, args: Record<string, unknown>, work: () => Promise<T>) => {
-    if ((await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot manage persistent goals.");
+    if ((await call.profile.summary(call.chat)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot manage persistent goals.");
     await authorize(call, title, args);
     const result = await work();
     context.logs.info("goals", `${call.name} by=agent`); changed();

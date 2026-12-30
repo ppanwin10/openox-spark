@@ -201,7 +201,7 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
         const archive = encodeSkillPackage(skill);
         decodeSkillPackage(archive);
         await saveLocalSkill(context, skill);
-        const path = await availablePath(call.profile, `conversations/${call.conversationId}`, `${skill.name}.skill`);
+        const path = await availablePath(call.profile, `conversations/${call.chat}`, `${skill.name}.skill`);
         await call.profile.writeFile(path, archive);
         await call.update({ path });
         context.logs.info("skills", `share name=${skill.name} bytes=${archive.length}`);

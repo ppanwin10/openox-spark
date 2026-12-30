@@ -48,7 +48,8 @@ function mountBrowserView(placement: Placement, conversationId: number, onPages?
   if (placement.variant === "aside") placement.header.after(root); else placement.container.replaceChildren(root);
 
   function open() {
-    const card = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="pending-page"] [data-testid="open-handoff-page"]')].at(-1);
+    // The page that this chat waits on, not one that work beside it does (decision 0307).
+    const card = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="pending-page"] [data-testid="open-handoff-page"]')].filter(button => !button.closest('[data-testid="background-card"]')).at(-1);
     if (handoff && card) card.click();
     else if (selected && pill?.open) pill.open(selected);
     else if (selected) openViewer(selected);

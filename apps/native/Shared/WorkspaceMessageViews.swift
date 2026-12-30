@@ -897,6 +897,29 @@ private struct SpaceReadDetails: View {
     }
 }
 
+/// Decision 0307: a card of work beside the chat, under the name of its task.
+struct WorkspaceBesideCard<Full: View>: View {
+    @Environment(\.workspaceStrings) private var ui
+    let session: WorkspaceSession
+    let chat: WorkspaceClient.Chat
+    let card: WorkspaceClient.Chat.Beside
+    /// The way to the full view, for a question that only that can answer.
+    @ViewBuilder let full: Full
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(ui("Background task: \(card.name)"), systemImage: "clock").font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+            if let decision = card.decision { WorkspaceDecisionCard(session: session, chat: chat, prompt: card.prompt, block: decision) }
+            else {
+                Text(ui("This step needs you. Do it in the full workspace.")).font(.callout).fixedSize(horizontal: false, vertical: true)
+                full
+            }
+        }
+        .accessibilityElement(children: .contain).accessibilityIdentifier("workspace.beside-card")
+    }
+}
+
 struct WorkspaceDecisionCard: View {
     @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
@@ -905,7 +928,7 @@ struct WorkspaceDecisionCard: View {
     let block: WorkspaceClient.Block
     var review: WorkspaceClient.Generation.Decision?
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var custom = ""
+    private var custom: String { session.typedAnswers[prompt.id] ?? "" }
     @State private var expanded = false
     @State private var inspecting = false
 
@@ -1067,7 +1090,7 @@ struct WorkspaceDecisionCard: View {
                         !plain && (spaces != nil || block.kind.title == "Allow one Terminal step?") && approval == .approve ? ui("Approve once") :
                         approval?.label(site: block.kind.persistentScope == "site", plain: plain, more: more != nil || block.kind.title == "Allow one Terminal step?", ui: ui) ?? option
                     let beside = approval == .always ? more?.more : nil
-                    Button { Task { await session.respond(to: chat, option: option, review: review) } } label: {
+                    Button { Task { await session.respond(to: chat, option: option, prompt: prompt, review: review) } } label: {
                         VStack(spacing: 3) {
                             Text(verbatim: title).font(.body.weight(.medium))
                             if let beside { Text(verbatim: beside).font(.footnote).foregroundStyle(Theme.secondaryText) }
@@ -1091,12 +1114,12 @@ struct WorkspaceDecisionCard: View {
             }
             if prompt.allowsCustomAnswer {
                 HStack {
-                    TextField(ui("Your answer"), text: $custom, axis: .vertical)
+                    TextField(ui("Your answer"), text: Binding(get: { custom }, set: { session.typedAnswers[prompt.id] = $0 }), axis: .vertical)
                         .textFieldStyle(.plain).lineLimit(1...4).frame(minHeight: 44)
                         .accessibilityIdentifier("workspace.custom-answer")
                     WorkspaceAction(title: ui("Send answer"), icon: "arrow.up.circle.fill", id: "send-answer", size: 44, glyph: 26) {
                         let answer = custom
-                        Task { await session.respond(to: chat, option: answer, review: review) }
+                        Task { await session.respond(to: chat, option: answer, prompt: prompt, review: review) }
                     }
                     .disabled(custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || custom.utf16.count > 2_000)
                 }

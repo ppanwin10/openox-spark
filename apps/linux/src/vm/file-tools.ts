@@ -204,14 +204,14 @@ export const fileToolsModule: VMFactory = (context: VMContext) => {
   officeProfile = join(context.paths.state, "libreoffice-profile");
   const exists = (call: FunctionCall, path: string) => call.profile.statFile(path).then(() => true, () => false);
   const destination = async (call: FunctionCall, requested: unknown, extensions: string[]) => {
-    const path = profilePath(String(requested ?? "").trim(), call.conversationId);
+    const path = profilePath(String(requested ?? "").trim(), call.chat);
     if (!path || reserved.has(path.split("/")[0]!) || path === "MEMORY.md" || /\/(conversation\.json|turns\.jsonl)$/.test(path)) throw new OxError("permission_denied", `${call.name}: files can't be saved there`, "Save in this chat's folder or a shared folder such as reports/.");
     if (extensions.length && !extensions.includes(ext(path))) fail(call, `to must end in .${extensions.join(" or .")}`);
     if (!call.args.overwrite && await exists(call, path)) throw new OxError("already_exists", `${call.name}: ${path} already exists`, "Choose another name, or pass overwrite: true only if the user wants it replaced.");
     return path;
   };
   const source = async (call: FunctionCall, requested: unknown) => {
-    const path = profilePath(String(requested ?? "").trim(), call.conversationId);
+    const path = profilePath(String(requested ?? "").trim(), call.chat);
     const { entry, file } = await call.profile.openFile(path);
     if (entry.size > sizeLimit) throw new OxError("resource_limit", `${call.name}: ${path} is larger than 200 MB`, "Ask the user for a smaller file.");
     return { path: entry.path, data: new Uint8Array(await file.arrayBuffer()) };
@@ -307,7 +307,7 @@ export const fileToolsModule: VMFactory = (context: VMContext) => {
       "ox.fs.convert": async call => call.untimed(() => convert(call)),
       "ox.fs.zip": async call => call.untimed(async () => {
         const to = await destination(call, call.args.to, ["zip"]), entries: { name: string; data: Uint8Array }[] = [], total = { bytes: 0 };
-        for (const item of call.args.paths as string[]) await collect(call, profilePath(item, call.conversationId), "", entries, total);
+        for (const item of call.args.paths as string[]) await collect(call, profilePath(item, call.chat), "", entries, total);
         const names = new Set<string>();
         for (const entry of entries) { let name = entry.name, n = 2; while (names.has(name)) name = entry.name.replace(/(\.[^./]+)?$/, ` (${n++})$1`); names.add(entry.name = name); }
         const archive = await zipArchive(entries);
@@ -316,7 +316,7 @@ export const fileToolsModule: VMFactory = (context: VMContext) => {
         return { path: to, entries: entries.length, bytes: archive.length };
       }),
       "ox.fs.unzip": async call => call.untimed(async () => {
-        const archive = await source(call, call.args.from), folder = profilePath(String(call.args.to ?? "").trim(), call.conversationId);
+        const archive = await source(call, call.args.from), folder = profilePath(String(call.args.to ?? "").trim(), call.chat);
         if (!folder || reserved.has(folder.split("/")[0]!) || /\/(conversation\.json|turns\.jsonl)$/.test(folder)) throw new OxError("permission_denied", `${call.name}: files can't be extracted there`, "Extract into this chat's folder or a shared folder.");
         if (await exists(call, folder) && (await call.profile.listFiles(folder)).length) throw new OxError("already_exists", `${call.name}: ${folder} isn't empty`, "Choose a new folder name.");
         const files: string[] = [];

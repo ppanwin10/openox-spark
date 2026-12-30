@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FunctionCall, FunctionHandler } from "@openox/agent/linux";
 import { allowsURL } from "../net";
+import { unseenPage } from "../beside";
 import { clearToolsEnabled } from "../../config";
 import { actionDetail, exposedActions, findAction, qualifiedName, standardActions, type Candidate } from "./catalog";
 import { iosUnavailable } from "./errors";
@@ -17,7 +18,7 @@ export function serviceFunctions(services: Services): Record<string, FunctionHan
   const { approvals, attachments, preferences, catalog, context } = services;
   const tracked = (call: FunctionCall, action: string, args: JSONObject) => approvals.require(call, action, defaultPolicy(action), { args });
   const untimed = (handler: (call: FunctionCall) => Promise<unknown>): FunctionHandler => call => call.untimed(() => handler(call));
-  const attachedHere = (call: FunctionCall, domain: string) => !!attachments.find(call.conversationId, domain);
+  const attachedHere = (call: FunctionCall, domain: string) => !!attachments.find(call.chat, domain);
   const refresh = async (call: FunctionCall) => {
     if (!call.page) await call.profile.refreshTurnState(call.conversationId).catch(error => context.logs.warning("services", `turn state refresh failed: ${describe(error)}`));
   };
@@ -51,7 +52,7 @@ export function serviceFunctions(services: Services): Record<string, FunctionHan
     "ox.service.listAttached": untimed(async call => {
       const kind = call.args.kind as Kind | undefined;
       await tracked(call, "ox.service.listAttached", kind ? { kind } : {});
-      const records = attachments.list(call.conversationId).filter(record => !kind || record.kind === kind).sort((a, b) => compare(a.domain, b.domain));
+      const records = attachments.list(call.chat).filter(record => !kind || record.kind === kind).sort((a, b) => compare(a.domain, b.domain));
       return Promise.all(records.map(async record => services.recordFields(record, await services.definitionFor(record.domain), true)));
     }),
 
@@ -102,7 +103,7 @@ export function serviceFunctions(services: Services): Record<string, FunctionHan
       await tracked(call, "ox.service.attach", { domain });
       const { candidate } = await services.selected(domain);
       if (candidate.kind === "ios") throw iosUnavailable(domain);
-      const existing = attachments.find(call.conversationId, domain);
+      const existing = attachments.find(call.chat, domain);
       const snapshot = await services.load(candidate);
       const title = services.title(snapshot.definition);
       if (!existing) {
@@ -111,7 +112,7 @@ export function serviceFunctions(services: Services): Record<string, FunctionHan
           body: candidate.kind === "mcp" ? "Its remote Actions can receive arguments from this conversation and return data to Ox."
             : "Its actions and your logged-in data become available to this conversation." });
       }
-      await attachments.put(call.conversationId, { domain, kind: candidate.kind, repository: candidate.repository.id, version: snapshot.version });
+      await attachments.put(call.chat, { domain, kind: candidate.kind, repository: candidate.repository.id, version: snapshot.version });
       await preferences.setSaved(domain, true);
       await refresh(call);
       services.changed();
@@ -123,12 +124,12 @@ export function serviceFunctions(services: Services): Record<string, FunctionHan
       const domain = String(call.args.domain);
       await tracked(call, "ox.service.detach", { domain });
       if (!domain) throw fail("invalid_argument", "ox.service.detach: requires a non-empty domain", "Pass the service's domain.");
-      const record = attachments.find(call.conversationId, domain);
+      const record = attachments.find(call.chat, domain);
       const definition = await services.definitionFor(domain);
       if (!record && !definition) throw fail("not_found", `ox.service.detach: no service with domain '${domain}'.`, "List attached services with ox.service.listAttached.");
       if (!record) return services.fields(definition!, false);
-      await attachments.remove(call.conversationId, domain);
-      await services.conversations.closeWhere(conversation => conversation.owner === call.conversationId && conversation.domain === domain);
+      await attachments.remove(call.chat, domain);
+      await services.conversations.closeWhere(conversation => [call.conversationId, call.chat].includes(conversation.owner) && conversation.domain === domain);
       if (record.kind === "mcp" && !attachments.attachedAnywhere(domain)) await services.mcp.deactivate(domain);
       await refresh(call);
       context.logs.info("services", `detach domain=${domain} conversation=${call.conversationId}`);
@@ -144,6 +145,7 @@ export function serviceFunctions(services: Services): Record<string, FunctionHan
     }),
 
     "ox.service.showPage": untimed(async call => {
+      if (call.chat !== call.conversationId) throw unseenPage();
       const name = String(call.args.name);
       const { snapshot, actionId } = await services.target(call, name, "ox.service.showPage");
       const input = isObject(call.args.input) ? call.args.input : {};
@@ -262,7 +264,7 @@ export function serviceFunctions(services: Services): Record<string, FunctionHan
         await services.mcp.forget(domain);
         await approvals.clear(domain, `mcp:${domain}`);
         await preferences.setSaved(domain, false);
-        await attachments.remove(call.conversationId, domain);
+        await attachments.remove(call.chat, domain);
         if (!(await catalog.load()).selected.has(domain)) await attachments.removeEverywhere(domain);
         await refresh(call);
         services.changed();

@@ -1421,6 +1421,10 @@ private struct WorkspaceChat: View {
                 failure(issue, detail: error, id: "reply", chat: chat, latest: true)
             } else { Text(verbatim: error).font(.callout).textSelection(.enabled) }
         }
+        ForEach(chat.background ?? []) { card in
+            WorkspaceBesideCard(session: session, chat: chat, card: card) { fullButton }
+                .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == card.id ? [.result: $0] : [:] }
+        }
         if session.index?.richPages == true, chat.messageActions?.limited == true {
             Text(ui("Some message actions are unavailable due to size or reference limits."))
                 .font(.footnote).foregroundStyle(Theme.secondaryText)

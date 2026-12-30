@@ -187,7 +187,7 @@ export function appFiles(context: VMContext, services: Services) {
     backend(call: FunctionCall, request: AppFileRequest): FileBackend {
       const ask: Gate = (action, body = purpose) => approvals.require(call, action, defaultPolicy(action), { body });
       const editable = async () => {
-        if (!(await call.profile.summary(call.conversationId)).temporary) return;
+        if (!(await call.profile.summary(call.chat)).temporary) return;
         throw new OxError("profile_required", `${call.name}: Temporary conversations can't save changes.`, "Ask the user to continue in a regular conversation to change app settings.");
       };
       const skip = (path: string): Gate => async action => {

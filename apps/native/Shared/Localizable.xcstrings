@@ -1053,6 +1053,46 @@
         }
       }
     },
+    "Told you: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "告诉你：%@"
+          }
+        }
+      }
+    },
+    "Result: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果：%@"
+          }
+        }
+      }
+    },
+    "You weren’t sent a message.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有发消息给你。"
+          }
+        }
+      }
+    },
+    "Background task: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台任务「%@」"
+          }
+        }
+      }
+    },
     "Nothing new.": {
       "localizations": {
         "zh-Hans": {
@@ -10395,6 +10435,46 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "已跳过：本次运行超时。" } }
       }
     },
+    "The chat this belongs to is gone.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "它所属的对话已经不在了。" } }
+      }
+    },
+    "It was stopped at the computer before it was done.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还没做完，就在电脑上被停下了。" } }
+      }
+    },
+    "The line wasn't sent, because the terminal had changed.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "那一行没有发出去，因为终端里的内容变了。" } }
+      }
+    },
+    "It isn't certain that the line was sent.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "不确定那一行有没有发出去。" } }
+      }
+    },
+    "It was sent, but what came of it couldn't be seen.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已经发出去了，但没能看到后来怎么样。" } }
+      }
+    },
+    "It was cut short. Part of it may be done.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "没能做完，有一部分可能已经做了。" } }
+      }
+    },
+    "It took longer than one run may, so it was stopped.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这次做得太久，我就停下了。" } }
+      }
+    },
+    "Nothing to tell.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有需要告诉你的。" } }
+      }
+    },
     "Waiting for a new event.": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待下一次触发。" } }
@@ -11988,6 +12068,11 @@
             "value": "这台设备无法使用相机。"
           }
         }
+      }
+    },
+    "This step needs you. Do it in the full workspace.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这一步要你来做，请在完整工作区里处理。" } }
       }
     },
     "This chat needs your attention.": {

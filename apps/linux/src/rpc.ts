@@ -27,7 +27,7 @@ async function snapshot(host: Host, id: number) {
   const view = await host.profile.view(id);
   const choice = view.summary.model;
   const model = choice ? host.providers.modelFor(choice) : undefined;
-  const systemPrompt = await host.profile.systemPrompt(id);
+  const systemPrompt = await host.profile.systemPrompt(id), beside = host.besideCards(id);
   return {
     id: String(id),
     model: { id: choice?.modelId ?? "none", provider: choice?.provider ?? null, displayName: model?.name ?? choice?.modelId ?? "No model", maxTokens: model?.maxTokens ?? 0, maxContext: model?.contextWindow ?? 0 },
@@ -35,6 +35,8 @@ async function snapshot(host: Host, id: number) {
     tools: host.profile.tools(), messages: view.messages.map(message => message.role === "user" && typeof message.content === "string"
       ? { ...message, content: [{ type: "text", text: message.content }] } : message), blocks: view.blocks, isBusy: view.busy,
     ...(view.pendingPrompt ? { pendingPrompt: view.pendingPrompt } : {}),
+    // Decision 0307: what work beside the chat waits for; it is answered in this chat.
+    ...(beside.length ? { background: beside.map(({ name, prompt }) => ({ name, prompt })) } : {}),
   };
 }
 
@@ -142,7 +144,7 @@ const handlers: Partial<Record<MethodName, Handler>> = {
   },
   "conversations.respond": async (host, params) => {
     const id = conversationID(host, params.conversationId);
-    host.profile.respond(id, String(params.promptId), String(params.answer));
+    host.profile.respond(host.cardChat(id, String(params.promptId)), String(params.promptId), String(params.answer));
     return { conversationId: String(id), promptId: String(params.promptId) };
   },
   "providers.list": async host => ({ region: "global", providers: host.providers.rows() }),

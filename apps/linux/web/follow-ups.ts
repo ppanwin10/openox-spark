@@ -4,7 +4,10 @@ import { h, icon } from "./dom";
 import { hostText, locale, region, t } from "./i18n";
 
 /** Decision 0300: what a look came to. `because`: why nobody could see it, from the Host in both languages; looks in a row that saw nothing for the same reason are one entry, from `since`. */
-export type Look = { at: number; outcome: string; note?: string; result?: "met" | "not_met" | "unknown"; because?: string; becauseZh?: string; since?: number; times?: number };
+export type Look = { at: number; outcome: string; note?: string; result?: "met" | "not_met" | "unknown"; because?: string; becauseZh?: string; since?: number; times?: number;
+  /** Decision 0307: what the last step told the person, or that they weren't told. */ said?: string; told?: boolean };
+/** What they heard of it, where that isn't what stands there anyway. */
+export const heardOf = (run: Pick<Look, "note" | "result" | "said" | "told">) => run.said && !run.note?.startsWith(run.said.slice(0, 400)) ? t(run.told ? "lookSaid" : "lookResult", { text: hostText(run.said) }) : run.told === false && run.result === "met" ? t("lookNotTold") : null;
 const lookLabel = { met: "outcomeMet", not_met: "outcomeNot_met", unknown: "outcomeUnknown" } as const;
 export function lookWords(look: Omit<Look, "at" | "outcome">): { label: string; text: string } | null {
   if (!look.result) return null;
@@ -40,10 +43,11 @@ export function openFollowUp(row: FollowUp, changed: () => void) {
     h("section", { className: "task-authorization" }, h("h3", {}, t("followUpLooksFor")), h("p", { dir: "auto" }, row.lookFor)),
     h("h3", { className: "follow-up-heading" }, t("followUpFound")),
     row.looks.length ? h("ul", { className: "follow-up-looks", "data-testid": "follow-up-looks" }, ...row.looks.map(look => {
-      const words = lookWords(look), many = (look.times ?? 1) > 1;
+      const words = lookWords(look), many = (look.times ?? 1) > 1, heard = heardOf(look);
       return h("li", { className: look.result ?? look.outcome },
         words ? h("p", { dir: "auto" }, h("strong", {}, words.text ? `${words.label}${locale === "zh-Hans" ? "：" : ":"}` : words.label), words.text ? locale === "zh-Hans" ? words.text : ` ${words.text}` : "")
           : h("p", { dir: "auto" }, look.note ? hostText(look.note) : t(look.outcome === "failed" ? "outcomeFailed" : look.outcome === "cancelled" ? "taskEndStopped" : "followUpNothing")),
+        heard ? h("p", { className: "said", dir: "auto" }, heard) : null,
         h("time", { datetime: new Date(look.at).toISOString() }, [many ? t("lookTimes", { count: look.times! }) : "", many && look.since && moment(look.since) !== moment(look.at) ? t("lookSpan", { from: moment(look.since), to: moment(look.at) }) : moment(look.at)].filter(Boolean).join(" · ")));
     })) : h("p", { className: "task-none" }, t("followUpNotYet")),
     ...row.watching || chat ? [h("div", { className: `task-actions${row.watching && chat ? "" : " single"}` }, ...row.watching ? [stop] : [], ...chat ? [chat] : [])] : []);
