@@ -17,6 +17,7 @@ live in `scripts/`; shared subprocess and generated-file helpers live in
 | `bun run build` | Verify generated schemas, generate agent/service resources, and build/verify portable packages and CLI consumers. |
 | `bun run test` | Offline build-tool and shipped-bundle checks. |
 | `bun run ci` | Run lint, build and test with frozen dependencies, no `.env` loading and generated-resource drift checks; see [portable checks](portable.md). |
+| `bun run ci --quick` | Run lint, build and the suites that need neither a browser nor a Mac and take seconds, as GitHub does at every push. |
 | `bun run ci --native` | Run portable checks, current-platform standalone CLI checks, and unsigned iOS/macOS builds on macOS. |
 | `bun run ci --native-only` | Generate the agent bundle and build unsigned iOS and macOS apps. |
 | `bun run ci --ios-only` | Validate the native toolchain, install frozen dependencies, generate the agent, and build unsigned iOS only. |

@@ -6,6 +6,12 @@ offline build-tool safety checks, and shipped bundles. CI clears live-target
 variables and disables `.env` loading.
 No simulator, credentials, real model calls, or publication are required.
 
+`bun run ci --quick` runs `lint`, `build` and the suites in
+`test/scripts/quick.ts`: those that need neither a browser nor a Mac and take
+seconds. Each has a process of its own, as they set gates in the environment. GitHub
+runs this at every push. All suites take hours and want browsers and a Mac; they run
+there before a release.
+
 Run `bun run ci --native` on macOS for portable checks, the current platform's
 standalone CLI checks and unsigned iOS/macOS builds. Xcode and XcodeGen must be
 installed. `.bun-version` owns the required Bun version; `.github/ci.json` owns
@@ -33,8 +39,11 @@ the same preflight, frozen install, agent generation, and unsigned build setting
 These modes are mutually exclusive with other CI modes; `--out` remains standalone-only.
 The macOS-only mode does not create or modify iOS configuration.
 
-The GitHub CI workflow runs `--ios-only` and `--macos-only` in parallel matrix jobs;
-the four-platform CLI matrix runs separately. iOS upload is described in
+The GitHub CI workflow runs `--ios-only` and `--macos-only` in parallel matrix jobs
+where the repository variable `XCODE_RUNNER` names a runner with the required Xcode;
+the CLI matrix runs separately, on macOS only with `MAC_RUNNERS` set to `true`, and the
+App Store announcement only with `APPSTORE_ANNOUNCE`. Without them those jobs are
+skipped. iOS upload is described in
 [release's iOS CI](../release/references/ios-ci.md). Native builds do not launch or
 exercise either app.
 

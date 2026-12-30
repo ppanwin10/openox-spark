@@ -6,9 +6,10 @@ workflow=portable
 output=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --native|--native-only|--ios-only|--macos-only|--standalone-only)
+    --quick|--native|--native-only|--ios-only|--macos-only|--standalone-only)
       [ "$workflow" = portable ] || { echo 'Choose only one CI mode' >&2; exit 1; }
       case "$1" in
+        --quick) workflow=quick ;;
         --native) workflow=full ;;
         --native-only) workflow=native ;;
         --ios-only) workflow=ios ;;
@@ -20,8 +21,9 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] && [ -n "$2" ] || { echo '--out requires a directory' >&2; exit 1; }
       output="$2"; shift 2 ;;
     -h|--help)
-      echo 'Usage: bun run ci [--native | --native-only | --ios-only | --macos-only | --standalone-only [--out <directory>]]'
+      echo 'Usage: bun run ci [--quick | --native | --native-only | --ios-only | --macos-only | --standalone-only [--out <directory>]]'
       echo 'Default: lint, build, and test (portable, credential-free coverage).'
+      echo '--quick: lint, build, and the suites that need neither a browser nor a Mac and take seconds (GitHub runs this).'
       echo '--native: default checks, current-platform standalone CLI, and unsigned iOS/macOS builds.'
       echo '--native-only: agent bundle and unsigned iOS/macOS builds (macOS, Xcode, and XcodeGen required).'
       echo '--ios-only: agent bundle and unsigned iOS build.'
@@ -37,6 +39,9 @@ if [ -n "$output" ] && [ "$workflow" != standalone ]; then
 fi
 
 case "$workflow" in
+  quick)
+    environment=portable
+    steps=(environment install lint build test:quick drift) ;;
   portable)
     environment=portable
     steps=(environment install lint build test drift) ;;
@@ -71,7 +76,7 @@ for step in "${steps[@]}"; do
   case "$step" in
     environment) bun --no-env-file .agents/skills/build/scripts/ci-environment.ts "$environment" ;;
     install) bun --no-env-file install --frozen-lockfile ;;
-    lint|build|test|build:agent) bun --no-env-file run "$step" ;;
+    lint|build|test|test:quick|build:agent) bun --no-env-file run "$step" ;;
     drift)
       git diff --exit-code -- apps/shared/Resources/OxServices.bundle \
         apps/shared/Resources/ModelServiceActions.json \

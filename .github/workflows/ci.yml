@@ -59,7 +59,7 @@ jobs:
 
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -78,10 +78,13 @@ jobs:
           check-latest: true
           package-manager-cache: false
       - run: npm install --global "npm@${{ steps.config.outputs.npm }}" --ignore-scripts
-      - run: bun run ci
+      # Every suite takes hours and wants browsers and a Mac: those run on the Mac before a release.
+      - run: bun run ci --quick
 
+  # The variable XCODE_RUNNER names a runner with the Xcode of .github/ci.json. Without one nothing below can run.
   apps:
-    runs-on: xcode-27
+    if: vars.XCODE_RUNNER != ''
+    runs-on: ${{ vars.XCODE_RUNNER }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -105,7 +108,7 @@ jobs:
 
   ios-prepare:
     needs: ios-changes
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.ios-changes.outputs.relevant == 'true'
+    if: vars.XCODE_RUNNER != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.ios-changes.outputs.relevant == 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/ios-prepare.yml
@@ -115,7 +118,7 @@ jobs:
 
   testflight:
     needs: [ios-changes, checks, apps, ios-prepare]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.ios-changes.outputs.relevant == 'true'
+    if: vars.XCODE_RUNNER != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.ios-changes.outputs.relevant == 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/ios-release.yml

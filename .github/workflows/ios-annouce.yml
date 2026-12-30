@@ -24,7 +24,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Both need the App Store's keys, which the variable APPSTORE_ANNOUNCE stands for.
   announce:
+    if: vars.APPSTORE_ANNOUNCE == 'true'
     runs-on: ubuntu-latest
     environment: appstore-announce
     permissions:
@@ -51,7 +53,7 @@ jobs:
           RELEASE_TAG_TOKEN: ${{ secrets.RELEASE_TAG_TOKEN }}
 
   whats-new:
-    if: github.ref == 'refs/heads/main'
+    if: vars.APPSTORE_ANNOUNCE == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: appstore-announce
     permissions:

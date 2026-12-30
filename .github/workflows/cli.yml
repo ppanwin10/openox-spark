@@ -49,9 +49,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # GitHub gives this repository no Mac unless the variable MAC_RUNNERS says so.
       - id: config
+        env:
+          MACS: ${{ vars.MAC_RUNNERS }}
         run: |
-          python3 -c 'import json; print("matrix=" + json.dumps({"include": json.load(open(".github/ci.json"))["cli"]}))' >> "$GITHUB_OUTPUT"
+          python3 -c 'import json, os; print("matrix=" + json.dumps({"include": [entry for entry in json.load(open(".github/ci.json"))["cli"] if os.environ["MACS"] == "true" or not entry["platform"].startswith("darwin")]}))' >> "$GITHUB_OUTPUT"
 
   build:
     needs: platforms
