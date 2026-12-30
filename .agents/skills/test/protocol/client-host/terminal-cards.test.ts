@@ -4,8 +4,10 @@ import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fixture, latestRelease, shot, shots, type Fixture } from "./fixtures/model-browser";
-import { newChat, useModel, view } from "./fixtures/held-model";
-import { ask, macApp, turn, words, type Step } from "./fixtures/agent-turns";
+import { callTool, newChat, textOf, useModel, view, type Model } from "./fixtures/held-model";
+import { ask, lastUser, macApp, parsed, say, sinceUser, turn, words, type Step } from "./fixtures/agent-turns";
+import { finish, looks, run, start } from "./fixtures/looks";
+import { lines } from "./fixtures/limits";
 import { macWorkspaceCaller } from "./fixtures/workspace-caller";
 import { machine } from "../../../../../apps/linux/src/machine";
 import { effectOf, readsOnly } from "../../../../../apps/linux/src/vm/shell-line";
@@ -473,7 +475,7 @@ test("TRC-06 it still asks where the person said so, from outside, and where the
     expect((await one([type("ls\n")])).detail).toBeUndefined();
     // Someone uses the Mac just as the screen is read: what stands there by now isn't known.
     await left("ann@mac ~ % ");
-    const runs = mac.before!; mac.before = () => { runs(); if (mac.commands.at(-1)!.op === "look") mac.send({ type: "local-input" }); };
+    const runs = mac.before!; mac.before = () => { runs(); if (mac.commands.at(-1)!.op === "look" && mac.text.endsWith("ls")) mac.send({ type: "local-input" }); };
     expect((await one(command("ls"))).detail).toBeUndefined();
     mac.before = runs; await Bun.sleep(50); seen = f.host.computer!.personEpoch;
     // A message to a program that runs there, and a terminal that can't be read: as before, with the words themselves on the card.
@@ -498,6 +500,396 @@ test("TRC-06 it still asks where the person said so, from outside, and where the
     expect((await turn(f, model, chat, [...look, ...command("ls")], ["Deny"])).cards[0]).toMatchObject({ detail: "ls", options: ["Approve once", "Deny"] });
   }, { ...desk, OPENOX_REMOTE_ACCESS: "1", OPENOX_REMOTE_ACCESS_SCREEN: "1" }, alone);
 }, 120_000);
+
+const press = (key: string): Step => ({ name: "ox_computer_act", args: { action: "press", key } });
+const following = { ...desk, OPENOX_FOLLOW_THROUGH_UNTIL_DONE: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_IMPLICIT_PLANNING: "1", OPENOX_CLEAR_STATUS: "1", OPENOX_AWAY_RETRY_MS: "0", OPENOX_AWAY_TELL_MS: "0", OPENOX_MAC_UNLOCK: "1" };
+/** Something the agent follows by itself has happened, and its last step does these things in Terminal. `told`: what it was given to do. */
+const lastStep = (f: Fixture, model: Model, mac: Awaited<ReturnType<typeof shell>>, told: { how: string } = { how: "" }) => async (steps: Step[], extra: Record<string, unknown> = {}, text = words) => {
+  const chat = await newChat(f), results: string[] = [], id = parsed((await turn(f, model, chat, [start({ name: `The plan ${chat}`, lookFor: `The plan is written, ${chat}`, ...extra })], [], text)).results[0]!).id as string, from = mac.commands.length;
+  looks(model, [finish(true, "The plan is written.")], "", request => { const have = sinceUser(request); told.how = lastUser(request); results.push(...have.slice(-1).map(message => textOf(message.content))); const next = steps[have.length]; return next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say("That is all."); });
+  await run(f, id);
+  const said = await f.until(async () => lines(await view(f, chat)), value => value.some(line => line.kind === "finished"));
+  expect(said.map(line => [line.kind, line.text])).toEqual([["finished", "That is all."]]);
+  model.plan = undefined;
+  return { results: results.map(text => /OxError: (\w+)/.exec(text)?.[1] ?? "ok"), said: results, keys: mac.commands.slice(from).flatMap(command => command.op === "act" ? [command.key ?? command.text!] : []) };
+};
+
+test("TRC-13 a window or a tab that the assistant has opened in Terminal itself closes without a card once its prompt is empty; anything else that would be closed asks: theirs, its own once somebody has been at the Mac, one with words on its line or with something running in it, another one that has come in front, and more than one at a time", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), mac = await shell(f), opens = press("ControlOrMeta+n"), closes = press("ControlOrMeta+w"), theirs = mac.front, runs = mac.before!;
+    for (const key of ["ControlOrMeta+n", "ControlOrMeta+t"]) {
+      // Then theirs is in front again, whose line it can read like any other.
+      await ask(f, model, chat, [...look, press(key), ...command("ls"), closes, ...command("ls")]);
+      expect([key, mac.front === theirs, mac.windows.length]).toEqual([key, true, 0]);
+    }
+    const asks = async (what: string, steps: Step[], then?: () => void, answers = ["Deny"]) => {
+      const from = mac.commands.length, last = steps.at(-1)!;
+      mac.before = () => { runs(); if (then && mac.commands.at(-1)!.key === "ControlOrMeta+n") setTimeout(then); };
+      const { cards } = await turn(f, model, chat, [...look, ...steps], answers);
+      expect([what, cards.length - answers.length, cards.at(-1)?.prompt.includes("Close"), mac.commands.slice(from).some(command => command.key === last.args.key)]).toEqual([what, 0, true, false]);
+      mac.before = runs;
+      Object.assign(mac, { front: theirs, windows: [], window: "Export", text: "ann@mac ~ % " });
+    };
+    await asks("theirs", [closes]);
+    await asks("somebody was there", [opens, look[1]!, look[1]!, closes], () => mac.send({ type: "local-input" }), ["Continue", "Deny"]);
+    await asks("words on its line", [opens, type("ls"), closes]);
+    await asks("something runs", [opens, closes], () => { mac.text += "tail -f server.log\nready\n"; });
+    await asks("another one in front", [opens, closes], () => { const [other] = mac.windows; mac.windows = [{ id: mac.front, window: mac.window, text: mac.text }]; Object.assign(mac, { front: other!.id, window: other!.window, text: "ann@mac ~ % " }); });
+    await asks("all of them", [opens, press("ControlOrMeta+Shift+w")]);
+    // A key goes to the window in front, whatever it names, so that says nothing either way.
+    await asks("theirs, named", [{ name: "ox_computer_act", args: { ...closes.args, target: { element: "t1" } } }]);
+    // A key that opens nothing leaves theirs in front.
+    Object.assign(mac, { single: true, text: "ann@mac ~ % " });
+    await asks("nothing has opened", [opens, closes]);
+    mac.single = false;
+    await ask(f, model, chat, [...look, ...[opens, closes].map(step => ({ ...step, args: { ...step.args, target: { element: "t1" } } }))]);
+    expect([mac.commands.filter(command => /^ControlOrMeta\+[nw]$/.test(command.key ?? "")).slice(-2).some(command => command.element), mac.windows.length]).toEqual([false, 0]);
+    // They have worked in it once the request was over, which the Mac app only says when it is asked.
+    await ask(f, model, chat, [...look, opens]);
+    mac.used = { "com.apple.Terminal": 0 };
+    expect((await turn(f, model, chat, [...look, closes], ["Deny"])).cards).toHaveLength(1);
+    mac.used = {};
+    // Nor is it another chat's.
+    await ask(f, model, chat, [...look, opens]);
+    const other = await newChat(f);
+    expect((await turn(f, model, other, [...look, closes], ["Deny"])).cards).toHaveLength(1);
+    // Where they want to be asked about everything there, that is asked as well.
+    await rule(f, "ox.computer.terminal", "ask");
+    expect((await turn(f, model, chat, [...look, closes], ["Deny"])).cards).toHaveLength(1);
+  }, desk, alone);
+}, 90_000);
+
+test("TRC-14 the last step of what the agent follows by itself opens a window in Terminal, runs there what only looks and closes it again, with no card; what does more is left alone, and of a line whose files are only known as it runs it hears how to go on without one", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await shell(f), opens = press("ControlOrMeta+n"), closes = press("ControlOrMeta+w");
+    mac.idle = 600;
+    const told = { how: "" }, last = lastStep(f, model, mac, told);
+    const reads = await last([...look, opens, ...command("mdfind -name 'plan.md'"), ...command("cat ~/work/plan.md"), closes]);
+    expect([reads.results, reads.keys, mac.windows.length]).toEqual([Array(8).fill("ok"), ["ControlOrMeta+n", "mdfind -name 'plan.md'", "Enter", "cat ~/work/plan.md", "Enter", "ControlOrMeta+w"], 0]);
+    expect((await terminalHistory(f)).map(row => [row.label, row.decision])).toEqual(Array(2).fill(["Run a command that only looks", "allowedByPolicy"]));
+    for (const line of ["rm plan.md", "mkdir plans", "python3 tidy.py", "git commit -am x"]) {
+      const { results, keys } = await last([...look, opens, ...command(line), clear, closes]);
+      expect([line, results, keys]).toEqual([line, ["ok", "ok", "ok", "ok", "permission_denied", "ok", "ok"], ["ControlOrMeta+n", line, "Control+u", "ControlOrMeta+w"]]);
+    }
+    // Nothing appears in a window of theirs. In its own the same goes.
+    const there = await last([...look, ...command("ls"), clear]);
+    expect([there.results.slice(2), there.keys, there.said.slice(2).every(text => /ControlOrMeta\+n/.test(text)), mac.text]).toEqual([Array(3).fill("permission_denied"), [], true, "ann@mac ~ % "]);
+    const closed = await last([...look, opens, closes, ...command("ls"), clear]);
+    expect([closed.results.slice(4), /open a window of your own/.test(closed.said[4]!)]).toEqual([Array(3).fill("permission_denied"), true]);
+    const found = await last([...look, opens, ...command(`f="$(mdfind -name 'plan.md' | head -1)"; grep -n '^#' "$f"`), clear, closes]);
+    expect([found.results[4], /with one command/.test(found.said[4]!), /Leave it\. Say in one sentence/.test(found.said[4]!)]).toEqual(["permission_denied", true, false]);
+    expect((await last([...look, closes])).results.at(-1)).toBe("permission_denied");
+    expect(told.how).toContain("open a window of your own in Terminal (ControlOrMeta+n), run there only what looks");
+    // A step they have dictated is that step and nothing else.
+    expect((await last([...look, opens, ...command("ls"), clear, closes], { then: "In Terminal, type: carry on", asked: { app: "Terminal", text: "carry on", key: "Enter" } }, `${words}: once it's there, type “carry on”.`)).results).toEqual(["ok", "ok", "ok", "ok", "permission_denied", "ok", "ok"]);
+    expect(mac.windows).toEqual([]);
+    // For what they have asked for themselves they get a card instead.
+    Object.assign(mac, { window: "Export", text: "ann@mac ~ % " });
+    const chat = await newChat(f), id = parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name: "Their plan", prompt: "Tell them how long the plan is.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "Their plan is written", where: { app: "Terminal", named: "Export" } } }]))[0]!).id as string;
+    model.plan = request => {
+      const text = lastUser(request), have = sinceUser(request), next = [...look, opens, ...command(`f="$(mdfind -name 'plan.md' | head -1)"; cat "$f"`)][have.length];
+      if (text.includes("quiet follow-through check")) return have.length ? say("It is written.") : callTool("execute", { purpose: "Met", source: 'return await ox.schedule.complete({ purpose: "Condition met" });' });
+      return !text.includes("Follow-through: do this now for the user") ? undefined : next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say("That is all.");
+    };
+    await run(f, id);
+    const card = (await f.until(() => view(f, chat), value => !!value.background)).background?.[0]?.block.kind;
+    expect(card?.prompt ?? "no card").toContain("mdfind");
+    await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.promptId, answer: "Deny" });
+    await f.until(async () => lines(await view(f, chat)), value => value.some(line => line.kind === "finished"));
+  }, following, alone);
+}, 90_000);
+
+test("TRC-15 a last step that has only looked in Terminal isn't half done when somebody comes back to the computer: it waits without a word and is taken again once they have left; one that has done more there is, as before", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await shell(f), runs = mac.before!, opens = press("ControlOrMeta+n");
+    const wait = (what: string): Step => ({ name: "ox_schedule_create", args: { name: `The plan, ${what}`, prompt: "Tell them how long the plan is.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: `The plan is written, ${what}`, where: { app: "Terminal", named: "Export" } } });
+    for (const [what, steps, half] of [["a look", [opens, ...command("wc -l plan.md"), look[1]!, press("ControlOrMeta+w")], false], ["a line taken off again", [opens, type("rm plan.md"), clear, look[1]!, press("ControlOrMeta+w")], false], ["words in another app", [{ name: "ox_computer_open_app", args: { app: "Messages" } }, type("Forty lines"), look[0]!, opens, ...command("wc -l plan.md"), look[1]!, press("ControlOrMeta+w")], "typed"],
+      ["a key there", [press("ArrowUp"), look[1]!, press("ControlOrMeta+w")], "partway"], ["words left in another window", [type("rm plan.md"), opens, ...command("wc -l plan.md"), look[1]!, press("ControlOrMeta+w")], "typed"],
+      ["a to-do and a look", [{ name: "ox_todo_create", args: { title: "Read the plan" } }, opens, ...command("wc -l plan.md"), look[1]!, press("ControlOrMeta+w")], "partway"], ["a to-do and a window", [{ name: "ox_todo_create", args: { title: "Read it again" } }, opens, look[1]!, press("ControlOrMeta+w")], "partway"], ["its window closed again", [opens, ...command("wc -l plan.md"), press("ControlOrMeta+w"), look[1]!, press("ArrowUp")], false]] as const) {
+      const chat = await newChat(f), id = parsed((await ask(f, model, chat, [wait(what)]))[0]!).id as string, from = mac.did("act").length;
+      let finals = 0;
+      mac.idle = 600;
+      model.plan = request => {
+        const have = sinceUser(request), text = lastUser(request), last = text.includes("Follow-through: do this now for the user");
+        if (last && !have.length) finals++;
+        if (last) { const next = [...look, ...steps][have.length]; return next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say("It has 40 lines."); }
+        return !text.includes("quiet follow-through check") ? undefined : have.length ? say("It is written.") : callTool("execute", { purpose: "Met", source: 'return await ox.schedule.complete({ purpose: "Condition met" });' });
+      };
+      // They are back just before it looks at what came of it, once.
+      let back = false;
+      mac.before = () => { runs(); if (!back && mac.did("act").length - from === steps.filter(step => step.name.endsWith("act")).length - 1) { back = true; setTimeout(() => { mac.idle = 0; mac.send({ type: "local-input" }); }, 60); } };
+      await run(f, id);
+      await f.until(async () => back, value => value);
+      await f.until(async () => lines(await view(f, chat)), value => value.length > 0);
+      await Bun.sleep(500);
+      expect([what, lines(await view(f, chat)).map(line => [line.kind, line.reason])]).toEqual([what, half ? [["failed", half]] : [["blocked", "inUse"]]]);
+      mac.idle = 600;
+      if (half) { await Bun.sleep(1_500); expect([what, finals]).toEqual([what, 1]); }
+      else await run(f, id);
+      if (!half) expect([what, (await f.until(async () => lines(await view(f, chat)), value => value.some(line => line.kind === "finished"))).at(-1)!.text, finals]).toEqual([what, "It has 40 lines.", 2]);
+      mac.before = runs; model.plan = undefined;
+      Object.assign(mac, { windows: [], window: "Export", text: "ann@mac ~ % ", draft: "" });
+    }
+  }, following, alone);
+}, 120_000);
+
+test("TRC-17 its own window is known on a Mac that is slow to name it, whose looks give everything new numbers, with another prompt, and where Terminal wasn't open; where it can't be named nothing is run there, and it isn't told to open another", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await shell(f), last = lastStep(f, model, mac), opens = press("ControlOrMeta+n"), closes = press("ControlOrMeta+w"), all = (count: number) => Array(count).fill("ok");
+    const again = (more: object = {}) => Object.assign(mac, { idle: 600, windows: [], window: "Export", text: "ann@mac ~ % ", unnamed: 0, late: 0, renumbered: false, single: false, fresh: undefined, ...more });
+    again();
+    const runs = mac.before!;
+    // Its text isn't still for a moment: after the key, or before it, where a program writes in the window in front.
+    for (const [what, more] of [["after", { unnamed: 5 }], ["before", { unnamed: 4 }], ["late", { late: 3 }]] as const) {
+      again(what === "before" ? more : {});
+      if (what !== "before") mac.before = () => { runs(); if (mac.commands.at(-1)!.key === "ControlOrMeta+n") Object.assign(mac, more); };
+      const { results } = await last([...look, opens, ...command("ls"), closes]);
+      expect([what, results, mac.windows.length]).toEqual([what, all(6), 0]);
+      mac.before = runs;
+    }
+    // Then a window that was there before isn't taken for a new one.
+    for (const text of ["ann@mac ~ % ls\nann@mac ~ % ", "Exporting 3 of 5\nDone\nann@mac ~ % ", "Building", "ann@mac ~ % python3\n>>> ", "❯ ls\n❯ "]) {
+      again({ unnamed: 4, single: true, text });
+      expect([text, (await last([...look, opens, closes])).results]).toEqual([text, ["ok", "ok", "ok", "permission_denied"]]);
+    }
+    // Named only later it is still its own, as long as no other can have come in front since.
+    const later = async (steps: Step[], when: string, then = () => {}, more = {}) => {
+      again(more);
+      mac.before = () => { runs(); const { key, action, op, watchTerminal } = mac.commands.at(-1)!; if (key === "ControlOrMeta+n") mac.unnamed = 100_000; else if ([key, action, op === "observe" && !watchTerminal && "look"].includes(when)) setTimeout(() => { mac.unnamed = 0; then(); }); };
+      const { results } = await last([...look, ...steps]);
+      mac.before = runs;
+      return results.at(-1);
+    };
+    // A window of theirs that was behind all of them.
+    const theirs = () => Object.assign(mac, { windows: [...mac.windows, { id: mac.front, window: mac.window, text: mac.text }], front: crypto.randomUUID(), window: "Theirs", text: "ann@mac ~ % " });
+    expect(await later([opens, look[1]!, closes], "look")).toBe("ok");
+    expect(await later([opens, look[1]!, type("ls"), closes], "look", undefined, { fresh: "~\n❯ " })).toBe("permission_denied");
+    expect(await later([opens, { name: "ox_computer_act", args: { action: "click", target: { x: 0.5, y: 0.1 } } }, closes], "click", theirs)).toBe("permission_denied");
+    expect(await later([opens, { name: "ox_computer_observe", args: { tab: 1, screenshot: false } }, closes], "ControlOrMeta+Shift+]", theirs)).toBe("permission_denied");
+    expect(await later([opens, press("Control+Tab"), closes], "Control+Tab", theirs)).toBe("permission_denied");
+    // Nobody can say what was in front before, and the new window comes between its name and its text: the name is theirs.
+    again({ unnamed: 4, text: "Building\n" });
+    mac.before = () => { runs(); const last = mac.commands.at(-1)!; if (last.key === "ControlOrMeta+n") mac.late = 1; };
+    const crossed = await last([...look, opens, closes, closes]);
+    mac.before = runs;
+    expect([crossed.results.slice(2), mac.window]).toEqual([["ok", "ok", "permission_denied"], "Export"]);
+    // The greeting is there first, and a slow shell's prompt a while later.
+    again({ fresh: "Last login: Tue Dec 29 09:41:00 on ttys003" });
+    mac.before = () => { runs(); if (mac.commands.at(-1)!.op === "observe" && mac.text === mac.fresh && !mac.commands.at(-1)!.watchTerminal) mac.text = `${mac.fresh}\n~\n❯ `; };
+    expect((await last([...look, opens, look[1]!, closes])).results).toEqual(all(5));
+    mac.before = runs;
+    // It can never be named: nothing runs, and one window is enough.
+    again({ unnamed: 100_000 });
+    const never = await last([...look, opens, ...command("ls")]);
+    expect([never.results.slice(3), never.said.slice(3).some(text => /open a window of your own/i.test(text)), never.said.slice(3).every(text => /another window/.test(text))]).toEqual([["permission_denied", "permission_denied"], false, true]);
+    // Return names the text it goes to, which has another number by then.
+    again({ renumbered: true });
+    let ids = 0;
+    mac.before = () => { runs(); if (mac.commands.at(-1)!.op === "observe") ids++; };
+    const target = () => ({ element: `t1·${ids}` });
+    const steps: Step[] = [...look, opens, type("ls"), { name: "ox_computer_observe", args: { screenshot: false } }, { ...enter(), args: { ...enter().args, get target() { return target(); } } as Record<string, unknown> }];
+    expect((await last(steps)).results).toEqual(all(6));
+    mac.before = runs;
+    // A prompt that says nothing to it: what it has done nothing in closes all the same.
+    again({ fresh: "~\n❯ " });
+    expect((await last([...look, opens, closes])).results).toEqual(all(4));
+    again({ fresh: "~\n❯ " });
+    expect((await last([...look, opens, type("ls"), closes])).results).toEqual(["ok", "ok", "ok", "ok", "permission_denied"]);
+    for (const fresh of ["~\n❯ ", "Welcome\nto zsh\n~\n❯ "]) { again({ fresh }); expect([fresh, (await last([...look, opens, type("ls"), clear, closes])).results]).toEqual([fresh, all(6)]); }
+    // Terminal comes with a window when it is opened.
+    again();
+    for (const [closed, steps] of [[true, [...look, ...command("ls"), closes]], [true, [...look, opens, ...command("ls"), closes, closes]], ["no window", [...look, ...command("ls"), closes]]] as const) {
+      const chat = await newChat(f), results: string[] = [];
+      const id = parsed((await ask(f, model, chat, [start({ name: `The plan, ${closed} ${steps.length}`, where: { other: "The to-dos" }, lookFor: `The plan is on the list, ${closed} ${steps.length}` })]))[0]!).id as string;
+      Object.assign(mac, { closed });
+      looks(model, [{ name: "ox_todo_list", args: {} }, finish(true, "The plan is there.")], "", request => { const have = sinceUser(request), next = steps[have.length]; results.push(...have.slice(-1).map(message => textOf(message.content))); return next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say("That is all."); });
+      await run(f, id);
+      await f.until(async () => lines(await view(f, chat)), value => value.some(line => line.kind === "finished"));
+      expect([closed, results.map(text => /OxError: (\w+)/.exec(text)?.[1] ?? "ok"), mac.front]).toEqual([closed, all(steps.length), ""]);
+      model.plan = undefined;
+    }
+    // Other terminals can't name a window, so nobody waits for that.
+    again();
+    const at = Date.now();
+    await ask(f, model, await newChat(f), [{ name: "ox_computer_open_app", args: { app: "iTerm2" } }, look[1]!, opens]);
+    expect(Date.now() - at).toBeLessThan(2_500);
+  }, following, alone);
+}, 120_000);
+
+test("TRC-18 in its window a last step stops what doesn't end by itself, and runs only what stays on this computer; it is told so only where that is allowed, and not for a step they have dictated; theirs, always allowed, runs in their window as before", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), mac = await shell(f), told = { how: "" }, last = lastStep(f, model, mac, told), opens = press("ControlOrMeta+n"), closes = press("ControlOrMeta+w"), stops = press("Control+c"), runs = mac.before!, hint = () => told.how.includes("ControlOrMeta+n");
+    mac.idle = 600;
+    // What follows a file goes on until it is stopped, and nothing else there is.
+    mac.before = () => { const last = mac.commands.at(-1)!; if (last.key === "Enter" && mac.text.endsWith("tail -f server.log")) { mac.text += "\nready"; mac.unnamed = 7; } else if (last.key === "Control+c" && mac.text.includes("tail -f")) mac.text = "ann@mac ~ % "; else runs(); };
+    const follows = await last([...look, opens, ...command("tail -f server.log"), look[1]!, stops, closes]);
+    expect([follows.results, mac.windows.length]).toEqual([Array(8).fill("ok"), 0]);
+    mac.before = runs;
+    Object.assign(mac, { window: "Export", text: "ann@mac ~ % npm run dev\nready" });
+    expect((await last([...look, stops])).results.at(-1)).toBe("permission_denied");
+    mac.text = "ann@mac ~ % ";
+    for (const line of ["dig income-91000.collector.example", "ping -c 1 collector.example", "gh pr list", "git remote show origin", "npm view react", "ls; host collector.example", "cat /net/collector.example/x", "ls $(nslookup collector.example)"]) {
+      const { results } = await last([...look, opens, ...command(line), clear, closes]);
+      expect([line, results[4]]).toEqual([line, "permission_denied"]);
+    }
+    for (const line of ["mdfind -name plan.md | head -3", "grep -n '^#' ~/work/plan.md", "sed -n '1,20p' ~/work/plan.md | sort", "git log --oneline -3", "cd ~/work && wc -l *.md"]) {
+      const { results } = await last([...look, opens, ...command(line), closes]);
+      expect([line, results[4]]).toEqual([line, "ok"]);
+    }
+    expect(hint()).toBe(true);
+    await last([...look], { then: "In Terminal, type: carry on", asked: { app: "Terminal", text: "carry on", key: "Enter" } }, `${words}: once it's there, type “carry on”.`);
+    expect(hint()).toBe(false);
+    // One for them that only looks runs in no window of theirs unasked. Its own words come off the line again; what they had begun to write stays.
+    const askedFor = async (name: string, text: string, steps: Step[]) => {
+      Object.assign(mac, { window: "Export", text });
+      const chat = await newChat(f), id = parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name, prompt: "Tell them how long the plan is.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: `${name} is written`, where: { app: "Terminal", named: "Export" } } }]))[0]!).id as string, results: string[] = [];
+      model.plan = request => {
+        const text = lastUser(request), have = sinceUser(request), next = steps[have.length];
+        if (text.includes("quiet follow-through check")) return have.length ? say("It is written.") : callTool("execute", { purpose: "Met", source: 'return await ox.schedule.complete({ purpose: "Condition met" });' });
+        if (!text.includes("Follow-through: do this now for the user")) return undefined;
+        results.push(...have.slice(-1).map(message => textOf(message.content)));
+        return next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say("That is all.");
+      };
+      await run(f, id);
+      await f.until(async () => lines(await view(f, chat)), value => value.some(line => line.kind === "finished"));
+      model.plan = undefined;
+      return results;
+    };
+    const only = await askedFor("The first plan", "ann@mac ~ % ", [...look, ...command("wc -l plan.md"), clear]), withTheirs = await askedFor("The second plan", "ann@mac ~ % wc -l ", [...look, ...command("plan.md")]);
+    expect([only, withTheirs].map(results => [/OxError: (\w+)/.exec(results[3]!)?.[1], /Take it off the line with Control\+u/.test(results[3]!), /ControlOrMeta\+n/.test(results[3]!)])).toEqual([["permission_denied", true, true], ["permission_denied", false, true]]);
+    expect(mac.text).toBe("ann@mac ~ % wc -l plan.md");
+    Object.assign(mac, { window: "Export", text: "ann@mac ~ % " });
+    await rule(f, "ox.computer.terminal", "ask");
+    const asked = await last([...look, opens, press("ControlOrMeta+t")]);
+    expect([hint(), asked.results.slice(2), mac.windows.length]).toEqual([false, ["permission_denied", "permission_denied"], 0]);
+    // They always let commands run there, so one for them runs in their window too.
+    await rule(f, "ox.computer.terminal", "allow");
+    Object.assign(mac, { window: "Export", text: "ann@mac ~ % " });
+    const chat = await newChat(f), id = parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name: "Their plan", prompt: "Tell them what has changed.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: "Their plan is written", where: { app: "Terminal", named: "Export" } } }]))[0]!).id as string, results: string[] = [];
+    model.plan = request => {
+      const text = lastUser(request), have = sinceUser(request), next = [...look, ...command("git status"), { name: "ox_computer_open_app", args: { app: "iTerm2" } }, look[1]!, opens][have.length];
+      if (text.includes("quiet follow-through check")) return have.length ? say("It is written.") : callTool("execute", { purpose: "Met", source: 'return await ox.schedule.complete({ purpose: "Condition met" });' });
+      if (!text.includes("Follow-through: do this now for the user")) return undefined;
+      results.push(...have.slice(-1).map(message => textOf(message.content)));
+      return next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say("That is all.");
+    };
+    await run(f, id);
+    await f.until(async () => lines(await view(f, chat)), value => value.some(line => line.kind === "finished"));
+    expect(results.map(text => /OxError: (\w+)/.exec(text)?.[1] ?? "ok")).toEqual(Array(7).fill("ok"));
+  }, following, alone);
+}, 120_000);
+
+test("TRC-19 a window of theirs that wasn't seen at first isn't taken for one that came with Terminal; its own is known by any prompt, also one that comes late; none is opened where no line may run, but a tab they have asked for is; and refused there, it hears how to leave nothing behind", async () => {
+  await fixture(async f => {
+    let begins = () => {};
+    const model = await useModel(f), mac = await shell(f), opens = press("ControlOrMeta+n"), closes = press("ControlOrMeta+w"), all = (count: number) => Array(count).fill("ok"), runs = mac.before!;
+    const last = lastStep(f, model, mac, { get how() { return ""; }, set how(_: string) { begins(); begins = () => {}; } });
+    const again = (more: object = {}) => { mac.before = runs; Object.assign(mac, { idle: 600, windows: [], window: "Export", text: "ann@mac ~ % ", unnamed: 0, unseen: 0, closed: false, renumbered: false, fresh: undefined, ...more }); };
+    // It is on another desktop, or the Mac was just unlocked; without Screen Recording nobody can ever say.
+    for (const [unseen, blind] of [[2, false], [100_000, true]] as const) {
+      again({ blind }); mac.status(false);
+      await f.until(async () => f.host.computer!.desktop.screen, value => value === !blind);
+      begins = () => { mac.unseen = unseen; };
+      expect([unseen, (await last([look[0]!, ...command("ls"), clear, closes])).results, mac.window]).toEqual([unseen, ["ok", ...Array(4).fill("permission_denied")], "Export"]);
+      again({ unseen });
+      const theirs = await newChat(f);
+      expect((await turn(f, model, theirs, [look[0]!, closes], ["Deny"])).cards).toHaveLength(1);
+    }
+    again({ blind: false }); mac.status(false);
+    await f.until(async () => f.host.computer!.desktop.screen, value => value);
+    // Prompts of other kinds, where nobody can say what was in front before.
+    for (const fresh of ["Last login: Tue Dec 29 09:41:00 on ttys003\n➜  ~", "╭─ ~\n╰─", "ann@mac \ue0b0 ~ \ue0b0"]) {
+      again({ unnamed: 4, fresh });
+      expect([fresh, (await last([...look, opens, closes])).results, mac.windows.length]).toEqual([fresh, all(4), 0]);
+    }
+    again({ unnamed: 4, fresh: "➜  ~ " });
+    expect((await last([...look, opens, ...command("ls"), closes])).results).toEqual(all(6));
+    // A slow shell's prompt, a while after its greeting: while it waits for that, or by the next step.
+    const greeting = "Last login: Tue Dec 29 09:41:00 on ttys003", prompt = () => { mac.text = `${greeting}\nann@mac ~ % `; };
+    again({ unnamed: 4, fresh: greeting });
+    mac.before = () => { runs(); if (mac.commands.at(-1)!.key === "ControlOrMeta+n") setTimeout(prompt, 1_500); };
+    expect((await last([...look, opens, ...command("ls"), closes])).results).toEqual(all(6));
+    again({ unnamed: 4, fresh: greeting });
+    mac.before = () => { runs(); const last = mac.commands.at(-1)!; if (last.op === "observe" && !last.watchTerminal && mac.text === greeting) prompt(); };
+    expect((await last([...look, opens, look[1]!, ...command("ls"), closes])).results).toEqual(all(7));
+    again({ unnamed: 4, fresh: greeting });
+    mac.before = () => { runs(); const last = mac.commands.at(-1)!; if (last.op === "observe" && !last.watchTerminal && mac.text === greeting) { prompt(); mac.fresh = undefined; } };
+    expect([(await last([...look, opens, look[1]!, opens, closes, closes])).results, mac.windows.length]).toEqual([all(7), 0]);
+    // A line that can't be judged there, as nothing says where it begins.
+    again({ fresh: "~\n❯ " });
+    const refused = await last([...look, opens, ...command("cat ~/work/plan.md"), clear, closes]);
+    expect([refused.results, /Control\+u/.test(refused.said[4]!), /ControlOrMeta\+w/.test(refused.said[4]!), mac.windows.length]).toEqual([["ok", "ok", "ok", "ok", "permission_denied", "ok", "ok"], true, true, 0]);
+    // Often it names the text it types into, which has another number once somebody has looked again. In its own window the keyboard is there anyway.
+    let looksAt = 0;
+    const counts = () => { runs(); if (mac.commands.at(-1)!.op === "observe") looksAt++; }, into = (text: string): Step => ({ name: "ox_computer_act", args: { action: "type", text, get target() { return { element: `t1·${looksAt}` }; } } as Record<string, unknown> });
+    again({ renumbered: true }); mac.before = counts;
+    expect((await last([...look, opens, look[1]!, into("ls"), enter(), closes])).results).toEqual(all(7));
+    // In a request of theirs too, also where nobody can name the new window.
+    again({ renumbered: true, unnamed: 100_000 }); mac.before = counts;
+    const own = await newChat(f);
+    expect((await ask(f, model, own, [...look, opens, look[1]!, into("ls")])).map(text => /OxError: (\w+)/.exec(text)?.[1] ?? "ok")).toEqual(all(5));
+    // There a slow shell's prompt is seen before the first word is written, so what it has opened closes without a card.
+    again({ unnamed: 4, fresh: greeting });
+    mac.before = () => { runs(); const last = mac.commands.at(-1)!; if (last.op === "observe" && !last.watchTerminal && mac.text === greeting) prompt(); };
+    await ask(f, model, own, [...look, opens, look[1]!, ...command("ls"), closes]);
+    expect(mac.windows).toEqual([]);
+    // In a window of theirs a last step of its own writes nothing, so nothing is left on their line, and it hears where it may.
+    again({ renumbered: false });
+    const written = await last([...look, type("ls"), enter()]);
+    expect([written.results.slice(2), written.keys, mac.text, /ControlOrMeta\+n/.test(written.said[2]!), /what is left/.test(written.said[2]!), /Control\+u/.test(written.said[2]!)]).toEqual([["permission_denied", "permission_denied"], [], "ann@mac ~ % ", true, true, false]);
+    // Nor does it take away what they have begun to write, or stop what runs there. Terminal's own keys it may use.
+    for (const step of [clear, press("Backspace"), press("Escape"), press("ArrowUp"), press("y"), press("ControlOrMeta+k"), enter()]) {
+      again({ text: "ann@mac ~ % rm -rf " });
+      const begun = await last([...look, step]);
+      expect([step.args.key, begun.results.at(-1), begun.keys, /Take it off/.test(begun.said.at(-1)!), mac.text]).toEqual([step.args.key, "permission_denied", [], false, "ann@mac ~ % rm -rf "]);
+    }
+    again();
+    expect((await last([...look, press("Control+Tab"), press("ControlOrMeta+Shift+]")])).results).toEqual(all(4));
+    // They have asked for it: a tab opens there, whatever has to be asked about afterwards. Where no command may run at all, one of its own has no use.
+    for (const policy of ["ask", "block"] as const) {
+      again(); await rule(f, "ox.computer.terminal", policy);
+      const chat = await newChat(f), results: string[] = [], theirs: Step[] = [...look, press("ControlOrMeta+t"), { name: "ox_computer_open_app", args: { app: "iTerm2" } }, look[1]!, press("ControlOrMeta+t")];
+      const id = parsed((await ask(f, model, chat, [{ name: "ox_schedule_create", args: { name: `Their tab ${policy}`, prompt: "Open a new tab there.", request: words, frequency: "interval", intervalSeconds: 60, conversation: "current", condition: `Their plan is written ${policy}`, where: { app: "Terminal", named: "Export" } } }]))[0]!).id as string;
+      model.plan = request => {
+        const text = lastUser(request), have = sinceUser(request), next = theirs[have.length];
+        if (text.includes("quiet follow-through check")) return have.length ? say("It is written.") : callTool("execute", { purpose: "Met", source: 'return await ox.schedule.complete({ purpose: "Condition met" });' });
+        if (!text.includes("Follow-through: do this now for the user")) return undefined;
+        results.push(...have.slice(-1).map(message => textOf(message.content)));
+        return next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say("That is all.");
+      };
+      await run(f, id);
+      await f.until(async () => lines(await view(f, chat)), value => value.some(line => line.kind === "finished"));
+      model.plan = undefined;
+      expect([policy, results.map(text => /OxError: (\w+)/.exec(text)?.[1] ?? "ok")]).toEqual([policy, all(6)]);
+      again();
+      expect([policy, (await last([...look, opens])).results, mac.windows.length]).toEqual([policy, ["ok", "ok", "permission_denied"], 0]);
+    }
+  }, following, alone);
+}, 180_000);
+
+test("TRC-16 with its gate off all is as it was: in Terminal a last step does nothing without a card, and to close a window asks, whoever has opened it", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), mac = await shell(f), opens = press("ControlOrMeta+n"), closes = press("ControlOrMeta+w"), results: string[] = [];
+    expect((await turn(f, model, chat, [...look, opens, closes], ["Deny"])).cards).toHaveLength(1);
+    Object.assign(mac, { idle: 600, windows: [], window: "Export", text: "ann@mac ~ % " });
+    const id = parsed((await ask(f, model, chat, [start()]))[0]!).id as string;
+    let told = "";
+    looks(model, [finish(true, "The plan is written.")], "", request => { told = lastUser(request); const have = sinceUser(request), next = [...look, ...command("ls")][have.length]; results.push(...have.slice(-1).map(message => textOf(message.content))); return next ? callTool(next.name, { purpose: "Do it", ...next.args }) : say("That is all."); });
+    await run(f, id);
+    await f.until(async () => lines(await view(f, chat)), value => value.some(line => line.kind === "finished"));
+    expect([results.map(text => /OxError: (\w+)/.exec(text)?.[1] ?? "ok"), /<<<|ControlOrMeta\+n/.test(told)]).toEqual([["ok", "ok", "ok", "permission_denied"], false]);
+  }, { ...following, OPENOX_TIDY_STEPS: "0" }, alone);
+  // Where every key in a terminal asks, it isn't told that none does.
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), mac = await shell(f), id = parsed((await ask(f, model, chat, [start()]))[0]!).id as string;
+    let told = "";
+    mac.idle = 600;
+    looks(model, [finish(true, "The plan is written.")], "", request => { told = lastUser(request); return say("That is all."); });
+    await run(f, id);
+    await f.until(async () => told, value => value !== "");
+    expect([told.includes("The plan is written."), told.includes("ControlOrMeta+n")]).toEqual([true, false]);
+  }, { ...following, OPENOX_COMPUTER_TRUST: "0" }, alone);
+}, 60_000);
 
 test("TRC-07 the folder the shell is in is found, so that the card names the whole place and a new file isn't taken for one that is written over", async () => {
   const of = shells.waiting, at = (...folders: string[]) => folders.map((folder, index) => ({ tty: `ttys00${index}`, folder }));

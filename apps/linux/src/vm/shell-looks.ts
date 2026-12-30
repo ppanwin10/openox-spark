@@ -8,6 +8,9 @@ const looks = list(`ls ll la dir vdir exa eza lsd df stat pwd echo cat tac head 
   locale tty true false : sleep clear [[ seq expr shasum md5 md5sum sha1sum sha256sum cksum sum strings hexdump od nm otool size nproc getconf dirs fg bg xcbeautify xcpretty shellcheck cd pushd popd wait top htop btop zcat zipinfo`);
 /** Of these, what a file holds never shows: only its name, size or date. */
 export const outside = list("ls ll la dir vdir exa eza lsd df du stat find fd tree basename dirname realpath readlink wc mdls test [ [[ file which mkdir rm rmdir unlink chmod chown touch");
+/** These read files, names and settings of this computer and ask nobody else. */
+export const atHome = list(`ls ll la dir stat pwd echo printf cat tac head tail cut tr nl column rev paste fold fmt comm cmp diff colordiff basename dirname realpath readlink which type mdfind mdls true false : clear [[ [ test seq expr
+  shasum md5 md5sum sha1sum sha256sum cksum sum strings hexdump od xxd cd pushd popd wc grep egrep fgrep zgrep rg ag ack sed gsed awk gawk sort uniq find fd tree du df file date plutil jq json.tool zcat zipinfo less more bat sleep`);
 export const touchy = /^(?:PATH|LD_\w+|DYLD_\w+|\w*PAGER|EDITOR|VISUAL|BASH_ENV|ENV|IFS|PROMPT\w*|PS\d|GIT_\w+|SHELL|ZDOTDIR|HOME|NODE_OPTIONS|PYTHON\w+|PERL5\w+|RUBY\w+)$/;
 const secretName = /(?:TOKEN|SECRET|PASSW|PRIVATE_KEY|API_?KEY|ACCESS_KEY|CREDENTIAL|COOKIE|(?<!SSH_)AUTH|DATABASE_URL|DB_UR[IL]|CONNECTION_STRING|DSN$|_PAT$)/i;
 /** Where keys, passwords and people's messages are kept: by the names such files have, and, as programs keep their sign-ins there too, anything hidden right in someone's home folder or in what an app stores for itself. */

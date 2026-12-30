@@ -16,7 +16,7 @@ export type Theirs = "works" | "asks";
 /** `again`: how long until it can be tried again, where that is known. `from`: where what it saw came from, if that isn't public. */
 export type LookEnd = { result: Verdict; why?: Unseen; /** Of "inUse": it was a request of the person's own that had the computer. */ theirs?: Theirs; saw?: string; again?: number; from?: string[] };
 /** `cut`: what stands between the start and the end of a long window is missing. */
-export type Sight = { app: { name: string; bundleID: string; pid: number }; title: string; text: string; cut?: true };
+export type Sight = { app: { name: string; bundleID: string; pid: number }; title: string; text: string; /** When it was read. */ at: number; cut?: true };
 /** `there`: what is there instead. */
 export type Missing = { why: Unseen; there?: string };
 export const isMissing = (value: Sight | Missing): value is Missing => "why" in value;

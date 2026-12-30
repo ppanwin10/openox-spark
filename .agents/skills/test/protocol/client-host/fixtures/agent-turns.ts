@@ -58,15 +58,15 @@ export const notices = (f: Fixture) => {
   return seen;
 };
 
-export type Command = { type: string; id: string; op: string; guarded?: boolean; app?: string; window?: string; place?: boolean; named?: string; earlier?: boolean; fields?: "focus" | "beside" | "window"; pid?: number; x?: number; y?: number; action?: string; text?: string; key?: string; element?: string; expects?: { drafts?: string[]; boxes?: string; box?: string; end?: string } };
+export type Command = { type: string; id: string; op: string; guarded?: boolean; app?: string; window?: string; place?: boolean; named?: string; earlier?: boolean; watchTerminal?: boolean; maxElements?: number; fields?: "focus" | "beside" | "window"; pid?: number; x?: number; y?: number; action?: string; text?: string; key?: string; element?: string; expects?: { drafts?: string[]; boxes?: string; box?: string; end?: string } };
 type Reply = { ok: boolean; data?: unknown; error?: string; message?: string } | undefined;
 export const terminal = { name: "Terminal", bundleID: "com.apple.Terminal", pid: 202 };
 const apps = [terminal, { name: "Messages", bundleID: "com.apple.MobileSMS", pid: 303 }, { name: "WeChat", bundleID: "com.tencent.xinWeChat", pid: 404 }, { name: "Google Chrome", bundleID: "com.google.Chrome", pid: 505 }, { name: "GitHub Copilot", bundleID: "com.github.githubapp", pid: 606 }, { name: "iTerm2", bundleID: "com.googlecode.iterm2", pid: 909 }, { name: "Mail", bundleID: "com.apple.mail", pid: 707 }, { name: "Superhuman", bundleID: "com.superhuman.electron", pid: 808 }];
 /** Decision 0300: what the Mac app can tell from the rest: a window, a tab of Terminal that isn't the one shown (`tab`), or a window on another desktop (`desk`). `text`: what Terminal shows; `rows` and `says`: a list's rows and the words
- * in another app's window, in order. `before`: what has scrolled away. `slow`: its app doesn't answer in time. `cut`: only the start and the end of it could be read. `asleep`: other windows have covered it for so long that nothing in it can be read until it is shown. */
-export type Place = { app: string; title: string; text?: string; before?: string; rows?: string[]; says?: string[]; tab?: boolean; desk?: boolean; slow?: boolean; cut?: boolean; asleep?: boolean };
+ * in another app's window, in order; `button`: one that stands after so many of them; `tall`: something that covers all of it, such as a picture far above, which the Mac gives as if it began at the top of the screen. `before`: what has scrolled away. `slow`: its app doesn't answer in time. `cut`: only the start and the end of it could be read. `asleep`: other windows have covered it for so long that nothing in it can be read until it is shown. */
+export type Place = { app: string; title: string; text?: string; before?: string; rows?: string[]; says?: string[]; button?: { at: number; label: string }; tall?: "AXImage" | "AXTextArea"; tab?: boolean; desk?: boolean; slow?: boolean; cut?: boolean; asleep?: boolean };
 /** `text`: what Terminal shows. `draft`: what is typed in another app's message field, `shows`: what else its window says. `hold`: a command it never answers. `before`: what happens as each command arrives. `did`: the commands of these kinds so far. */
-type Mac = { /** Its message box keeps what stands there, whatever key deletes it. */ sticks?: boolean; /** An app keeps the display on for a film or a call, as macOS tells while that app is in front, or behind the lock screen as well. */ film?: "in front" | "always"; /** How many looks after an unlock find its windows not back yet. */ waking?: number; /** What an app is called in the language of this Mac. */ called?: Record<string, string>; places?: Place[]; tabs: "allowed" | "ask" | "denied"; app: typeof terminal; button: string; saved: boolean; idle: number; /** How many seconds ago the person last used which app; undefined for a Mac app that doesn't tell them apart. */ used?: Record<string, number>; text: string; draft: string; /** What stands in a second message box beside the same button. */ other: string; /** What stands in a box of the same window that has nothing to do with the button, such as a document that is open beside the chat. */ apart: string; /** How many files or pictures stand beside the message box, each with a button to remove it. */ attached: number; /** The keyboard is on something of this kind and not in the message box. */ on: string; /** An app whose message box can't be read. */ mute: boolean; /** A window too large to find all of its boxes. */ vast: boolean; shows: string[]; /** The title of the other apps' windows. */ title: string; window: string; readable: boolean; hold: string; before?: () => void; commands: Command[];
+type Mac = { /** The window of the terminal that is in front, and those behind it: ⌘N and ⌘T open one, ⌘W closes one. */ front: string; windows: { id: string; window: string; text: string }[]; /** No other window opens there, whatever key asks for one. */ single?: boolean; /** What a window shows that has just opened. */ fresh?: string; /** How many times it can't name the window in front, as its text isn't still. */ unnamed?: number; /** How many times it still names the one from before, as a new one takes a moment to come. */ late?: number; /** Every look gives its elements new numbers, and one from before is gone. */ renumbered?: boolean; /** Terminal isn't running until it is opened, or has no window until then. */ closed?: boolean | "no window"; /** How many times its window isn't seen before it comes forward, though it has one: it is on another desktop, or the Mac was just unlocked. */ unseen?: number; /** Without Screen Recording. */ blind?: boolean; /** Its message box keeps what stands there, whatever key deletes it. */ sticks?: boolean; /** An app keeps the display on for a film or a call, as macOS tells while that app is in front, or behind the lock screen as well. */ film?: "in front" | "always"; /** How many looks after an unlock find its windows not back yet. */ waking?: number; /** What an app is called in the language of this Mac. */ called?: Record<string, string>; places?: Place[]; tabs: "allowed" | "ask" | "denied"; app: typeof terminal; button: string; saved: boolean; idle: number; /** How many seconds ago the person last used which app; undefined for a Mac app that doesn't tell them apart. */ used?: Record<string, number>; text: string; draft: string; /** What stands in a second message box beside the same button. */ other: string; /** What stands in a box of the same window that has nothing to do with the button, such as a document that is open beside the chat. */ apart: string; /** How many files or pictures stand beside the message box, each with a button to remove it. */ attached: number; /** The keyboard is on something of this kind and not in the message box. */ on: string; /** An app whose message box can't be read. */ mute: boolean; /** A window too large to find all of its boxes. */ vast: boolean; shows: string[]; /** The title of the other apps' windows. */ title: string; window: string; readable: boolean; hold: string; before?: () => void; commands: Command[];
   messages: { type: string; on?: boolean; background?: boolean; id?: string }[]; send(value: unknown): void; status(locked: boolean, saved?: boolean): void; did(...ops: string[]): Command[];
   /** Decision 0306: whether it is locked; `stuck`: it doesn't lock when told to; `deaf`: it still does what comes between a touch and the lock; `touch`: someone moves its mouse or presses a key; `leave`: the Mac app goes away. */ readonly locked: boolean; stuck: boolean; deaf: boolean; touch(): void; leave(): Promise<void> };
 /** The Mac app's side of the bridge, with Terminal and two apps to write messages in. `idle` is how many seconds nobody has used the Mac. `places`: what is open, for a Mac app that tells its windows and tabs apart (decision 0300);
@@ -75,14 +75,14 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
   await f.host.updateSettings({ computerUse: true });
   const { secret } = JSON.parse(await readFile(join(f.host.paths.data, "computer-bridge.json"), "utf8")) as { secret: string };
   const socket = new WebSocket(`${f.origin.replace("http", "ws")}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
-  let isLocked = options.locked === true, opened: "guarded" | "plain" | undefined, openings = 0, touched = false, halted = "", chosen = false;
-  const mac: Mac = { places: options.places, tabs: options.tabs ?? "allowed", app: terminal, button: "Send", saved: options.unlockSaved === true, idle: 1, used: {}, text: "Exporting 3 of 5", draft: "", other: "", apart: "", attached: 0, on: "", mute: false, vast: false, shows: [], title: "Ann", window: "Export", readable: true, hold: "", commands: [], messages: [],
+  let numbers = 0, isLocked = options.locked === true, opened: "guarded" | "plain" | undefined, openings = 0, touched = false, halted = "", chosen = false;
+  const mac: Mac = { front: crypto.randomUUID(), windows: [], places: options.places, tabs: options.tabs ?? "allowed", app: terminal, button: "Send", saved: options.unlockSaved === true, idle: 1, used: {}, text: "Exporting 3 of 5", draft: "", other: "", apart: "", attached: 0, on: "", mute: false, vast: false, shows: [], title: "Ann", window: "Export", readable: true, hold: "", commands: [], messages: [],
     send: value => socket.send(JSON.stringify(value)), did: (...ops) => mac.commands.filter(command => ops.includes(command.op)),
     get locked() { return isLocked; }, stuck: false, deaf: false,
     // What OpenOx does there stops first, so that nothing of it reaches the lock screen, which takes a moment to come.
     touch: () => { touched = true; halted = mac.commands.at(-1)?.id ?? ""; mac.send({ type: "local-input" }); if (opened === "guarded" && !mac.stuck) locksLater(); },
     leave: async () => { socket.close(); await f.until(async () => f.host.computer!.desktop.bridge, there => !there); },
-    status: (locked, saved = mac.saved) => { mac.saved = saved; isLocked = locked; if (locked) { opened = undefined; touched = false; } else openings++; mac.send({ type: "status", version: 1, background: 1, drafts: 1, ...telling(), display: { width: 1440, height: 900 }, screen: true, accessibility: true, locked, unlockSaved: saved }); } };
+    status: (locked, saved = mac.saved) => { mac.saved = saved; isLocked = locked; if (locked) { opened = undefined; touched = false; } else openings++; mac.send({ type: "status", version: 1, background: 1, drafts: 1, ...telling(), display: { width: 1440, height: 900 }, screen: !mac.blind, accessibility: true, locked, unlockSaved: saved }); } };
   /** As on a Mac, that takes a moment, whoever asked for it. */
   const locksLater = (then?: () => void) => { const mine = openings; setTimeout(() => { if (!isLocked && openings === mine) mac.status(true); then?.(); }, 250); };
   // Each app has a message box of its own.
@@ -93,7 +93,7 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
   const holds = (place: Place) => place.text ?? [...place.rows ?? [], ...place.says ?? []].join("\n");
   const contents = (place: Place, limit: number, earlier = false) => { const text = `${earlier ? `${place.before ?? ""}\n` : ""}${place.text ?? ""}`.trim(); return place.app === "Terminal"
     ? [{ id: "t1", role: "AXTextArea", label: "", value: text.slice(-limit), terminalText: text.length > limit ? "visible-tail" : "visible", x: 0, y: 0, width: 1, height: 1 }]
-    : [...(place.rows ?? []).map(label => ["AXRow", label]), ...(place.says ?? []).map(label => ["AXStaticText", label])].map(([role, label], index) => ({ id: `w${index}`, role, label, x: 0, y: index / 100, width: 0.5, height: 0.01 })); };
+    : [...place.tall ? [[place.tall, "The whole page"]] : [], ...(place.rows ?? []).map(label => ["AXRow", label]), ...(place.says ?? []).map(label => ["AXStaticText", label])].map(([role, label], index) => ({ id: `w${index}`, role, label, x: 0, y: index / 100, ...label === "The whole page" ? { width: 1, height: 1 } : { width: 0.5, height: 0.01 } })).toSpliced(place.button?.at ?? 0, 0, ...place.button ? [{ id: "button", role: "AXButton", label: place.button.label, x: 0.9, y: 0.9, width: 0.05, height: 0.05 }] : []); };
   /** What Accessibility gives of a terminal's window besides its text: the name of each tab, also of those that aren't shown. */
   const bar = (place: Place) => place.app !== "Terminal" || mac.places!.filter(other => other.app === "Terminal" && !other.desk).length < 2 ? []
     : mac.places!.filter(other => other.app === "Terminal" && !other.desk).map((other, index) => ({ id: `r${index}`, role: "AXRadioButton", label: other.title, x: index / 10, y: 0, width: 0.1, height: 0.02 }));
@@ -101,6 +101,10 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
   const shown = () => mac.places?.find(place => place.app === mac.app.name && !place.tab && !place.desk);
   /** A terminal's window has more in its title than the tab has: what runs in it and its size. */
   const windowTitle = (place: Place) => place.app === "Terminal" ? `${place.title} — zsh — 80×24` : place.title;
+  /** Of the window in front it gives so many, from its start. */
+  const first = <T>(all: T[], most: number) => ({ elements: all.slice(0, most), truncated: all.length > most });
+  /** Of a long window its start and its end. */
+  const within = <T>(all: T[], most: number, cut: boolean) => ({ elements: all.length > most ? [...all.slice(0, Math.floor(most / 3)), ...all.slice(-(most - Math.floor(most / 3)))] : all, truncated: cut || all.length > most });
   /** What the Mac app answers when it is asked for one place (`place`) or, by the assistant, for a window it names. */
   const lookAt = (command: Command): Reply => {
     const app = apps.find(item => [item.name, item.bundleID].includes(command.app!) && mac.places!.some(place => place.app === item.name)), titles = (list: Place[]) => list.map(place => place.title).join("; ");
@@ -113,7 +117,7 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     const asleep = open.filter(place => place.asleep);
     if (!isLocked && asleep.length && (!titled.length || titled[0]!.asleep)) return { ok: false, error: "covered", message: titles(asleep) };
     if (command.place && fits.length > 1) return { ok: false, error: "several", message: titles(fits) };
-    if (fits[0]) return { ok: true, data: { app, window: { title: scripted ? fits[0].title : windowTitle(fits[0]) }, windows: open.map(place => place.title), elements: [...scripted ? [] : bar(fits[0]), ...contents(fits[0], command.earlier ? 20_000 : 4_000, command.earlier)], truncated: fits[0].cut === true } };
+    if (fits[0]) return { ok: true, data: { app, window: { title: scripted ? fits[0].title : windowTitle(fits[0]) }, windows: open.map(place => place.title), ...within([...scripted ? [] : bar(fits[0]), ...contents(fits[0], command.earlier ? 20_000 : 4_000, command.earlier)], command.maxElements ?? 200, fits[0].cut === true) } };
     const away = own.filter(place => !open.includes(place)), meant = away.filter(place => !words || has(place.title, words));
     if (isLocked) return { ok: false, error: "locked" };
     if (meant.some(place => place.tab)) return { ok: false, error: "hidden_tab", message: titles(meant) };
@@ -135,8 +139,10 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
   const answer = (command: Command): Reply => {
     if (command.op === "idle") return { ok: true, data: { seconds: mac.idle, ...mac.film === "always" || mac.film && !isLocked ? { watching: true } : {}, ...command.app && mac.used ? { app: mac.used[command.app] ?? 86_400 } : {} } };
     if (options.guards && !["unlock", "unlock_with", "lock", "unlock_keep"].includes(command.op)) { if (!mac.deaf && (halted === command.id || touched && opened === "guarded")) return { ok: false, error: "stopped" }; if (isLocked) return { ok: false, error: "locked" }; }
+    if (mac.closed && command.op === "look" && [terminal.name, terminal.bundleID].includes(command.app!)) return { ok: false, error: mac.closed === true ? "not_running" : "no_window" };
+    if (mac.unseen && command.op === "look" && [terminal.name, terminal.bundleID].includes(command.app!) && mac.unseen-- > 0) return { ok: false, error: "no_window" };
     if (mac.places && command.op === "look") return lookAt(command);
-    if (mac.places && command.op === "observe") { const place = shown(); return { ok: true, data: { app: mac.app, window: { title: place ? windowTitle(place) : "" }, display: { width: 1440, height: 900 }, elements: place ? [...bar(place), ...contents(place, 500).filter(item => item.role !== "AXRow")] : [], truncated: false } }; }
+    if (mac.places && command.op === "observe") { const place = shown(); return { ok: true, data: { app: mac.app, window: { title: place ? windowTitle(place) : "" }, display: { width: 1440, height: 900 }, ...first(place ? [...bar(place), ...contents(place, 500).filter(item => item.role !== "AXRow")] : [], command.maxElements ?? 200) } }; }
     if (mac.places && command.op === "act" && mac.app === terminal) {
       const tabs = mac.places.filter(place => place.app === "Terminal" && !place.desk), at = tabs.findIndex(place => !place.tab), step = /^ControlOrMeta\+Shift\+([[\]])$/.exec(command.key ?? "")?.[1];
       if (step) tabs.forEach((place, index) => { place.tab = index !== (at + (step === "]" ? 1 : tabs.length - 1)) % tabs.length; });
@@ -155,8 +161,9 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     if (other) return !mac.readable ? { ok: false, error: "slow" } : { ok: true, data: { app: other, window: { title: mac.title }, windows: [mac.title], elements: [...boxes(other.pid), ...mac.shows.map((label, index) => ({ id: `s${index}`, role: "AXStaticText", label, x: 0, y: 0.1, width: 0.8, height: 0.1 }))], truncated: false } };
     if (command.op === "look") return mac.readable ? { ok: true, data: { app: terminal, window: { title: mac.window }, windows: [mac.window, "Another"], elements: area(4_000), truncated: false } }
       : { ok: false, error: "no_window", message: mac.window };
-    if (command.op === "open_app") { mac.app = apps.find(app => app.name === command.app || app.bundleID === command.app) ?? mac.app; for (const place of mac.places ?? []) if (place.app === mac.app.name) place.desk = place.asleep = false; return { ok: true, data: { app: mac.app } }; }
-    if (command.op === "observe") return { ok: true, data: { app: mac.app, window: { title: mac.window }, display: { width: 1440, height: 900 }, elements: area(500), truncated: false } };
+    if (mac.closed && command.op === "open_app" && [terminal.name, terminal.bundleID].includes(command.app!)) Object.assign(mac, { closed: false, windows: [], front: crypto.randomUUID(), window: "ann — -zsh — 80×24", text: mac.fresh ?? "Last login: Tue Dec 29 09:41:00 on ttys003\nann@mac ~ % " });
+    if (command.op === "open_app") { mac.unseen = 0; mac.app = apps.find(app => app.name === command.app || app.bundleID === command.app) ?? mac.app; for (const place of mac.places ?? []) if (place.app === mac.app.name) place.desk = place.asleep = false; return { ok: true, data: { app: mac.app } }; }
+    if (command.op === "observe") return { ok: true, data: { app: mac.app, window: { title: mac.window }, display: { width: 1440, height: 900 }, elements: area(500), truncated: false, ...command.watchTerminal && mac.app === terminal && !(mac.unnamed && mac.unnamed-- > 0) ? { terminalTarget: mac.late && mac.late-- > 0 ? mac.windows.at(-1)?.id ?? mac.front : mac.front } : {} } };
     // As the Mac app does, the lock's new state follows its answer.
     if (command.op === "lock" && !isLocked && (mac.stuck || touched && opened !== "guarded")) return { ok: false, error: mac.stuck ? "not_locked" : "in_use" };
     // Typed on a device of theirs: it is theirs from then on.
@@ -172,7 +179,11 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     else if (command.op === "act") chosen = false;
     if (command.op === "act") { if (command.action === "type") { if (mac.app === terminal) mac.text += command.text; else mac.draft += command.text; } else if (command.key === "Enter" && mac.app !== terminal) mac.draft = "";
       // What stands at a shell's prompt goes with ⌃U and ⌃C.
-      else if (mac.app === terminal && ["Control+u", "Control+c"].includes(command.key!)) mac.text = mac.text.replace(/^(\S+@\S+ \S+ [%$#] ).*$(?![\s\S])/m, "$1");
+      else if (mac.app === terminal && ["Control+u", "Control+c"].includes(command.key!)) mac.text = mac.text.replace(/^(\S+@\S+ \S+ [%$#] |❯ ).*$(?![\s\S])/m, "$1");
+      else if (mac.app === terminal && ["ControlOrMeta+n", "ControlOrMeta+t"].includes(command.key!)) { if (!mac.single) {
+        mac.windows.push({ id: mac.front, window: mac.window, text: mac.text });
+        Object.assign(mac, { front: crypto.randomUUID(), window: "ann — -zsh — 80×24", text: mac.fresh ?? "Last login: Tue Dec 29 09:41:00 on ttys003\nann@mac ~ % " });
+      } } else if (mac.app === terminal && command.key === "ControlOrMeta+w") { const next = mac.windows.pop(); Object.assign(mac, { front: next?.id ?? "", window: next?.window ?? "", text: next?.text ?? "" }); }
       // A click on the button sends what the box holds.
       else if (command.action === "click" && (command.element === "b1" || command.x === 0.9) && mac.app !== terminal) mac.draft = "";
       return { ok: true, data: { app: mac.app, window: { title: mac.window }, changed: true, ...mac.app === terminal ? {} : { focused: mac.mute ? null : { pid: mac.app.pid, role: "AXTextArea", label: "Message", value: mac.draft.slice(0, 200) } } } }; }
@@ -188,7 +199,11 @@ export async function macApp(f: Fixture, options: { locked?: boolean; unlockSave
     mac.commands.push(message);
     mac.before?.();
     if (mac.hold === message.op) return;
+    const numbered = mac.renumbered && message.op === "act" && message.element ? message.element.split("·") : undefined;
+    if (numbered && numbered[1] !== String(numbers)) { mac.send({ type: "result", id: message.id, ok: false, error: "element_gone" }); return; }
+    if (numbered) message.element = numbered[0];
     const reply = answer(message);
+    if (mac.renumbered && message.op === "observe" && reply?.ok) { numbers++; const data = reply.data as { elements: { id: string }[] }; data.elements = data.elements.map(item => ({ ...item, id: `${item.id}·${numbers}` })); }
     if (reply) mac.send({ type: "result", id: message.id, ...reply });
   });
   await new Promise<void>((resolve, reject) => { socket.addEventListener("open", () => resolve()); socket.addEventListener("error", () => reject(new Error("The bridge was refused."))); });

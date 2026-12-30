@@ -1,11 +1,22 @@
 /** Decision 0298: what a line would do, so that what only looks runs without a card, and what deletes, installs, changes settings or sends is said in one sentence. What can't be read for certain never
  * counts as only looking. */
-import { all as everything, git, github, onlyLooks, readsAnything, scripted, secretIn, touchy, understood, wary } from "./shell-looks";
+import { all as everything, atHome, git, github, onlyLooks, readsAnything, scripted, secretIn, touchy, understood, wary } from "./shell-looks";
 import { commandsIn, filled, home, operands, parentOf, pathOf, plain, runOf, short, texts, Unreadable, type Args, type Run, type Simple, type Word } from "./shell-parse";
 import { clears, gitWords, inert, lasting, letsRun, localWork, mildSetting, publishes, putsFiles, removes, runsProject, setsMatter, strongSetting } from "./shell-work";
 
 /** Whether everything in a line only shows something. */
 export const readsOnly = (line: string) => effectOf(line).kind === "look";
+/** Decision 0310: whether it does so with what is on this computer alone. What asks a server anything, be it only for a name, could carry out what was read before. */
+export function staysHere(line: string) {
+  if (/\/inet6?\/|\/dev\/(?:tcp|udp)\/|(?:^|[\s"'=(<])\/(?:net|Network|home)\//.test(line)) return false;
+  let commands: Simple[];
+  try { commands = commandsIn(line); } catch (error) { if (error instanceof Unreadable) return false; throw error; }
+  return commands.every(simple => {
+    const run = runOf(simple);
+    if (!run) return !simple.words.length;
+    return atHome.has(run.program) || run.program === "git" && /^(?:log|status|diff|show|branch|tag|ls-files|blame|shortlog|rev-parse|describe|grep)$/.test(gitWords(run.args).words[0]?.text ?? "");
+  });
+}
 
 type Told = { does: string; then: string; zh: { does: string; then: string } };
 /** `scope`: what approving it covers for the rest of the request, besides this once. */
