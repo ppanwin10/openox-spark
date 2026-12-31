@@ -16,7 +16,9 @@ const main = async (f: Fixture) => (await f.json("/api/conversations/main", "POS
 const policy = (f: Fixture) => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state"));
 const users = (chat: any) => chat.blocks.filter((block: any) => block.kind.type === "userText").map((block: any) => block.kind.text);
 const content = (chat: any) => chat.blocks.flatMap((block: any) => block.kind.items ?? []);
-const updates = async (f: Fixture, chat: number) => content(await view(f, chat)).flatMap((item: any) => item.followThrough?.kind === "initiative" ? [item.followThrough] : []);
+const updates = async (f: Fixture, chat: number) => content(await view(f, chat)).filter((item: any) => item.beside?.found || item.followThrough?.kind === "initiative");
+const update = (time: string) => ({ beside: { name: topic, found: true }, source: expect.any(String),
+  text: `The East Gallery will open at ${time} on Saturday.\n\n[museum.example](${origin})` });
 const scripted = async (f: Fixture) => {
   const model = await useModel(f);
   model.plan = request => {
@@ -136,7 +138,7 @@ test("NIE-03/04 a changed public fact earns one sourced line, not a daily repeat
     expect(await updates(f, chat)).toEqual([]);
     await check(f, path, source, bulletin("11:00", "Green"));
     const first = await updates(f, chat);
-    expect(first).toMatchObject([{ name: topic, summary: "The East Gallery will open at 11:00 on Saturday.", url: origin }]);
+    expect(first).toMatchObject([update("11:00")]);
     const feed = await f.until(() => f.json("/api/feed"), page => page.items.some((row: any) => row.body.includes("11:00")));
     expect(feed.items).toMatchObject([{ provenance: "publicWatch", sources: [{ url: origin }] }]);
     expect((await f.json("/api/ideas")).items).toEqual([]);
@@ -155,7 +157,7 @@ test("NIE-03/04 a changed public fact earns one sourced line, not a daily repeat
     await check(f, path, source, bulletin("11:00"));
     expect(await updates(f, chat)).toEqual(first);
     await check(f, path, source, bulletin("14:00"));
-    expect(await updates(f, chat)).toMatchObject([...first, { summary: "The East Gallery will open at 14:00 on Saturday." }]);
+    expect(await updates(f, chat)).toMatchObject([...first, update("14:00")]);
     expect((await f.json("/api/schedules")).schedules).toEqual([]);
     expect((await f.json("/api/goals")).goals).toEqual([]);
   }, on, alone);
@@ -185,7 +187,7 @@ test("NIE-05 private chats, generated answers, Ask and Block cannot enlist Main 
       await policy(f).set(rule, undefined);
     }
     await check(f, path, source, bulletin("15:00"));
-    expect(await updates(f, chat)).toHaveLength(1);
+    expect(await updates(f, chat)).toMatchObject([update("15:00")]);
     expect(source.reads).toBe(6);
     expect(await f.json("/api/pages")).toMatchObject({ pages: [] });
   }, on, alone);
@@ -231,7 +233,7 @@ test("NIE-03/04 compare complete facts on a long page, not its timestamp, a clip
     await check(f, path, source, `${bulletin("10:00")} ${"More details. ".repeat(50)} East Gallery ${"further details ".repeat(50)}`);
     expect(await updates(f, chat)).toEqual([]);
     await check(f, path, source, `${bulletin("11:00")} ${"More details. ".repeat(100)}`);
-    expect(await updates(f, chat)).toMatchObject([{ summary: "The East Gallery will open at 11:00 on Saturday." }]);
+    expect(await updates(f, chat)).toMatchObject([update("11:00")]);
     await say(f, chat, question);
     setSystemTime(new Date(Date.now() + 31 * 86_400_000));
     try {
@@ -256,7 +258,7 @@ test("NIE-05 a refusal or private instruction is not renewed interest; a hidden 
     expect(sent.includes("Orchid-28")).toBe(false);
     await check(f, path, source, bulletin("12:00"));
     const first = await updates(f, chat);
-    expect(first).toHaveLength(1);
+    expect(first).toMatchObject([update("12:00")]);
     await say(f, chat, "Stop sending me updates about the East Gallery.");
     await check(f, path, source, bulletin("13:00"));
     expect(await updates(f, chat)).toEqual(first);
