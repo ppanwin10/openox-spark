@@ -117,7 +117,8 @@ struct Only {
                 await MainActor.run { app.handleIncoming(link) }
             }
         }
-        guard app.usesNativeMain else { throw Failure(line: #line) }
+        app.preparePreview()
+        guard app.usesNativeMain, app.previewHost == nil, app.preview == nil else { throw Failure(line: #line) }
         // What the window needs of its own Host is on without anyone writing it down; what was written down stays.
         let options = app.localHost.environment()
         try await until { window.titlebarSeparatorStyle == .none }
