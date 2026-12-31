@@ -18,7 +18,7 @@ export const fileRemovalTargetSchema = Type.Object({
   revision: Type.String({ minLength: 1, maxLength: 256 }),
 }, strict);
 export const fileRemovalRequestSchema = Type.Object({
-  version: Type.Literal(1), hostId: Type.String({ minLength: 1, maxLength: 160 }), profileId: identity, callerId: identity,
+  version: Type.Literal(1), hostId: Type.String({ minLength: 1, maxLength: 160 }), profileId: identity, callerId: Type.Union([identity, Type.Literal("local-host")]),
   epoch: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }), requestId: identity, confirmed: Type.Literal(true),
   files: Type.Array(fileRemovalTargetSchema, { minItems: 1, maxItems: fileRemovalLimits.files }),
 }, strict);

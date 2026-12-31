@@ -102,7 +102,7 @@ const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}-[0-9
 function removalReceipt(value: unknown): value is FileRemovalReceipt {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 9) return false;
   const receipt = value as FileRemovalReceipt;
-  if (receipt.version !== 1 || !uuid(receipt.requestId) || !uuid(receipt.profileId) || !uuid(receipt.callerId)
+  if (receipt.version !== 1 || !uuid(receipt.requestId) || !uuid(receipt.profileId) || (receipt.callerId !== "local-host" && !uuid(receipt.callerId))
     || typeof receipt.hostId !== "string" || !receipt.hostId || receipt.hostId.length > 160 || !Number.isSafeInteger(receipt.epoch) || receipt.epoch < 0
     || typeof receipt.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(receipt.fingerprint) || !["committed", "conflict"].includes(receipt.status)
     || !Array.isArray(receipt.files) || !receipt.files.length || receipt.files.length > fileRemovalLimits.files) return false;

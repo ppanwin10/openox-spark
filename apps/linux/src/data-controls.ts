@@ -6,7 +6,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { Host, HostContentSnapshot } from "./host";
 import { dataSettingsEnabled, museParityEnabled } from "./config";
-import { encryptedTransport, requestChannels, requestToken, sameOrigin } from "./auth";
+import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin } from "./auth";
 import { bodyBytes, HTTPError, json, payload } from "./http";
 import { memoryFileName, memoryImportLimits, readMemoryImport, type MemoryPreview } from "./memory-import";
 import { contentHash } from "./vm/content-state";
@@ -24,18 +24,20 @@ const limits = { archive: 128 * 1_048_576, entry: 32 * 1_048_576, entries: 256, 
 const vmContentPaths = ["vm/state/schedules.json", "vm/state/attachments.json", "vm/state/conversation-titles.json", "vm/state/combine-imports.json", "vm/state/captures.json"];
 // voice-input.json is the chosen speech engine, a setting as well.
 // folders.json is the folders the owner shared with the agent (decision 0096): a setting like the services, so Reset keeps it; without it here, Reset could not complete once a folder was shared, even after it was removed.
-const retainedVMNames = new Set(["secrets.json", "services.json", "skills.json", "action-policies.json", "repositories.json", "folders.json", "voice-input.json", ...vmContentPaths.map(path => path.split("/").at(-1)!)]);
+const retainedVMNames = new Set(["secrets.json", "services.json", "skills.json", "action-policies.json", "repositories.json", "folders.json", "voice-input.json",
+  "search.json", "shopping.json", ...vmContentPaths.map(path => path.split("/").at(-1)!)]);
 const uuid = Type.String({ format: "uuid" }), hash = Type.String({ pattern: "^[0-9a-f]{64}$" }), count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const deviceId = Type.Union([uuid, Type.Literal(localDeviceID)]);
 const counts = Type.Record(Type.String(), count);
 const summarySchema = Type.Object({ deleted: counts, kept: counts }, { additionalProperties: false });
 const entrySchema = Type.Object({ path: Type.String({ minLength: 1, maxLength: 4096 }), kind: Type.Union([Type.Literal("file"), Type.Literal("directory")]),
   bytes: count, sha256: Type.Union([hash, Type.Null()]), device: count, inode: count }, { additionalProperties: false });
-const operationSchema = Type.Object({ requestId: uuid, deviceId: uuid, epoch: count, inventory: hash, confirmed: Type.Literal(true),
+const operationSchema = Type.Object({ requestId: uuid, deviceId, epoch: count, inventory: hash, confirmed: Type.Literal(true),
   phase: Type.Union([Type.Literal("confirmed"), Type.Literal("files"), Type.Literal("database"), Type.Literal("preparing")]),
   entries: Type.Array(entrySchema, { maxItems: 10_000 }), database: Type.Array(entrySchema, { maxItems: 3 }), progress: count,
   vm: Type.Record(Type.String(), Type.Union([hash, Type.Null()])), summary: summarySchema,
   settings: Type.Object({ revision: count, suggestionsEnabled: Type.Boolean() }, { additionalProperties: false }) }, { additionalProperties: false });
-const receiptSchema = Type.Object({ requestId: uuid, deviceId: uuid, epoch: count, inventory: hash, phase: Type.Literal("completed"),
+const receiptSchema = Type.Object({ requestId: uuid, deviceId, epoch: count, inventory: hash, phase: Type.Literal("completed"),
   summary: summarySchema, completedAt: Type.String({ format: "date-time" }) }, { additionalProperties: false });
 const journalSchema = Type.Object({ version: Type.Literal(1), hostId: Type.String({ minLength: 1 }), profileId: Type.String({ minLength: 1 }), epoch: count,
   operation: Type.Union([operationSchema, Type.Null()]), receipts: Type.Array(receiptSchema, { maxItems: limits.receipts }) }, { additionalProperties: false });

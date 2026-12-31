@@ -64,7 +64,7 @@ async function removalCapability() {
   catch (error) { if (error instanceof APIError && error.status === 404) return undefined; throw error; }
   return value?.available === true && value.version === 1 && Object.keys(value).length === 7
     && typeof value.hostId === "string" && value.hostId.length > 0 && value.hostId.length <= 160
-    && typeof value.profileId === "string" && typeof value.callerId === "string" && value.profileId.length === 36 && value.callerId.length === 36
+    && typeof value.profileId === "string" && typeof value.callerId === "string" && value.profileId.length === 36 && (value.callerId === "local-host" || value.callerId.length === 36)
     && Number.isSafeInteger(value.epoch) && value.epoch === getContentEpoch() && !!crypto.subtle
     // The Host's own bounds: the standard ones, or (round 5, the app shell) ones that fit files up to 1 GiB.
     && value.limits && [fileRemovalLimits, largeFileRemovalLimits].some(known => Object.keys(value.limits).length === Object.keys(known).length
