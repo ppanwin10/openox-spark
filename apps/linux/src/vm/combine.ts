@@ -1339,7 +1339,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
       // The device's Tabs, but not its Spaces (they don't move in part 1); this computer's other pages go under them, so none goes missing.
       if (!("tabsBefore" in found.journal)) { found.journal.tabsBefore = context.settings().appNavigation ?? null; await persist(); }
       const before = found.journal.tabsBefore ?? null, tabs = manifest.tabs.filter(page => !page.startsWith("space:")).slice(0, 4);
-      const after = appNavigationOf({ tabs, others: [...new Set([...before?.tabs ?? [], ...before?.others ?? []].filter(page => !tabs.includes(page)))] });
+      const after = appNavigationOf({ tabs, others: [...new Set([...before?.tabs ?? [], ...before?.others ?? []].filter(page => !tabs.includes(page)))], removed: before?.removed?.filter(page => !tabs.includes(page)) ?? [] });
       if (after) {
         if (JSON.stringify(context.settings().appNavigation ?? null) !== JSON.stringify(after)) await context.updateSettings({ appNavigation: after });
         found.ledger.push({ kind: "tabs", before, after });

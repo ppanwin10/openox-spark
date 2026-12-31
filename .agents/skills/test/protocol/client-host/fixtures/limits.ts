@@ -19,8 +19,8 @@ export const toolsThen = (model: Model, count: number, next: (done: number) => R
   };
 };
 export const items = (shown: any) => (shown.blocks as any[]).flatMap(block => block.kind.type === "agentContent" ? block.kind.items as any[] : []);
-/** The Host's lines in a chat (a pause, an interruption, a finished task, a follow-through's end). */
-export const lines = (shown: any) => items(shown).flatMap(item => item.followThrough ? [item.followThrough] : []);
+/** The Host's lines in a chat (a pause, an interruption, a finished task, a follow-through's end). What work beside the chat has told them is a reply like any other there (decision 0312); `beside` says of which task. */
+export const lines = (shown: any) => items(shown).flatMap(item => item.followThrough ? [item.followThrough] : item.beside ? [{ kind: item.beside.found ? "initiative" : "finished", text: item.text, summary: item.text, ...item.beside, ...item.opens !== undefined ? { chat: item.opens } : {} }] : []);
 /** What the person has read of the agent's in a chat: its messages, and what its work beside the chat has told them (decision 0307). */
 export const read = (shown: any) => items(shown).flatMap(item => typeof item.text === "string" ? [item.text as string] : item.followThrough?.kind === "finished" && item.followThrough.text ? [item.followThrough.text as string] : []);
 /** The Host's own lines among them. */

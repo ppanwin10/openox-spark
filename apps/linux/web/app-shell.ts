@@ -86,12 +86,17 @@ export interface ShellHost {
   /** Decision 0062: the arrangement saved on the Host (null before the first one), and saving a new one (it applies at once). */
   arrangement(): Arrangement | null;
   saveArrangement(next: Arrangement): Promise<void>;
+  /** Decision 0314: takes a page or a Space out of the navigation, with Undo; absent where the Host doesn't offer it. */
+  removeTab?: (id: string, name: string) => void;
   /** Decision 0062 (N11): a side chat's menu: from a long press or a right-click the row lifts; from the row's ⋯ (`anchor`) it's an anchored menu. */
   chatMenu(id: number, row: HTMLElement, anchor?: HTMLElement): void;
 }
 
 /** Decision 0062: page keys and `space:<id>` in Tabs after Main chat, then the rest of the pages and Spaces under them. */
-export type Arrangement = { tabs: string[]; others: string[] };
+export type Arrangement = { tabs: string[]; others: string[]; /** Decision 0314: pages the person took out. */ removed?: string[] };
+/** Decision 0314: what the person may not use. The other pages lead to what they have, and stay. */
+export const removablePages: PageKey[] = ["feed", "ideas", "goals"];
+const removable = (host: ShellHost, id: string | undefined) => !!host.removeTab && !!id && (id.startsWith("space:") || removablePages.includes(id as PageKey));
 /** Decision 0062: Tabs hold Main chat and four more (five in all). */
 const tabLimit = 4;
 const pageGlyphs: Record<PageKey, IconName> = { feed: "feedPages", ideas: "bulb", goals: "goal", computer: "monitor", connectors: "grid", library: "library" };
@@ -130,8 +135,8 @@ const spaceEntry = (space: Space, where: Where): Entry => ({ id: `space-${space.
  * Space moved elsewhere, by its page's menu, the classic pages or the assistant, joins the end of its section), and pages new to the Host join the top of the rest (0063). Before
  * any arrangement is saved, pages sit where this device kept them and Spaces follow. Tabs past the limit wait at the top of the rest. */
 export function arrange(host: ShellHost): Arrangement {
-  const pages = host.pages().map(page => page.key), main = host.mainSpaces().map(space => `space:${space.id}`), side = host.sidebarSpaces().map(space => `space:${space.id}`);
-  const saved = host.arrangement();
+  const saved = host.arrangement(), removed = host.removeTab ? saved?.removed ?? [] : [];
+  const pages = host.pages().map(page => page.key).filter(key => !removed.includes(key)), main = host.mainSpaces().map(space => `space:${space.id}`), side = host.sidebarSpaces().map(space => `space:${space.id}`);
   let tabs: string[], others: string[];
   if (saved) {
     tabs = saved.tabs.filter(id => pages.includes(id as PageKey) || main.includes(id));
@@ -144,7 +149,8 @@ export function arrange(host: ShellHost): Arrangement {
     tabs = [...placement.tabs, ...main];
     others = [...placement.spaces, ...side];
   }
-  return tabs.length > tabLimit ? { tabs: tabs.slice(0, tabLimit), others: [...tabs.slice(tabLimit), ...others] } : { tabs, others };
+  const kept = removed.length ? { removed } : {};
+  return tabs.length > tabLimit ? { tabs: tabs.slice(0, tabLimit), others: [...tabs.slice(tabLimit), ...others], ...kept } : { tabs, others, ...kept };
 }
 function model(host: ShellHost, where: Where) {
   const ids = arrange(host), spaces = new Map([...host.mainSpaces(), ...host.sidebarSpaces()].map(space => [`space:${space.id}`, space]));
@@ -182,7 +188,8 @@ function moves(host: ShellHost, where: Where, entry: Entry): MenuItem[] {
   };
   if (index > 0) items.push({ label: t("museMoveUp"), icon: "sort", testID: "app-move-up", run: shift(-1) });
   if (index < list.length - 1) items.push({ label: t("museMoveDown"), icon: "down", testID: "app-move-down", run: shift(1) });
-  if (space) items.push({ label: t("appHide"), icon: "eyeOff", testID: "app-hide", separatorBefore: true, run: () => {
+  if (removable(host, id)) items.push({ label: t("appRemove"), icon: "trash", testID: "app-remove", separatorBefore: true, run: () => host.removeTab!(id, entry.label) });
+  else if (space) items.push({ label: t("appHide"), icon: "eyeOff", testID: "app-hide", separatorBefore: true, run: () => {
     void host.placeSpace(space, { placement: "hidden" }).then(() => host.refreshSpaces()).then(() => { host.changed(); toast(t("appHidden")); }).catch(failed);
   } });
   return items;
@@ -229,6 +236,18 @@ function row(host: ShellHost, where: Where, entry: Entry, movable: boolean) {
 const section = (id: string, label: string, ...children: (Node | null)[]) =>
   h("section", { className: "app-section", "data-testid": `app-section-${id}`, "aria-label": label }, h("h3", { className: "app-section-label" }, label), ...children);
 
+/** Decision 0314: below the navigation while something that can go is held; dropped on it, it's gone. */
+const trashCan = () => h("div", { className: "app-trash", "data-testid": "app-trash", "aria-hidden": "true" }, icon("trash", 22));
+function overTrash(can: HTMLElement | null, x: number, y: number) {
+  if (!can) return false;
+  // Where it stands, whatever it is growing to; a finger needn't be exact.
+  const box = can.parentElement!.getBoundingClientRect(), left = box.left + can.offsetLeft, top = box.top + can.offsetTop, room = 14;
+  const over = x >= left - room && x <= left + can.offsetWidth + room && y >= top - room && y <= top + can.offsetHeight + room;
+  if (over && !can.hasAttribute("data-over")) haptic("light");
+  can.toggleAttribute("data-over", over);
+  return over;
+}
+
 /** Decision 0062 (N1–N7): Muse's way to arrange the sidebar. A long press (with a mouse, a small move) lifts a page or Space row; it follows the pointer while the
  * other rows slide out of its way, and letting go drops it there. Main chat stays first and nothing goes below "Create a space". A row dragged into full Tabs pushes
  * the last tab down to the top of the rest, and it comes back if the row leaves again. Escape, or the system taking the touch, puts everything back. */
@@ -241,7 +260,8 @@ function arrangeRows(body: HTMLElement, host: ShellHost) {
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const order = (tabs: HTMLElement[], more: HTMLElement[]) => JSON.stringify([tabs.map(item => item.dataset.move), more.map(item => item.dataset.move)]);
   type Press = { wrap: HTMLElement; link: HTMLElement; pointer: number; touch: boolean; x: number; y: number; timer?: ReturnType<typeof setTimeout> };
-  type Drag = { wrap: HTMLElement; link: HTMLElement; pointer: number; startY: number; lastY: number; scroll: number; origin: Map<HTMLElement, number>; tabs: HTMLElement[];
+  const can = host.removeTab ? trashCan() : null;
+  type Drag = { wrap: HTMLElement; link: HTMLElement; pointer: number; startY: number; lastX: number; lastY: number; can: HTMLElement | null; gone: boolean; scroll: number; origin: Map<HTMLElement, number>; tabs: HTMLElement[];
     more: HTMLElement[]; tabsTop: number; moreTop: number; step: number; tabsBefore: number; was: string; final: { tabs: HTMLElement[]; more: HTMLElement[] }; frame: number };
   let pending: Press | undefined, drag: Drag | undefined, settling = false;
   // A press is let go anywhere (a mouse can leave its row before it lifts).
@@ -257,7 +277,17 @@ function arrangeRows(body: HTMLElement, host: ShellHost) {
     if (!drag) return;
     const { wrap, origin, tabs, more, tabsTop, moreTop, step, tabsBefore } = drag;
     const dy = drag.lastY - drag.startY + body.scrollTop - drag.scroll, center = origin.get(wrap)! + dy + step / 2;
-    wrap.style.transform = `translateY(${dy}px) scale(1.03)`;
+    drag.gone = overTrash(drag.can, drag.lastX, drag.lastY);
+    wrap.style.transform = `translateY(${dy}px) scale(${drag.gone ? 0.86 : 1.03})`;
+    if (drag.gone) {
+      // The others close up, as they will be.
+      const shift = (tabs.length - tabsBefore) * step;
+      tabs.forEach((item, index) => { item.style.transform = offset(tabsTop + index * step - origin.get(item)!); });
+      more.forEach((item, index) => { item.style.transform = offset(moreTop + shift + index * step - origin.get(item)!); });
+      if (rule) rule.style.transform = offset(shift);
+      drag.final = { tabs, more };
+      return;
+    }
     let best = { tabs: true, index: 0, distance: Infinity };
     for (let index = 0; index <= tabs.length; index++) {
       const distance = Math.abs(tabsTop + index * step + step / 2 - center);
@@ -283,7 +313,7 @@ function arrangeRows(body: HTMLElement, host: ShellHost) {
   const edges = () => {
     if (!drag) return;
     if (!drag.wrap.isConnected) { cancel(); return; }
-    const box = body.getBoundingClientRect(), by = drag.lastY < box.top + 44 ? -6 : drag.lastY > box.bottom - 44 ? 6 : 0;
+    const box = body.getBoundingClientRect(), by = drag.gone ? 0 : drag.lastY < box.top + 44 ? -6 : drag.lastY > box.bottom - 44 ? 6 : 0;
     if (by) { const before = body.scrollTop; body.scrollTop += by; if (body.scrollTop !== before) place(); }
     drag.frame = requestAnimationFrame(edges);
   };
@@ -294,6 +324,8 @@ function arrangeRows(body: HTMLElement, host: ShellHost) {
     document.removeEventListener("keydown", escape, true);
     const element = sidebar();
     element?.removeAttribute("data-arranging");
+    element?.removeAttribute("data-removing");
+    can?.remove();
     then();
     // A redraw that waited for the drag happens now.
     if (element?.hasAttribute("data-stale")) { element.removeAttribute("data-stale"); host.changed(); }
@@ -307,7 +339,8 @@ function arrangeRows(body: HTMLElement, host: ShellHost) {
     const tabs = movable(tabsNav), more = movable(moreNav);
     const origin = new Map([...tabs, ...more].map(item => [item, item.getBoundingClientRect().top]));
     const step = chat.getBoundingClientRect().height + (parseFloat(getComputedStyle(tabsNav).rowGap) || 0);
-    drag = { wrap: press.wrap, link: press.link, pointer: press.pointer, startY: press.y, lastY: press.y, scroll: body.scrollTop, origin,
+    const goes = can && removable(host, press.wrap.dataset.move) ? can : null;
+    drag = { wrap: press.wrap, link: press.link, pointer: press.pointer, startY: press.y, lastX: press.x, lastY: press.y, can: goes, gone: false, scroll: body.scrollTop, origin,
       tabs: tabs.filter(item => item !== press.wrap), more: more.filter(item => item !== press.wrap), tabsTop: chat.getBoundingClientRect().top + step,
       moreTop: more[0] ? origin.get(more[0])! : moreNav.getBoundingClientRect().top, step, tabsBefore: tabs.length, was: order(tabs, more), final: { tabs, more }, frame: 0 };
     try { press.link.setPointerCapture(press.pointer); } catch { /* the pointer has gone: its release or cancel ends the drag */ }
@@ -316,6 +349,12 @@ function arrangeRows(body: HTMLElement, host: ShellHost) {
     sidebar()?.setAttribute("data-arranging", "");
     sidebar()?.removeAttribute("data-pressing");
     press.wrap.setAttribute("data-lifted", "");
+    if (goes) {
+      goes.removeAttribute("data-over");
+      sidebar()?.append(goes);
+      void goes.offsetHeight;
+      sidebar()?.setAttribute("data-removing", "");
+    }
     document.addEventListener("keydown", escape, true);
     place();
     drag.frame = requestAnimationFrame(edges);
@@ -326,6 +365,7 @@ function arrangeRows(body: HTMLElement, host: ShellHost) {
     if (!current) return;
     drag = undefined;
     cancelAnimationFrame(current.frame);
+    sidebar()?.removeAttribute("data-removing");
     current.link.dataset.pressed = String(Date.now());
     current.wrap.style.transition = reduced() ? "none" : "transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)";
     for (const item of [current.wrap, ...current.tabs, ...current.more]) item.style.transform = "";
@@ -338,6 +378,15 @@ function arrangeRows(body: HTMLElement, host: ShellHost) {
     drag = undefined;
     cancelAnimationFrame(current.frame);
     const { wrap, link, final, origin, tabsTop, moreTop, step, tabsBefore } = current;
+    if (current.gone) {
+      link.dataset.pressed = String(Date.now());
+      wrap.style.transition = reduced() ? "none" : "transform 0.18s ease-in, opacity 0.18s ease-in";
+      wrap.style.opacity = "0";
+      wrap.style.transform = wrap.style.transform.replace(/scale\([^)]*\)/, "scale(0.3)");
+      settle(() => host.removeTab!(wrap.dataset.move!, wrap.querySelector(".app-row-label")?.textContent ?? ""));
+      return;
+    }
+    sidebar()?.removeAttribute("data-removing");
     const inTabs = final.tabs.includes(wrap), index = (inTabs ? final.tabs : final.more).indexOf(wrap);
     const top = inTabs ? tabsTop + index * step : moreTop + (final.tabs.length - tabsBefore) * step + index * step;
     link.dataset.pressed = String(Date.now());
@@ -366,13 +415,13 @@ function arrangeRows(body: HTMLElement, host: ShellHost) {
       if (pending.touch) pending.timer = setTimeout(lift, 420);
     });
     link.addEventListener("pointermove", event => {
-      if (drag) { if (event.pointerId === drag.pointer) { drag.lastY = event.clientY; place(); } return; }
+      if (drag) { if (event.pointerId === drag.pointer) { drag.lastX = event.clientX; drag.lastY = event.clientY; place(); } return; }
       if (!pending || event.pointerId !== pending.pointer) return;
       const moved = Math.hypot(event.clientX - pending.x, event.clientY - pending.y);
       if (pending.touch ? moved > 8 : moved > 4) { if (pending.touch) cancel(); else lift(); }
     });
     link.addEventListener("pointerup", event => {
-      if (drag?.pointer === event.pointerId) { drag.lastY = event.clientY; place(); drop(); }
+      if (drag?.pointer === event.pointerId) { drag.lastX = event.clientX; drag.lastY = event.clientY; place(); drop(); }
       else if (pending?.pointer === event.pointerId) cancel();
     });
     link.addEventListener("pointercancel", cancel);
@@ -477,6 +526,88 @@ export function renderSidebar(element: HTMLElement, host: ShellHost, where: Wher
   body.scrollTop = scroll;
 }
 
+/** Decision 0314: an icon of the rail that can go comes loose when it's held, or drawn away, and is gone once it's dropped on the trash can below. Anywhere else it goes back. */
+function looseIcons(nav: HTMLElement, host: ShellHost) {
+  const can = trashCan();
+  type Held = { link: HTMLElement; pointer: number; x: number; y: number; timer?: ReturnType<typeof setTimeout>; ghost?: HTMLElement; left: number; top: number };
+  // `settling`: the last one is on its way back, and takes the trash can along when it is there.
+  let held: Held | undefined, settling = false;
+  const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const move = (x: number, y: number) => {
+    if (!held?.ghost) return false;
+    const over = overTrash(can, x, y);
+    held.ghost.style.transform = `translate(${x - held.x}px, ${y - held.y}px) scale(${over ? 0.7 : 1.06})`;
+    return over;
+  };
+  const lift = () => {
+    if (!held || held.ghost || !held.link.isConnected) return;
+    clearTimeout(held.timer);
+    const box = held.link.getBoundingClientRect();
+    held.left = box.left; held.top = box.top;
+    held.ghost = h("div", { className: "rail-loose", "aria-hidden": "true", style: `left:${box.left}px;top:${box.top}px` }, held.link.firstElementChild!.cloneNode(true));
+    held.link.setAttribute("data-loose", "");
+    document.body.append(held.ghost);
+    try { held.link.setPointerCapture(held.pointer); } catch { /* the pointer has gone: its release ends it */ }
+    can.removeAttribute("data-over");
+    nav.append(can);
+    void can.offsetHeight;
+    nav.setAttribute("data-removing", "");
+    haptic("medium");
+    move(held.x, held.y);
+  };
+  /** `gone`: dropped on the trash can. */
+  const finish = (gone: boolean) => {
+    const current = held;
+    held = undefined;
+    follow(false);
+    if (!current) return;
+    clearTimeout(current.timer);
+    if (!current.ghost) return;
+    current.link.dataset.pressed = String(Date.now());
+    nav.removeAttribute("data-removing");
+    const { ghost, link } = current;
+    ghost.style.transition = reduced() ? "none" : "transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.18s";
+    if (gone) { ghost.style.opacity = "0"; ghost.style.transform = ghost.style.transform.replace(/scale\([^)]*\)/, "scale(0.2)"); } else ghost.style.transform = "";
+    settling = true;
+    setTimeout(() => {
+      settling = false;
+      ghost.remove(); can.remove(); link.removeAttribute("data-loose");
+      if (gone) host.removeTab!(link.dataset.move!, link.getAttribute("aria-label") ?? "");
+      if (nav.hasAttribute("data-stale")) { nav.removeAttribute("data-stale"); host.changed(); }
+    }, reduced() ? 0 : 190);
+  };
+  const escape = (event: KeyboardEvent) => { if (event.key === "Escape" && held) { if (held.ghost) { event.preventDefault(); event.stopPropagation(); } finish(false); } };
+  const moved = (event: PointerEvent) => {
+    if (held?.pointer !== event.pointerId) return;
+    const mouse = event.pointerType === "mouse";
+    // A finger that moves before it has held scrolls the rail.
+    if (!held.ghost && Math.hypot(event.clientX - held.x, event.clientY - held.y) > (mouse ? 5 : 8)) { if (mouse) lift(); else { finish(false); return; } }
+    move(event.clientX, event.clientY);
+  };
+  const released = (event: PointerEvent) => { if (held?.pointer === event.pointerId) finish(event.type === "pointerup" && move(event.clientX, event.clientY)); };
+  // Wherever the pointer is: a quick one has left the icon before its first move is seen.
+  const follow = (on: boolean) => {
+    const listen = on ? document.addEventListener.bind(document) : document.removeEventListener.bind(document);
+    listen("keydown", escape as EventListener, true);
+    listen("pointermove", moved as EventListener, true);
+    listen("pointerup", released as EventListener, true);
+    listen("pointercancel", released as EventListener, true);
+  };
+  for (const link of nav.querySelectorAll<HTMLAnchorElement>("a[data-move]")) {
+    link.draggable = false;
+    link.addEventListener("dragstart", event => event.preventDefault());
+    link.addEventListener("pointerdown", event => {
+      if (held || settling || !event.isPrimary || event.pointerType === "mouse" && event.button !== 0) return;
+      // Only the click that ends a drag is swallowed; this is a new one.
+      delete link.dataset.pressed;
+      held = { link, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: 0, top: 0, timer: setTimeout(lift, 380) };
+      follow(true);
+    });
+    link.addEventListener("click", event => { if (pressedRecently(link)) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
+    link.addEventListener("touchmove", event => { if (held?.ghost) event.preventDefault(); }, { passive: false });
+  }
+}
+
 export function desktopRail(host: ShellHost, where: Where, chat: boolean, more: HTMLElement) {
   const { tabs, spaces } = model(host, where);
   const item = (entry: Entry) => {
@@ -485,6 +616,7 @@ export function desktopRail(host: ShellHost, where: Where, chat: boolean, more: 
       "aria-current": selected ? "page" : null, "data-testid": `desktop-${entry.id}`, onclick: host.closeSidebar }, entry.glyph(22));
     if (entry.id !== "chat") {
       const open = (event: Event) => { event.preventDefault(); menu(link, moves(host, where, entry)); };
+      if (removable(host, moveID(entry))) link.dataset.move = moveID(entry);
       link.addEventListener("contextmenu", open);
       link.addEventListener("keydown", event => { if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") open(event); });
     }
@@ -492,7 +624,7 @@ export function desktopRail(host: ShellHost, where: Where, chat: boolean, more: 
   };
   const entries = [...tabs.slice(1), ...spaces], firstSpace = entries.findIndex(entry => !!entry.space);
   const search = h("button", { type: "button", className: "muse-rail-button", "aria-label": t("museSearch"), "data-testid": "muse-search-open", onclick: host.search }, icon("search", 22));
-  return withRailTooltip(h("nav", { className: "muse-rail desktop-rail", "aria-label": t("personalNavigation"), "data-testid": "desktop-rail" },
+  const rail = withRailTooltip(h("nav", { className: "muse-rail desktop-rail", "aria-label": t("personalNavigation"), "data-testid": "desktop-rail" },
     chat ? null : h("button", { type: "button", className: "muse-rail-button muse-rail-avatar", "aria-label": t("museOpenAgent"), "data-testid": "muse-agent-open", onclick: host.openAgent },
       h("img", { src: host.avatar(), alt: "", width: 44, height: 44, "data-muse-avatar": "" })),
     h("div", { className: "muse-rail-pages" }, item(tabs[0]!), search,
@@ -500,6 +632,8 @@ export function desktopRail(host: ShellHost, where: Where, chat: boolean, more: 
       host.spacesAvailable() ? h("button", { type: "button", className: "muse-rail-button", "aria-label": t("museSpace"),
         "data-testid": "app-create-space", onclick: host.createSpace }, icon("space", 22)) : null),
     h("div", { className: "muse-rail-bottom" }, more)), /Mac/.test(navigator.platform) ? "⌘K" : "Ctrl+K");
+  if (host.removeTab) looseIcons(rail, host);
+  return rail;
 }
 
 /** The floating tab bar. It's updated in place so the selected tab's capsule slides from tab to tab. */

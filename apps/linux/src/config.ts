@@ -37,6 +37,8 @@ export interface HostSettings {
   unlockAlone?: boolean;
   /** Decision 0062: the app shell's Tabs and the rest of the sidebar's pages and Spaces, in order, shared by every device. */
   appNavigation?: AppNavigation;
+  /** Decision 0314: only in the file. */
+  navigationRemoved?: string[];
   /** Decision 0064: the Mac app keeps the Mac from idle sleep while it's on power. */
   keepAwakeOnPower?: boolean;
   /** Decision 0082 (12b): on This iPhone, the kinds of request that have shown their "needs a computer" card (later ones get a line). */
@@ -256,8 +258,12 @@ export const computerOrderEnabled = () => backgroundAgentEnabled() && process.en
 export const unlockRecordEnabled = () => backgroundAgentEnabled() && macUnlockEnabled() && process.env.OPENOX_UNLOCK_RECORD !== "0";
 /** Decision 0311: a look at the window in front sees all of it, up to 300 parts, and of a longer one its start and its end. On, off with 0: its first 150 parts. */
 export const wholeFrontEnabled = () => process.env.OPENOX_WHOLE_FRONT !== "0";
+/** Decision 0312: whatever the assistant says by itself, what came of its background work included, looks like any other of its replies. On, off with 0. */
+export const oneVoiceEnabled = () => process.env.OPENOX_ONE_VOICE !== "0";
 /** Decision 0310: a last step beside the chats gets what the look has read, reads a window of a locked Mac in one go, may look in Terminal as well, and closes the window it has opened there. On with the background agent, off with 0. */
 export const tidyStepsEnabled = () => backgroundAgentEnabled() && process.env.OPENOX_TIDY_STEPS !== "0";
+/** Decision 0314: Feed, Ideas, Goals and Spaces can leave the left navigation; a page that left isn't refreshed by itself. */
+export const tabRemovalEnabled = () => appShellEnabled() && process.env.OPENOX_TAB_REMOVAL !== "0";
 /** Decision 0306: how long a computer that OpenOx unlocked stays open while the person is asked something, and while the agent does nothing there; and the second of the waits before a lock that failed is tried again. */
 export const lockWaitMs = () => milliseconds("OPENOX_LOCK_WAIT_MS", 10_000);
 export const lockUnusedMs = () => milliseconds("OPENOX_LOCK_UNUSED_MS", 2 * 60_000);
@@ -409,17 +415,33 @@ export async function createJSON(path: string, value: unknown) {
   } finally { await rm(temporary, { force: true }); }
 }
 
-/** Decision 0062: page keys and `space:<id>` in Tabs after Main chat (at most four), then the others under them, each once. */
-export type AppNavigation = { tabs: string[]; others: string[] };
+/** Decision 0062: page keys and `space:<id>` in Tabs after Main chat (at most four), then the others under them, each once. Decision 0314: `removed` names the
+ * pages the person took out of the navigation. It is kept beside the arrangement (`navigationRemoved`), which an earlier version reads as before. */
+export type AppNavigation = { tabs: string[]; others: string[]; removed?: string[] };
 // Decision 0063: Connectors is a page too.
 const navigationPages = new Set(["feed", "ideas", "goals", "computer", "connectors", "library"]);
+/** The others lead to what the person has: they stay. */
+const removablePages = new Set(["feed", "ideas", "goals"]);
 export function appNavigationOf(value: unknown): AppNavigation | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const { tabs, others, ...rest } = value as Record<string, unknown>;
+  const { tabs, others, removed = [], ...rest } = value as Record<string, unknown>;
   const known = (item: unknown) => typeof item === "string" && (navigationPages.has(item) || /^space:[A-Za-z0-9-]{1,64}$/.test(item));
-  if (Object.keys(rest).length || !Array.isArray(tabs) || !Array.isArray(others) || tabs.length > 4 || others.length > 500) return null;
-  const all = [...tabs, ...others];
-  return all.every(known) && new Set(all).size === all.length ? { tabs: [...tabs] as string[], others: [...others] as string[] } : null;
+  if (Object.keys(rest).length || !Array.isArray(tabs) || !Array.isArray(others) || !Array.isArray(removed) || tabs.length > 4 || others.length > 500) return null;
+  const all = [...tabs, ...others, ...removed];
+  return all.every(known) && removed.every(page => removablePages.has(page)) && new Set(all).size === all.length
+    ? { tabs: [...tabs] as string[], others: [...others] as string[], ...removed.length ? { removed: [...removed] as string[] } : {} } : null;
+}
+
+/** A page an earlier version has placed since is there. */
+function withRemoved({ tabs, others, removed = [] }: AppNavigation, kept: unknown): AppNavigation {
+  const pages = [...new Set([...removed, ...Array.isArray(kept) ? kept : []])].filter(page => removablePages.has(page) && !tabs.includes(page) && !others.includes(page));
+  return { tabs, others, ...pages.length ? { removed: pages } : {} };
+}
+/** The settings as they are written. */
+export function keptSettings({ appNavigation, ...settings }: HostSettings) {
+  if (!appNavigation) return settings;
+  const { removed, ...arrangement } = appNavigation;
+  return { ...settings, appNavigation: arrangement, ...removed?.length ? { navigationRemoved: removed } : {} };
 }
 
 export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
@@ -428,6 +450,8 @@ export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
   if (stored.macUnlock !== undefined && stored.macUnlock !== "manual") delete stored.macUnlock;
   if (stored.unlockAlone !== undefined && typeof stored.unlockAlone !== "boolean") delete stored.unlockAlone;
   if (stored.appNavigation !== undefined && !appNavigationOf(stored.appNavigation)) delete stored.appNavigation;
+  if (stored.appNavigation) stored.appNavigation = withRemoved(stored.appNavigation, stored.navigationRemoved);
+  delete stored.navigationRemoved;
   if (stored.keepAwakeOnPower !== undefined && typeof stored.keepAwakeOnPower !== "boolean") delete stored.keepAwakeOnPower;
   if (stored.finishedLine !== undefined && typeof stored.finishedLine !== "boolean") delete stored.finishedLine;
   if (stored.showActivity !== undefined && typeof stored.showActivity !== "boolean") delete stored.showActivity;
@@ -442,6 +466,6 @@ export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
   if (stored.speechVoice !== undefined && stored.speechVoice !== null && (typeof stored.speechVoice !== "string" || !/^[A-Za-z0-9_.-]{1,64}$/.test(stored.speechVoice))) delete stored.speechVoice;
   if (stored.profile?.id && stored.profile.name) return stored as HostSettings;
   const settings: HostSettings = { ...stored, profile: { id: crypto.randomUUID().toUpperCase(), name: "Personal" } };
-  await writeJSON(paths.settings, settings);
+  await writeJSON(paths.settings, keptSettings(settings));
   return settings;
 }

@@ -190,8 +190,11 @@ async function readingText(context: VMContext, ref: MessageRef, answer: string) 
       parts.length = 0;
     }
     if (kind.type !== "agentContent" || kind.failure || !Array.isArray(kind.items)) continue;
+    // Decision 0312: what came of background work is a message by itself, not a part of the reply it stands beside.
+    const alone = kind.items.find(item => isObject(item) && item.beside && item.source === ref.source && typeof item.text === "string") as { text: string } | undefined;
+    if (alone) { parts.splice(0, parts.length, alone.text); found = true; break; }
     for (const item of kind.items) {
-      if (!isObject(item) || typeof item.text !== "string" || !item.text) continue;
+      if (!isObject(item) || typeof item.text !== "string" || !item.text || item.beside) continue;
       if (item.source === ref.source) found = true;
       parts.push(item.text);
     }

@@ -724,7 +724,7 @@ test("App shell AS-05/64 with a mouse or keyboard, a row's menu moves it: Move t
 
     // N8, N3: into full Tabs at the end; the last tab moves to the top of the rest, and the Host keeps it all.
     await options(finance);
-    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Tabs", "Move up", "Move down", "Hide"]);
+    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Tabs", "Move up", "Move down", "Remove from the sidebar"]);
     await page.getByTestId("app-move-tabs").click();
     await until(async () => (await tabs()).join() === "Main chat,Feed,Ideas,Goals,Finance tracker", "Finance tracker in Tabs");
     expect(await more()).toEqual(["Computer", "Trip planner", "Connectors", "Library", "Running plan", "Create a space"]);
@@ -738,13 +738,13 @@ test("App shell AS-05/64 with a mouse or keyboard, a row's menu moves it: Move t
     await page.getByTestId("app-menu-button").click();
 
     await options("feed");
-    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Remove from Tabs", "Move down"]);
+    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Remove from Tabs", "Move down", "Remove from the sidebar"]);
     await page.getByTestId("app-move-spaces").click();
     await until(async () => (await tabs()).join() === "Main chat,Ideas,Goals,Finance tracker", "Feed to leave Tabs");
     expect(await more()).toEqual(["Feed", "Computer", "Trip planner", "Connectors", "Library", "Running plan", "Create a space"]);
 
     await options(running);
-    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Tabs", "Move up", "Hide"]);
+    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Tabs", "Move up", "Remove from the sidebar"]);
     await page.getByTestId("app-move-up").click();
     await until(async () => (await more()).join() === "Feed,Computer,Trip planner,Connectors,Running plan,Library,Create a space", "Running plan to move up");
     // N8 by keyboard: Tab reaches the row's ⋯; Enter opens the same menu.
@@ -753,8 +753,9 @@ test("App shell AS-05/64 with a mouse or keyboard, a row's menu moves it: Move t
     expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe(`app-row-more-${running}`);
     await page.keyboard.press("Enter");
     await page.getByTestId("menu").waitFor();
-    await page.getByTestId("app-hide").click();
-    await page.getByText("Hidden. You can still open it from Library.").waitFor();
+    // Decision 0314: out of the navigation; it stays in the Library.
+    await page.getByTestId("app-remove").click();
+    await page.getByText("Running plan is off the sidebar. It’s still in the Library.").waitFor();
     await until(async () => await placement("Running plan") === "hidden", "Running plan hidden");
     await until(async () => !(await more()).includes("Running plan"), "Running plan to leave the sidebar");
 
@@ -782,7 +783,7 @@ test("App shell AS-06 a Space opens full-bleed under the glass header and tab ba
     await page.getByTestId("space-menu").click();
     const items = await texts(page, '[data-testid="menu"] .menu-item');
     expect(items.slice(0, 3)).toEqual(["Edit in chat", "Remove from Tabs", "Move down"]);
-    expect(items).toContain("Hide");
+    expect(items).toContain("Remove from the sidebar");
     expect(items).toContain("Manage space");
     await page.getByTestId("space-edit-chat").click();
     await page.getByTestId("space-context-chat").waitFor();
@@ -4146,7 +4147,16 @@ const sideTitles = (page: Page) => texts(page, '[data-testid="app-section-side"]
 const tabLabels = (page: Page) => page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(list => list.map(tab => tab.getAttribute("aria-label")));
 const sectionRows = (page: Page, section: "tabs" | "spaces") => texts(page, `[data-testid="app-section-${section}"] .app-row-wrap[data-move] .app-row-label`);
 const saved = async (api: Fixture["api"]) => ((await (await api("/api/settings")).json()) as { appNavigation?: unknown }).appNavigation;
-const center = async (page: Page, testID: string) => { const box = (await page.getByTestId(testID).boundingBox())!; return { x: box.x + Math.min(80, box.width / 2), y: box.y + box.height / 2 }; };
+const rowBox = async (page: Page, testID: string) => {
+  const row = page.getByTestId(testID);
+  let box: Awaited<ReturnType<typeof row.boundingBox>>;
+  await until(async () => {
+    box = await row.boundingBox();
+    return !!box && box.width > 0 && box.height > 0;
+  }, `a visible ${testID} after the navigation refresh`);
+  return box!;
+};
+const center = async (page: Page, testID: string) => { const box = await rowBox(page, testID); return { x: box.x + Math.min(80, box.width / 2), y: box.y + box.height / 2 }; };
 /** A finger held on `from`, then moved through each y in small steps; let go (or the system cancels it) at the end unless `release` is "none". */
 async function fingerDrag(page: Page, from: { x: number; y: number }, ys: number[], options: { hold?: number; release?: "end" | "cancel" | "none" } = {}) {
   const cdp = await page.context().newCDPSession(page);
@@ -4472,7 +4482,7 @@ test("App shell AS-61/62/63 a long press lifts a page or Space row to drag it: t
     await openSidebar(page);
     expect(await sectionRows(page, "tabs")).toEqual(["Feed", "Ideas", "Goals", "Computer"]);
     expect(await sectionRows(page, "spaces")).toEqual(["Trip planner", "Connectors", "Library", "Finance tracker", "Running plan"]);
-    const top = async (testID: string) => (await page.getByTestId(testID).boundingBox())!.y;
+    const top = async (testID: string) => (await rowBox(page, testID)).y;
     const rule = async () => page.locator(".app-more-rule").evaluate(element => element.getBoundingClientRect().top);
     const computerAt = await top("app-row-computer"), ideas = await center(page, "app-row-ideas");
 

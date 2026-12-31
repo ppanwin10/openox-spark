@@ -4701,13 +4701,14 @@ SEE-35 to SEE-37 in `looks.test.ts`; CU-04 and CU-05 in `computer-use.test.ts` h
 
 ### What the assistant says by itself (decision 0312; gate `OPENOX_ONE_VOICE`, on, off with `0`)
 
-BG-64 to BG-66 in `background-page.test.ts`. The suites that show such a message (`computer-use`, `background-agent`, `background-tasks`, `follow-ups`, `proactive`, `proactive-page`, `run-limits`, `run-limits-page`, `computer-health`, `looks`) check its words and buttons; `background-agent` and `background-tasks` that it never counts as the reply to the request before it.
+BG-64 to BG-67 in `background-page.test.ts`. The suites that show such a message (`computer-use`, `background-agent`, `background-tasks`, `follow-ups`, `proactive`, `proactive-page`, `run-limits`, `run-limits-page`, `computer-health`, `looks`) check its words and buttons; `background-agent` and `background-tasks` that it never counts as the reply to the request before it.
 
 | ID | Case | Expected |
 | --- | --- | --- |
 | BG-64 | A question is answered, then a task beside the chat says the same words, on a computer in English and on a phone in Chinese | The second message has the same elements and the same look as the answer, down to its colours, sizes and menu. No line “Finished”, no icon, and not the task's name |
 | BG-65 | A locked Mac, three failures, a look that can't see, something found by itself, a finished task with and without words, a full disk, a limit | Each looks like the reply above it. What it is about stands in the sentence where the words don't say it, and only its buttons are below: unlock, open, keep going |
 | BG-66 | The gate off | The notes are as before, each with where it came from |
+| BG-67 | An unrelated background result arrives after an answer. Start another chat on the same connection | Both messages are visible in the first chat. The recent-chat excerpt in the second pairs the question with its actual answer, not the later result |
 
 ### Pages and Spaces leave the navigation (decision 0314; gate `OPENOX_TAB_REMOVAL`, on, off with `0`)
 
@@ -4717,12 +4718,13 @@ BG-64 to BG-66 in `background-page.test.ts`. The suites that show such a message
 | --- | --- | --- |
 | TAB-01 | Feed is removed, then an older app moves a tab, the Host restarts, naming every page as they do, an earlier version of the Host reads the settings; other pages, one page twice and a Space are named as removed | What was removed stays so for the older app too, whose move is taken as it was sent; only the one who can say so puts it back. The earlier version still has the arrangement. Only Feed, Ideas and Goals can be named, each once |
 | TAB-02 | A phone: each row held; Feed held and moved to the trash can, taken away again, then dropped; Undo; the same with a Space | The can shows for Feed, Ideas, Goals and the Space only. Over it the rows close up. Dropped, the tab is gone from the sidebar, the tab bar and the other devices, and Undo puts it back in its place. The Space stays in the Library. The note is whole on the screen |
-| TAB-03 | A computer's rail: an icon held, drawn away and let go elsewhere, flicked away before it was held, clicked right after; dropped on the can while its page is open; Escape on the way; a reload | It goes back, nothing stays loose, and the click opens the page. Dropped, it is gone and Main chat is there. Pages that stay show no can |
+| TAB-03 | A computer's rail: hold an icon, move and release beyond the rail with and without pointer capture, flick away, then click; drop on the can while its page is open; Escape on the way; reload | It follows the pointer outside the rail and returns on release elsewhere. Nothing stays loose, and the next click opens the page. Dropped on the can, it is gone and Main chat is there. Pages that stay show no can |
 | TAB-04 | The menu of a tab; Settings › General; a removed page's address | The menu offers it for the same tabs. The switches show what is there and put it back on every device. The page still opens |
 | TAB-05 | Feed is removed, then new chats; then it is put back | Ideas are refreshed, Feed isn't, then it is |
 | TAB-06 | The gate off | No can, no menu item, no switches, and the Host takes no such list |
 | TAB-07 | The Mac's own window, on a real Host: held, clicked, drawn away, Escape, dropped while open, another device's move, Undo, a Space held first and then drawn, a small drag; then a Host without the choice | As TAB-03, and a small drag still moves a tab. Undo puts back only this one, beside its neighbour, and leaves the other device's move. Without the choice there is no can |
 | TAB-08 | General in the Mac window after reordering: hide and restore a page, then open on a Host without tab removal | Only Feed, Ideas and Goals have switches. The Host sees both changes without losing the order of the other tabs; a Host without the choice has no switches |
+| TAB-09 | Paired iPhone, then Settings → General → Native workspace preview. In the drawer, tap, scroll, hold, cancel, reorder, drop and undo | Only Feed, Ideas, Goals and user Spaces show the removal target in place of the bottom actions. Moving away, releasing in place or cancelling never removes a tab. The Host sees the drop and Undo, and the menu still works without dragging |
 
 ### The Mac app has one window (decision 0313; `OX_MAC_NATIVE_ONLY` in the app's build)
 
@@ -4739,7 +4741,7 @@ BG-64 to BG-66 in `background-page.test.ts`. The suites that show such a message
 | NWO-07 | An existing chat's model is no longer offered; its connection is restored or another is chosen | The draft remains unsent, the reason and recovery actions are visible, and sending works again only with a usable route |
 | NWO-08 | The Mac's own entry and a paired device: remove a reviewed Library file, then Reset with search and shopping preferences saved | Only the reviewed content goes; the original caller can check the receipt after restart, and preferences survive |
 | NWO-09 | Sign out on the Mac and explicitly return | No page change or automatic sign-in on sign-out; the same window can sign in again |
-| NWO-10 | A reply shows an HTML document and links a recording; visit Computer on a Host with the original layout | The document and player open within the reply, the recording waits for Play, and the device list including Pair is visible without opening Advanced |
+| NWO-10 | A reply shows an HTML document and links a recording; leave and return through the Inbox. Visit Computer on a Host with the original layout | The document and player open within the reply on both visits, the recording waits for Play, and the device list including Pair is visible without opening Advanced |
 | NWO-11 | A Feed post published through chat, viewed at the compact desktop breakpoint | The entire post icon stays within the scrolling page, clear of the rail. Ideas keeps its ordinary text width |
 
 ## Computer health packet HLT (decision 0299; gate `OPENOX_COMPUTER_TRUST`, off with `OPENOX_COMPUTER_HEALTH=0`)

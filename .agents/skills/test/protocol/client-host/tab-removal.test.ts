@@ -33,11 +33,11 @@ const tabs = (page: Page) => page.getByTestId("app-tabbar").locator(".app-tab").
 const rail = (page: Page) => page.getByTestId("desktop-rail").locator(".muse-rail-pages a").evaluateAll(list => list.map(link => link.getAttribute("aria-label")));
 
 /** A finger held on `from`, moved to `to`, and let go unless `keep`. */
-async function finger(page: Page, from: { x: number; y: number }, to?: { x: number; y: number }, keep = false) {
+async function finger(page: Page, from: { x: number; y: number }, to?: { x: number; y: number }, keep = false, steps = 10) {
   const cdp = await page.context().newCDPSession(page), touch = (type: string, at?: { x: number; y: number }) => cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: at ? [at] : [] });
   await touch("touchStart", from);
   await page.waitForTimeout(500);
-  if (to) for (let step = 1; step <= 10; step++) { await touch("touchMove", { x: from.x + (to.x - from.x) * step / 10, y: from.y + (to.y - from.y) * step / 10 }); await page.waitForTimeout(16); }
+  if (to) for (let step = 1; step <= steps; step++) { await touch("touchMove", { x: from.x + (to.x - from.x) * step / steps, y: from.y + (to.y - from.y) * step / steps }); await page.waitForTimeout(16); }
   await page.waitForTimeout(250);
   if (!keep) await touch("touchEnd");
   return { end: () => touch("touchEnd"), cancel: () => touch("touchCancel") };
@@ -99,7 +99,8 @@ test("TAB-02 on a phone a held Feed, Ideas, Goals or Space shows the trash can b
     await held.cancel();
     await page.waitForTimeout(350);
     expect(can.y).toBeGreaterThan(700);
-    const second = await middle(page, "app-row-ideas"), over = await finger(page, start, can, true);
+    // Jump straight to the can: crossing Ideas first would already have closed the gap.
+    const second = await middle(page, "app-row-ideas"), over = await finger(page, start, can, true, 1);
     expect(await page.getByTestId("app-trash").getAttribute("data-over")).toBe("");
     expect(await f.until(async () => Math.round((await middle(page, "app-row-ideas")).y), y => y === Math.round(start.y))).toBe(Math.round(start.y));
     expect(await page.locator(".app-sidebar-scroll").evaluate(list => getComputedStyle(list).maskImage)).toBe("none");
@@ -192,6 +193,21 @@ test("TAB-03 on a computer an icon of the rail that is held, or drawn away, come
     await page.mouse.up();
     await page.waitForTimeout(350);
     expect([await rail(page), new URL(page.url()).hash, await saved(f)]).toEqual([before, "#/main", null]);
+    // A view can decline pointer capture. Both movement and release still reach the rail outside its bounds.
+    const goal = page.getByTestId("desktop-goals");
+    await goal.evaluate(link => { link.setPointerCapture = () => { throw new DOMException("No capture", "NotFoundError"); }; });
+    from = await at("goals");
+    await page.mouse.move(from.x, from.y); await page.mouse.down();
+    await page.mouse.move(from.x + 200, from.y + 45);
+    const loose = page.locator(".rail-loose");
+    await loose.waitFor({ state: "attached", timeout: 2_000 });
+    const center = await loose.evaluate(node => { const box = node.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; });
+    expect(Math.abs(center.x - from.x - 200)).toBeLessThan(2);
+    expect(Math.abs(center.y - from.y - 45)).toBeLessThan(2);
+    await page.mouse.up();
+    await loose.waitFor({ state: "detached", timeout: 2_000 });
+    await goal.evaluate(link => { Reflect.deleteProperty(link, "setPointerCapture"); });
+    expect([await shown(page), await rail(page), await saved(f)]).toEqual([false, before, null]);
     // A quick flick that has left the icon at once, let go before it was held: nothing stays loose.
     await page.mouse.move(from.x, from.y); await page.mouse.down();
     await page.mouse.move(from.x + 300, from.y + 10); await page.mouse.up();

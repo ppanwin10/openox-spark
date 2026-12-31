@@ -2,7 +2,7 @@ import { chatQuoteSchema, discoveryInput, discoveryPublication, discoveryPromptS
   type DiscoveryKind, type FunctionCall, type Generation, type GenerationView, type ModelChoice, type QuietScope } from "@openox/agent/linux";
 import { Type, type Static } from "typebox";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
-import { checkedFeedEnabled, evidenceOnlyEnabled, feedPicturesEnabled, museParityEnabled, personalInitiativeEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, richAnswersEnabled } from "../config";
+import { checkedFeedEnabled, evidenceOnlyEnabled, feedPicturesEnabled, museParityEnabled, personalInitiativeEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, richAnswersEnabled, tabRemovalEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import { expectedModelSchema } from "../message-actions";
 import { differentModel, modelIssue } from "../providers";
@@ -204,7 +204,9 @@ export const discoveryModule: VMFactory = context => {
       if (!activity || Date.now() - activity > idleAfter) return;
       // The page refreshed longest ago goes first, so a frequent Feed never starves Ideas.
       const last = async (kind: DiscoveryKind) => { const current = await store().current(kind); return current ? Date.parse(current.createdAt) : 0; };
-      const order = (await Promise.all((["feed", "ideas"] as const).map(async kind => [kind, await last(kind)] as const))).sort((a, b) => a[1] - b[1]).map(([kind]) => kind);
+      // Decision 0314: a page the person took out of the navigation isn't refreshed for nobody.
+      const removed = tabRemovalEnabled() ? context.settings().appNavigation?.removed ?? [] : [], kinds = (["feed", "ideas"] as const).filter(kind => !removed.includes(kind));
+      const order = (await Promise.all(kinds.map(async kind => [kind, await last(kind)] as const))).sort((a, b) => a[1] - b[1]).map(([kind]) => kind);
       for (const kind of order) {
         const current = await store().current(kind), status = current ? await project(current) : null;
         if (status && ["preparing", "running"].includes(status.status)) return;

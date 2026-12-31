@@ -481,7 +481,7 @@ const sheetRow = (title: string, options: { value?: string; description?: string
       options.description ? h("div", { className: "setting-description" }, options.description) : null),
     options.value ? h("span", { className: "setting-value" }, options.value) : null);
 
-const scopeRows: Record<string, StringKey> = { "Each new match:": "taskScopeWhen", "Ends (UTC):": "taskScopeUntil", "App and window:": "taskScopeWindow",
+const scopeRows: Record<string, StringKey> = { "Each new match:": "taskScopeWhen", "Ends (UTC):": "taskScopeUntil", "Access ends (UTC):": "taskScopeUntil", "App and window:": "taskScopeWindow",
   "Run the selected model and save results in this task:": "taskScopeModel" };
 const scopeNotes = new Set(["It can only do what is listed. You can pause or delete it at any time.",
   "Other actions are skipped and recorded. No passwords, payments, sending or deletion."]);

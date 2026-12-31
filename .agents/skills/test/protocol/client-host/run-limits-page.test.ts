@@ -32,9 +32,7 @@ test("RL-P1 a pause shows its line in the chat with Keep going; the button sends
     const page = await open(f, f.mac, 1280, chat);
     const line = note(page, "limit");
     await line.waitFor();
-    expect(await line.getAttribute("role")).toBe("status");
-    expect((await line.locator(".follow-note-name").innerText()).trim()).toBe("Paused");
-    expect((await line.locator(".follow-note-text").innerText()).trim()).toBe("Reached the 2-step limit · under a minute of work so far.");
+    expect((await line.locator(".message-text").innerText()).trim()).toBe("I’ve reached the 2-step limit after under a minute of work, so I’ve stopped here for now.");
     const button = line.getByTestId("follow-keep-going");
     expect((await button.innerText()).trim()).toBe("Keep going");
     await shot(page, "pause-en-1280");
@@ -87,10 +85,9 @@ test("RL-P3 a run the Host's end cut short shows the Interrupted line with the c
     const page = await open(f, f.mac, 1280, chat);
     const line = note(page, "cutShort");
     await line.waitFor();
-    expect((await line.locator(".follow-note-name").innerText()).trim()).toBe("Interrupted");
     // The time is the one the page's own clock and language make of the moment the run was last seen working.
     const clock = await page.evaluate(at => new Intl.DateTimeFormat(navigator.language, { hour: "numeric", minute: "2-digit" }).format(at), seen);
-    expect((await line.locator(".follow-note-text").innerText()).trim()).toBe(`At ${clock} · OpenOx closed while this was working.`);
+    expect((await line.locator(".message-text").innerText()).trim()).toBe(`OpenOx closed at ${clock} while I was still working on this.`);
     expect((await line.getByTestId("follow-continue").innerText()).trim()).toBe("Continue");
     await shot(page, "interrupted-en-1280");
     await line.getByTestId("follow-continue").click();
@@ -107,8 +104,7 @@ test("RL-P4 on a 390-point phone in Chinese and the dark theme both lines are in
     const phone = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
     const line = note(phone, "limit");
     await line.waitFor();
-    expect((await line.locator(".follow-note-name").innerText()).trim()).toBe("已暂停");
-    expect((await line.locator(".follow-note-text").innerText()).trim()).toBe("已到 2 步上限，工作时长：不到 1 分钟。");
+    expect((await line.locator(".message-text").innerText()).trim()).toBe("我已经做了不到 1 分钟，到 2 步上限了，先停在这里。");
     const button = line.getByTestId("follow-keep-going");
     expect((await button.innerText()).trim()).toBe("继续");
     expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(36);
@@ -129,9 +125,8 @@ test("RL-P4 on a 390-point phone in Chinese and the dark theme both lines are in
     const again = await open(f, f.phone, 390, other, { language: "zh", dark: true, touch: true });
     const cut = note(again, "cutShort");
     await cut.waitFor();
-    expect((await cut.locator(".follow-note-name").innerText()).trim()).toBe("已中断");
     const clock = await again.evaluate(at => new Intl.DateTimeFormat(navigator.language, { hour: "numeric", minute: "2-digit" }).format(at), seen);
-    expect((await cut.locator(".follow-note-text").innerText()).trim()).toBe(`${clock} · OpenOx 关闭时，这项任务还没做完。`);
+    expect((await cut.locator(".message-text").innerText()).trim()).toBe(`${clock} OpenOx 关闭时，这件事我还没做完。`);
     expect((await cut.getByTestId("follow-continue").innerText()).trim()).toBe("继续");
     expect(await again.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await shot(again, "interrupted-zh-dark-390");
@@ -216,16 +211,16 @@ test("RL-P7 the lines read the limit that was reached and what was used, in whol
     await line({ cause: "time", steps: 1, workedMs: 1_800_000, limitMs: 1_800_000 });
     await line({ cause: "time", steps: 300, workedMs: 7_500_000, limitMs: 7_500_000 });
     await line({ cause: "steps", steps: 300, workedMs: 2_460_000, limitMs: 3_600_000 });
-    const texts = async (page: Page) => (await note(page, "limit").locator(".follow-note-text").allInnerTexts()).map(text => text.trim());
+    const texts = async (page: Page) => (await note(page, "limit").locator(".message-text").allInnerTexts()).map(text => text.trim());
     const page = await open(f, f.mac, 1280, chat);
     await note(page, "limit").nth(3).waitFor();
-    expect(await texts(page)).toEqual(["Reached the 1 h limit · 214 steps so far.", "Reached the 30 min limit · 1 step so far.", "Reached the 2 h 5 min limit · 300 steps so far.",
-      "Reached the 300-step limit · 41 min of work so far."]);
+    expect(await texts(page)).toEqual(["1 h limit after 214 steps", "30 min limit after 1 step", "2 h 5 min limit after 300 steps", "300-step limit after 41 min of work"]
+      .map(what => `I’ve reached the ${what}, so I’ve stopped here for now.`));
     await page.context().close();
     const phone = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
     await note(phone, "limit").nth(3).waitFor();
-    expect(await texts(phone)).toEqual(["已到 1 小时上限，目前已执行 214 个步骤。", "已到 30 分钟上限，目前已执行 1 个步骤。", "已到 2 小时 5 分钟上限，目前已执行 300 个步骤。",
-      "已到 300 步上限，工作时长：41 分钟。"]);
+    expect(await texts(phone)).toEqual(["214 个步骤，到 1 小时", "1 个步骤，到 30 分钟", "300 个步骤，到 2 小时 5 分钟", "41 分钟，到 300 步"]
+      .map(what => `我已经做了 ${what}上限了，先停在这里。`));
     expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await shot(phone, "limits-zh-dark-390");
   }, on);
@@ -241,13 +236,13 @@ test("RL-P8 the time an interrupted run was last seen carries its day when it wa
     for (const ago of [20, 2, 0]) await f.host.profile.postNotice(chat, { kind: "cutShort", at: at(ago) });
     const page = await open(f, f.mac, 1280, chat);
     await note(page, "cutShort").nth(2).waitFor();
-    const shown = (await note(page, "cutShort").locator(".follow-note-text").allInnerTexts()).map(text => text.trim());
+    const shown = (await note(page, "cutShort").locator(".message-text").allInnerTexts()).map(text => text.trim());
     const expected = await page.evaluate(stamps => {
       const clock = { hour: "numeric", minute: "2-digit" } as const;
       return [new Intl.DateTimeFormat(navigator.language, { month: "short", day: "numeric", ...clock }).format(stamps[0]), new Intl.DateTimeFormat(navigator.language, { weekday: "short", ...clock }).format(stamps[1]),
         new Intl.DateTimeFormat(navigator.language, clock).format(stamps[2])];
     }, [at(20), at(2), at(0)]);
-    expect(shown).toEqual(expected.map(when => `At ${when} · OpenOx closed while this was working.`));
+    expect(shown).toEqual(expected.map(when => `OpenOx closed at ${when} while I was still working on this.`));
     // Three different forms, so a day is never read as a time of today.
     expect(new Set(shown).size).toBe(3);
     expect(shown[1]).toMatch(/[A-Za-z]{3}/);

@@ -1994,7 +1994,8 @@ const looksOf = (row: Row) => row.runs.reduce((sum, run) => sum + (run.times ?? 
 const rowOf = async (api: Fixture["api"], id: string) => ((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules.find(row => row.id === id)!;
 const viewOf = async (api: Fixture["api"], id: number) => (await (await api(`/api/conversations/${id}`)).json()) as View;
 const runNow = async (api: Fixture["api"], id: string) => expect((await api(`/api/schedules/${encodeURIComponent(id)}/run`, "POST")).status).toBe(200);
-const said = (view: View) => view.blocks.flatMap(block => block.kind.type === "agentContent" ? (block.kind.items as Record<string, unknown>[]) : []).filter(item => item.followThrough);
+const said = (view: View) => view.blocks.flatMap(block => block.kind.type === "agentContent" ? (block.kind.items as Record<string, unknown>[]) : [])
+  .flatMap(item => item.followThrough ? [item] : item.beside ? [{ followThrough: { kind: "finished", text: item.text, ...item.beside } }] : []);
 /** Decision 0307: a last step as a turn of its chat, as it was before, and beside the chat, where its card stands under its name and what it says comes as a message. */
 const bothWays = async (work: () => Promise<void>) => { for (const beside of ["0", "1"]) await withGates({ OPENOX_BACKGROUND_AGENT: beside }, work); };
 const cardIn = (view: View) => view.pendingPrompt ?? view.background?.[0]?.prompt;
@@ -2559,8 +2560,7 @@ test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting,
       const note = page.getByTestId("follow-note").first();
       await note.waitFor();
       expect(await note.getAttribute("data-kind")).toBe("unseen");
-      expect(await note.locator(".follow-note-name").innerText()).toBe("Send the prompt to the Terminal agent");
-      expect(await note.locator(".follow-note-text").innerText()).toBe(`${hostName} is locked, so I can’t see “What the screen shows”. I’ll look again as soon as it’s unlocked.`);
+      expect((await note.innerText()).trim()).toStartWith(`About “Send the prompt to the Terminal agent”: ${hostName} is locked, so I can’t see “What the screen shows”. I’ll look again as soon as it’s unlocked.`);
       await card(id).getByTestId("schedule-card-summary").filter({ hasText: "Waiting for the Mac to unlock" }).waitFor();
       if (shots) await page.screenshot({ path: join(shots, "follow-blocked-1280.png"), animations: "disabled" });
       flags.add("done");
@@ -2590,7 +2590,7 @@ test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting,
       if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await mobile.getByTestId("onboarding").waitFor({ state: "hidden" }); }
       const zhNote = mobile.getByTestId("follow-note").first();
       await zhNote.waitFor();
-      expect(await zhNote.locator(".follow-note-text").innerText()).toBe(`${hostName} 锁着，我看不到「What the screen shows」。解锁后我会马上再看。`);
+      expect((await zhNote.innerText()).trim()).toStartWith(`关于「Send the prompt to the Terminal agent」：${hostName} 锁着，我看不到「What the screen shows」。解锁后我会马上再看。`);
       await mobile.locator(`[data-testid="schedule-card"][data-schedule="${id}"]`).getByTestId("schedule-card-summary").filter({ hasText: "已完成" }).waitFor();
       expect(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (shots) await mobile.screenshot({ path: join(shots, "follow-zh-390-dark.png"), animations: "disabled" });
@@ -5029,7 +5029,7 @@ test("Mac unlock UI MU-09/15/30 the unlock card and its dialogs in the chat, the
         const button = document.querySelector('[data-testid="follow-unlock-here"]')!.getBoundingClientRect();
         return !!document.elementFromPoint(button.left + button.width / 2, button.bottom - 4)?.closest('[data-testid="follow-unlock-here"]');
       })).toBe(true);
-      expect(await line.locator(".follow-note-text").innerText()).toBe(`${hostName} 锁着，我看不到「What the screen shows」。解锁后我会马上再看。想让我锁屏时也能看，可以在“设置 › 主机与连接”里保存 Mac 密码。`);
+      expect(await line.locator(".message-text").innerText()).toBe(`关于「Send the prompt to the Terminal agent」：${hostName} 锁着，我看不到「What the screen shows」。解锁后我会马上再看。想让我锁屏时也能看，可以在“设置 › 主机与连接”里保存 Mac 密码。`);
       expect(await line.getByRole("button").allInnerTexts()).toEqual(["在这里解锁", "保存我的 Mac 密码"]);
       expect(await phone.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (shots) await phone.page.screenshot({ path: join(shots, "unlock-line-390-zh-dark.png"), animations: "disabled" });

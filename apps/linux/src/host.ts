@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import type { ConversationSummary } from "@openox/agent/linux";
 import { chatFields, continuationPrompt, LinuxProfile, OxError, stableID, type ChatField, type FunctionCall, type ModelChoice, type PromptRequest, type PromptResponse, type ReviewCard, type ReviewSeen, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
-import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerHealthEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, terminalProgressEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { type AppNavigation, keptSettings, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerHealthEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, terminalProgressEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, modelFailure, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
 import { connectionConflict, connectionRef, connectionUnavailable } from "./model-connections";
@@ -12,7 +12,7 @@ import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelCho
 import { UsageLedger } from "./model-usage";
 import { Unlocks } from "./unlocks";
 import { chatLinkReportPath, computerFieldReceiptsEnabled, desktopProgressEnabled, taskGrantsEnabled, implicitPlanningEnabled, watchPreflightRequested } from "./config";
-import { dataSettingsEnabled, messageGrantsEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled, wholeFrontEnabled } from "./config";
+import { dataSettingsEnabled, messageGrantsEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled, wholeFrontEnabled, oneVoiceEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
@@ -421,7 +421,7 @@ export class Host {
       directSpaceList: !!chatLinkReportPath(), desktopProgress: desktopProgressEnabled(), watchPreflight: watchPreflightRequested(), taskGrants: taskGrantsEnabled(), ownSteps: implicitPlanningEnabled(),
       evidenceOnly: evidenceOnlyEnabled(), researchPages: researchPagesEnabled(), priceSummary: priceSummaryEnabled(), sourceLabels: sourceLabelsEnabled(), readableQuotes: readableQuotesEnabled(), onePassChecks: onePassChecksEnabled(), lightLongChats: lightLongChatsLimit(), fewerTurns: fewerTurnsEnabled(), wholeResults: wholeFrontEnabled(), clearTools: clearToolsEnabled(), evidenceGoalChecks: evidenceGoalChecksEnabled(), renderedReads: renderedReadsEnabled(),
       agentInterpretation: agentInterpretationEnabled(), continuation: continuationEnabled(), browserJobs: browserJobsEnabled(), assistantVoice: assistantVoiceEnabled(), richAnswers: richAnswersEnabled(), quickAnswers: quickAnswersEnabled(), checkedSpaces: checkedSpacesEnabled(),
-      phone: phoneHostEnabled(), ...(phoneHostEnabled() ? { away: () => host.away } : {}), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), terminalProgress: terminalProgressEnabled(), computerTrust: computerTrustEnabled(), messageGrants: messageGrantsEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
+      phone: phoneHostEnabled(), ...(phoneHostEnabled() ? { away: () => host.away } : {}), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), terminalProgress: terminalProgressEnabled(), computerTrust: computerTrustEnabled(), messageGrants: messageGrantsEnabled(), clearStatus: clearStatusEnabled(), oneVoice: oneVoiceEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
       ...(learnedSkillsEnabled() ? { learnedSkills: true, renderPage: (url: string, code: string | undefined, signal: AbortSignal) => host.renderPage(url, code, signal) } : {}),
       ...(personalLearningEnabled() ? { onSkillsChange: () => host.emit({ type: "skills" }), personalLearning: (id: number, text: string) => Approvals.for(context.paths.state).personalRequest(id)
         && !host.relayChats.has(id) && !requestsChatOnly(text) && !/\b(?:keep (?:it|this) private|private (?:request|chat)|(?:do not|don['’]t|never) learn)\b|(?:不要|别)(?:学习|记下)|仅限本聊天/iu.test(text) } : {}),
@@ -561,9 +561,12 @@ export class Host {
   async attachedServices(conversationId: number) { return await this.vm?.functions.attachedServices?.(conversationId) ?? []; }
   /** Decision 0062: saves the app shell's arrangement, and gives each Space in it the matching placement (main in Tabs, sidebar below) and order, so the classic
    * pages agree. Hidden Spaces stay hidden; Spaces no longer there are skipped. */
-  async arrangeNavigation(arrangement: AppNavigation) {
+  async arrangeNavigation(arrangement: AppNavigation, removes = false) {
     // One at a time (quick moves, two devices), each Space placed on its current revision.
     const run = this.arranging.then(async () => {
+      // Decision 0314: an app that knows nothing of removed pages names all there are in each move. That brings none back.
+      const removed = removes ? arrangement.removed ?? [] : this.settings.appNavigation?.removed ?? [], stays = (page: string) => !removed.includes(page);
+      if (!removes) arrangement = { tabs: arrangement.tabs.filter(stays), others: arrangement.others.filter(stays) };
       const library = this.profile.library, known = new Set((await library.listSpaces()).map(space => space.id));
       let moved = false;
       try {
@@ -576,7 +579,7 @@ export class Host {
             moved = true;
           }
         }
-        await this.updateSettings({ appNavigation: arrangement });
+        await this.updateSettings({ appNavigation: { tabs: arrangement.tabs, others: arrangement.others, ...removed.length ? { removed } : {} } });
       } finally { if (moved) this.emit({ type: "library" }); }
     });
     this.arranging = run.catch(() => {});
@@ -635,7 +638,7 @@ export class Host {
 
   private chatReview(row: ConversationSummary, device: string, archived = false): SideReview | undefined {
     const { id } = row;
-    if (row.temporary || !!row.archived !== archived || row.background || row.busy || row.review || this.queue.damaged ||
+    if (row.temporary || !!row.archived !== archived || row.background || row.busy || this.queue.damaged ||
       this.draining.has(id) || this.queue.list(id).length || this.profile.pendingPrompt(id) || this.profile.waitingOnPerson(id)) return;
     const scope = { device, connection: this.profile.id, epoch: this.contentEpoch };
     const revision = createHash("sha256").update(JSON.stringify([this.fileVersion, this.chatVersions.get(id), scope,
@@ -686,7 +689,7 @@ export class Host {
       }
       if (entry === undefined || kind.type !== "agentContent" || kind.failure || !Array.isArray(kind.items)) continue;
       for (const item of kind.items) {
-        if (isObject(item) && typeof item.source === "string" && messageActions.targets[item.source]?.role === "assistant") {
+        if (isObject(item) && typeof item.source === "string" && !item.beside && messageActions.targets[item.source]?.role === "assistant") {
           if (retained) inputs[item.source] = retained;
           else entries[item.source] = entry;
         }
@@ -1576,7 +1579,7 @@ export class Host {
     const write = this.settingsWrites.then(async () => {
       await verify?.();
       const next = { ...this.settings, ...change };
-      await writeJSON(this.paths.settings, next);
+      await writeJSON(this.paths.settings, keptSettings(next));
       if (quietDiscoveryEnabled(this.settings) !== quietDiscoveryEnabled(next)) this.discoveryEpoch++;
       this.settings = next;
       this.emit({ type: "settings" });

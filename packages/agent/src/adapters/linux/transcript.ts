@@ -75,6 +75,8 @@ export interface LiveTranscript {
   openNotice?: OpenNotice;
   /** Decision 0302: what the agent writes beside its steps is kept with them unless it is for the person, and each step says whether it is listed and how. */
   quiet?: boolean;
+  /** Decision 0312: what the assistant says by itself is a reply like any other. */
+  oneVoice?: boolean;
   /** Decision 0302: the newest request is still being worked on, so it may say more; or it failed, and the chat says so. */
   working?: boolean; failed?: boolean;
 }
@@ -251,11 +253,16 @@ export function splitUserInput(content: string) {
   const lines = content.split("\n");
   return { text: lines.filter(line => !attachment.test(line.trim())).join("\n").trim(), files: lines.flatMap(line => attachment.exec(line.trim())?.[1] ?? []) };
 }
-/** Decision 0307: what the agent said at the end of work beside a chat. It is one of its messages there, though the model of the chat is told of it in another way. */
+/** Decision 0307: what the agent said at the end of work beside a chat. It is one of its messages there, though the model of the chat is told of it in another way.
+ * Decision 0312: so is whatever else came of such work, and what it found by itself. */
 function saidBeside(entry: EntryRecord) {
-  const data = entry.kind === followNoticeKind && entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data.followThrough as { kind?: unknown; text?: unknown; beside?: unknown } | undefined : undefined;
-  return data?.kind === "finished" && data.beside === 1 && typeof data.text === "string" && data.text ? { source: `${entry.id}:0:0`, text: data.text } : undefined;
+  const data = entry.kind === followNoticeKind && entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data.followThrough as { kind?: unknown; text?: unknown; summary?: unknown } | undefined : undefined;
+  if (data?.kind !== "finished" && data?.kind !== "initiative") return undefined;
+  const text = [data.text, data.summary].find((words): words is string => typeof words === "string" && !!words.trim());
+  return text === undefined ? undefined : { source: `${entry.id}:0:0`, text };
 }
+/** The words of a watched page in a reply: nothing in them is a link of the assistant's, a heading or a list. */
+const onlyWords = (text: string) => text.replace(/[\\[\]*_`~<]/gu, "\\$&").replace(/^(\s*)([#>+-]|\d{1,9}(?=[.)]))/gmu, (_, room: string, mark: string) => /\d/u.test(mark) ? `${room}${mark}\\` : `${room}\\${mark}`);
 /** `quiet`: without the agent's remarks to itself (decision 0302). */
 export function visibleMessageParts(entry: EntryRecord, note?: { schedule?: string; skill?: { name: string; argument: string }; continuation?: true }, quiet = false): { source: string; text: string; entry: number; role: "user" | "assistant" }[] {
   const beside = saidBeside(entry);
@@ -351,7 +358,7 @@ class Blocks {
     if (!changes.length) return;
     const skills = { changes, ...(this.language === "zh" || this.language === "en" ? { language: this.language } : {}) };
     for (const block of (this.blocks.slice(this.requestStart, end) as { kind: { type: string; failure?: true; items?: Record<string, JsonValue>[] } }[]).reverse()) {
-      const words = block.kind.type === "agentContent" && !block.kind.failure ? block.kind.items?.filter(item => typeof item.text === "string").at(-1) : undefined;
+      const words = block.kind.type === "agentContent" && !block.kind.failure ? block.kind.items?.filter(item => typeof item.text === "string" && !item.beside).at(-1) : undefined;
       if (words) { words.skills = skills; return; }
     }
     const time = this.time, from = this.blocks.length;
@@ -583,9 +590,18 @@ class Blocks {
     this.aside();
     this.at(typeof data.at === "number" ? data.at : undefined);
     const said = saidBeside(record), open = this.live.openNotice, shown = data.kind !== "health" || data.id === open?.id ? data : Object.fromEntries(Object.entries(data).filter(([key]) => !["press", "button", "buttonZh"].includes(key))) as typeof data;
+    if (this.live.oneVoice && said) { this.item(`notice:${record.id}`, this.ownReply(data, said)); this.closeContent(); return; }
     this.item(`notice:${record.id}`, data.kind === "automaticHelp" && typeof data.message === "string" ? { text: data.message }
       : { followThrough: data.kind === "health" && data.id === open?.id && open?.busy ? { ...shown, busy: true, button: "Clearing…", buttonZh: "正在清理…" } : shown, ...said ? { source: said.source } : {} });
     this.closeContent();
+  }
+  /** Decision 0312: what came of work beside the chat, and what the assistant found by itself, is a reply like any other. `beside`: the task it came from, for whoever needs it; `opens`: the chat with all of it. */
+  private ownReply(data: Record<string, JsonValue>, { source, text }: { source: string; text: string }): JsonValue {
+    const name: Record<string, JsonValue> = typeof data.name === "string" && data.name.trim() ? { name: data.name.trim() } : {};
+    if (data.kind === "finished") return { text, source, beside: { ...name, ...typeof data.schedule === "string" ? { schedule: data.schedule } : {} }, ...typeof data.chat === "number" ? { opens: data.chat } : {} };
+    const link = typeof data.url === "string" && /^https?:\/\//u.test(data.url) ? URL.parse(data.url) : null;
+    const address = link && !link.username && !link.password ? link.href.replace(/[()]/gu, mark => mark === "(" ? "%28" : "%29") : "";
+    return { text: [onlyWords(text), address ? `[${link!.hostname}](${address})` : ""].filter(Boolean).join("\n\n"), source, beside: { ...name, found: true } };
   }
   /** Decision 0072: "Learned: …" or "Updated: …" with Undo, or that it was undone. */
   skillNote(record: EntryRecord, undone: ReadonlySet<number>) {

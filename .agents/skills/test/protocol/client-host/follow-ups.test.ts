@@ -434,7 +434,7 @@ test("QFU-11 the record is there for whoever looks: in the Agent tab's closed Hi
   }, gates, { browser: true, name: "follow-ups-page" });
 }, 120_000);
 
-test("QFU-11b the line that a last step waits for a free computer is calm: a clock, not the lock and the colour of something to put right", async () => {
+test("QFU-11b the message that a last step waits for a free computer is calm: plain words, without the lock and the colour of something to put right", async () => {
   await fixture(async f => {
     const model = await useModel(f), mac = await macApp(f);
     for (const look of [{ name: "desktop-en", width: 1280, phone: false, options: {} }, { name: "phone-zh", width: 390, phone: true, options: { language: "zh", dark: true, touch: true } as const }]) {
@@ -447,12 +447,7 @@ test("QFU-11b the line that a last step waits for a free computer is calm: a clo
       const page = await f.open(look.phone ? f.phone : f.mac, look.width, { ...look.options, hash: `#/c/${chat}` }), note = page.getByTestId("follow-note");
       await note.filter({ hasText: zh ? "没人用的时候" : "once nobody is using" }).waitFor();
       await shot(page, `qfu-waits-${look.name}`);
-      const [path, color, amber] = await note.last().locator(".follow-note-name svg").evaluate(svg => {
-        const color = getComputedStyle(svg).color;
-        svg.style.color = "var(--warning, #b25e09)";
-        return [svg.querySelector("path")!.getAttribute("d")!, color, getComputedStyle(svg).color] as const;
-      });
-      expect([path.startsWith("M12 21a9 9"), color === amber]).toEqual([true, false]);
+      expect([await note.last().locator("svg").count(), await note.last().locator("button:visible").count(), (await note.last().innerText()).trim().startsWith(zh ? "关于「Step two」：" : "About “Step two”: ")]).toEqual([0, 0, true]);
       await f.json(`/api/schedules/${id}`, "DELETE");
       await page.context().close();
       model.plan = undefined;

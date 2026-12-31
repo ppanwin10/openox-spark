@@ -581,6 +581,20 @@ mac("RW-13b a chat branched from one that has a card waiting does not inherit th
   });
 }, 300_000);
 
+mac("RW-13c in the native window a chat that waits for its review is renamed, pinned and deleted like any other, and waits on meanwhile", async () => {
+  await reviewing(async world => {
+    await world.repo("clock");
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    const row = async () => (await world.f.json<{ items: { id: number; title: string; review?: true; favorite: boolean; sideActions?: object }[] }>("/api/conversations?native=1")).items.find(item => item.id === id);
+    const change = async (body: object) => (await world.f.api(`/api/conversations/${id}/side`, "PATCH", { review: (await row())!.sideActions, ...body })).status;
+    expect(await row()).toMatchObject({ review: true, sideActions: { id } });
+    expect([await change({ title: "The clock" }), await change({ favorite: true })]).toEqual([200, 200]);
+    expect(await row()).toMatchObject({ title: "The clock", favorite: true, review: true });
+    expect((await world.f.api(`/api/conversations/${id}/side`, "DELETE", { review: (await row())!.sideActions, confirm: true })).status).toBe(200);
+    expect(await row()).toBeUndefined();
+  }, { extra: { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_SIDE_CHATS: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_APP_SHELL: "1", OPENOX_RICH_PAGES: "1" } });
+}, 120_000);
+
 mac("RW-16 'Review finished work' is a permission, Ask by default: Allow adds a quiet card nothing asks of and nothing marks, Block adds none, Ask again asks; the Coding group has the row only with the gate", async () => {
   await reviewing(async world => {
     const rows = async () => (await world.f.json<any>("/api/permissions/@muse")).objects.coding[0].actions as { id: string; label: string; effective: string; scope: string }[];

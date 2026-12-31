@@ -897,6 +897,9 @@ export type NativeSpeech = (request: { action: "status"; language: string; mode?
   | { action: "languages" } | { action: "choose"; language: string } | { action: "listen"; id: string } | { action: "settings"; pane: "microphone" | "speech" }) => Promise<string>;
 export type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
   previewWorkspace?(): void;
+  /** Decision 0313: this page stands inside the Mac app's own window for something that window doesn't draw itself. What it does draw goes back to it (`open`), and so does
+   * the person once what the page was opened for has closed (`done`). */
+  part?: { has(path: string): boolean; open(path: string): void; ready(): void; done(): void };
   workspaceLanguage?: boolean;
   outboxChanged?(): void;
   nativeMain?: boolean;

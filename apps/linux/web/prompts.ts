@@ -212,8 +212,13 @@ function spaceRead(kind: PromptKind) {
 function promptView(kind: PromptKind) {
   const words = (lines: string[]) => lines.length ? [h("p", { className: "request-prompt" }, kind.translated ? lines.map(line => said(kind, line)).join("\n") : hostText(lines.join("\n")))] : [];
   // An end the Host gives in UTC is said on this device's clock.
-  const lines = (kind.prompt ?? "").split("\n").flatMap((line, index, all) => all[index - 1] === "Ends (UTC):" ? []
-    : line === "Ends (UTC):" && dateTime(all[index + 1]) ? [`${t("taskScopeUntil")}${locale === "zh-Hans" ? "：" : ": "}${dateTime(all[index + 1])}`] : [line]), sentence = lines.length - 1;
+  const lines: string[] = [], source = (kind.prompt ?? "").split("\n");
+  for (let index = 0; index < source.length; index++) {
+    const line = source[index]!, end = line === "Ends (UTC):" || line === "Access ends (UTC):" ? dateTime(source[index + 1]) : "";
+    if (end) { lines.push(`${t("taskScopeUntil")}${locale === "zh-Hans" ? "：" : ": "}${end}`); index++; }
+    else lines.push(line);
+  }
+  const sentence = lines.length - 1;
   // Decision 0297: what "Always approve" would cover is a note under what is asked.
   if (kind.options.includes("Always approve") && /^Always approve (?:covers|lets) /.test(lines[sentence]!)) return [...words(lines.slice(0, sentence)), h("p", { className: "request-note" }, hostText(lines[sentence]!))];
   if (!commandCards.has(kind.title ?? "") || sentence < 1) return words(lines);

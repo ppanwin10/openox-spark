@@ -197,6 +197,8 @@ export interface LinuxProfileOptions {
   ownSteps?: boolean;
   /** Decision 0074: the chat's view marks where a follow-through's own step begins. */
   clearStatus?: boolean;
+  /** Decision 0312: what the assistant says by itself, such as what came of work beside a chat, is a reply like any other. */
+  oneVoice?: boolean;
   /** Decision 0076: a card the person hands back doesn't hold the person's own turn; its answer starts a new turn (onHandoff). */
   nonblockingHandoffs?: boolean;
   /** A line for the Host's log (category, text). */
@@ -2191,7 +2193,7 @@ export class LinuxProfile {
     if (!scope) return (await this.view(id)).blocks;
     const entries = await this.evidence.recent(id, true);
     if (!ownsChatContext(entries.at(-1), scope, id)) return [];
-    return transcript(entries.reverse(), { chat: id, steps: new Map(), toolStops: this.options.directTools, quiet: this.options.clearStatus === true }).blocks;
+    return transcript(entries.reverse(), { chat: id, steps: new Map(), toolStops: this.options.directTools, quiet: this.options.clearStatus === true, oneVoice: this.options.oneVoice === true }).blocks;
   }
   private async recentChats(current: number) {
     const zone = await this.userTimeZone(current).catch(() => undefined), now = Date.now();
@@ -2214,11 +2216,11 @@ export class LinuxProfile {
       if (cached?.at === at && cached.scope === scope) { if (cached.line) lines.push(`- ${when(at)} · ${cached.line}`); continue; }
       let line = "";
       try {
-        const blocks = await this.recentBlocks(item.id, scope) as unknown as { kind: { type: string; text?: string; run?: string; items?: { text?: string; silent?: boolean }[] } }[];
+        const blocks = await this.recentBlocks(item.id, scope) as unknown as { kind: { type: string; text?: string; run?: string; items?: { text?: string; silent?: boolean; beside?: unknown }[] } }[];
         const newest = [...blocks].reverse();
         const request = newest.find(block => block.kind.type === "userText" || this.options.personalInitiative && block.kind.run === "scheduled");
         if (this.options.personalInitiative && request?.kind.type !== "userText") continue;
-        const answer = newest.find(block => block.kind.type === "agentContent" && (block.kind.items ?? []).some(part => part.text?.trim()));
+        const answer = newest.find(block => block.kind.type === "agentContent" && (block.kind.items ?? []).some(part => part.text?.trim() && !part.beside));
         const asked = (request?.kind.text ?? "").replace(/\s+/g, " ").trim();
         const text = (answer?.kind.items ?? []).map(part => part.silent ? "" : part.text ?? "").join(" ")
           .replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
@@ -3669,7 +3671,7 @@ export class LinuxProfile {
     const openNotice = await this.options.openNotice?.();
     const { blocks, messages, language } = transcript(entries, { chat: id, quotedHere: await this.messageActionsOwner().quotedHere(id, entries), ...openNotice ? { openNotice } : {}, personalInitiative: this.options.personalInitiative, partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
-      toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers, runs: this.options.clearStatus === true, quiet: this.options.clearStatus === true, working: this.busy(id), failed: !!live.error,
+      toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers, runs: this.options.clearStatus === true, quiet: this.options.clearStatus === true, oneVoice: this.options.oneVoice === true, working: this.busy(id), failed: !!live.error,
       ...this.options.clearStatus === true && this.sending.has(id) ? { startedAt: this.sendingSince.get(id) } : {} },
       await this.messageMarks(id), this.options.retainMovedReferences);
     const messageActions = this.options.messageActionsEpoch && !summary.temporary ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;
@@ -3688,7 +3690,7 @@ export class LinuxProfile {
     const bytes = Buffer.byteLength(JSON.stringify(entries));
     if (!entries.some(item => item.id === entry) || bytes > 1_048_576) throw new OxError("limit_exceeded", "The original target window exceeds the search preview budget.");
     signal.throwIfAborted();
-    const live = this.live(id), { blocks } = transcript(entries, { chat: id, quotedHere: await this.messageActionsOwner().quotedHere(id, entries), steps: new Map(), quiet: this.options.clearStatus === true, personalInitiative: this.options.personalInitiative, toolStops: this.options.directTools,
+    const live = this.live(id), { blocks } = transcript(entries, { chat: id, quotedHere: await this.messageActionsOwner().quotedHere(id, entries), steps: new Map(), quiet: this.options.clearStatus === true, oneVoice: this.options.oneVoice === true, personalInitiative: this.options.personalInitiative, toolStops: this.options.directTools,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       publicApprovalReceipts: this.options.directTools }, await this.searchOwner().marks(id), true);
     const messageActions = this.options.messageActionsEpoch ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;

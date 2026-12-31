@@ -6,7 +6,7 @@ import type { Host, SideChange, SideReview, TurnChoice } from "./host";
 import { queueID } from "./message-queue";
 import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, feedPicturesEnabled, liveTalkEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, taskGrantsEnabled, uiPolishEnabled, voiceSteerEnabled, webWatchTalkEnabled } from "./config";
 import { backgroundAgentEnabled, defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
-import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
+import { combineEnabled, phoneHostEnabled, appNavigationOf, tabRemovalEnabled, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestAddresses, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, differentModel, localMachines, modelIssue, vertexProviderID } from "./providers";
 import { isObject } from "./vm/services/support";
@@ -18,7 +18,7 @@ import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { accessPanelsEnabled, browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, dataSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, setupSettingsEnabled, signOutReviewEnabled, storeSettingsEnabled } from "./config";
-import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, messageGrantsEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
+import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, messageGrantsEnabled, oneVoiceEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
 import { keepMessages, keepRefusal, reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
@@ -331,6 +331,12 @@ async function settings(host: Host) {
   return body;
 }
 
+/** Decision 0314: without the gate nothing counts as removed. */
+function arranged(host: Host) {
+  const saved = host.settings.appNavigation;
+  return saved ? tabRemovalEnabled() ? saved : { tabs: saved.tabs, others: saved.others } : null;
+}
+
 function workspaceSettings(host: Host) {
   const connections = host.providers.connections, effective = host.defaultModel(), stored = host.settings.defaultModel;
   return { host: { id: host.hostID, version: host.version, ...appShellEnabled() ? { platform: process.platform } : {} }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
@@ -377,8 +383,8 @@ function workspaceSettings(host: Host) {
       ...(nativeBrowserTasksEnabled() ? { nativeBrowserTasks: true } : {}),
       ...(nativeLinkPressEnabled() ? { nativeLinkPress: true } : {}),
       ...(localSpeechEnabled() ? { localSpeech: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(messageGrantsEnabled() ? { plainAnswers: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
-    ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(tabRemovalEnabled() ? { tabRemoval: true } : {}), ...(oneVoiceEnabled() ? { oneVoice: true } : {}), ...(messageGrantsEnabled() ? { plainAnswers: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
+    ...(appShellEnabled() ? { appNavigation: arranged(host) } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
     ...(connections ? { modelConnections: true, ...(!effective && stored ? { unavailableDefault: {
@@ -1170,10 +1176,11 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
       ...(nativeAppsEnabled() ? { phone: { address: host.publicOrigin, port: host.localPort, platform: process.platform } } : {}) });
   }
   if (parts[0] === "app-navigation" && parts.length === 1 && method === "PUT" && appShellEnabled()) {
-    const arrangement = appNavigationOf(await payload(request));
-    if (!arrangement) throw new HTTPError(400, "Send the tabs after Main chat (at most four) and the other pages and Spaces, each once.");
-    await host.arrangeNavigation(arrangement);
-    return json({ appNavigation: host.settings.appNavigation });
+    const body = await payload<unknown>(request), arrangement = appNavigationOf(body), removes = isObject(body) && "removed" in body;
+    if (!arrangement || removes && !tabRemovalEnabled()) throw new HTTPError(400, "Send the tabs after Main chat (at most four) and the other pages and Spaces, each once.");
+    await host.arrangeNavigation(arrangement, removes);
+    // An app that knows nothing of removed pages compares this with what it sent.
+    return json({ appNavigation: removes ? arranged(host) : arrangement });
   }
   if (parts[0] === "models" && parts.length === 1 && method === "GET") return json(await host.servedModels());
   if (parts[0] === "usage" && parts.length === 1 && host.usage) {

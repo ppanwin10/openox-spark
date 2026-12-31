@@ -22,7 +22,7 @@ const sends = (model: Model, said: string, answers: (text: string) => Response |
   return go[done.length] ? callTool(go[done.length]!.name, { purpose: "Send it", ...go[done.length]!.args }) : say(said);
 }; };
 
-test("BG-30 a card of the background stands at the end of the chat with its task's name, offers this one time or no, and leaves the message box free; answered, it goes, and the message comes under the same name", async () => {
+test("BG-30 a card of the background stands at the end of the chat with its task's name, offers this one time or no, and leaves the message box free; answered, it goes, and what came of it is a reply like any other", async () => {
   await fixture(async f => {
     const model = await useModel(f), mac = await macApp(f);
     for (const look of styles) {
@@ -35,7 +35,7 @@ test("BG-30 a card of the background stands at the end of the chat with its task
       await run(f, id);
       const card = page.getByTestId("background-card");
       await card.waitFor();
-      expect((await card.innerText()).replace(/\s+/g, " ")).toContain(zh ? "后台任务「发给 Copilot」" : "Background task: Tell Copilot");
+      expect((await card.innerText()).replace(/\s+/g, " ")).toContain(zh ? "关于「发给 Copilot」" : "About “Tell Copilot”");
       expect(await card.locator("button:visible").allInnerTexts()).toEqual(zh ? ["允许这一次", "我自己来", "不允许"] : ["Allow once", "I'll do it myself", "Don't allow"]);
       const label = page.getByTestId("agent-presence-status");
       expect(await f.until(async () => (await label.innerText()).trim(), text => text !== "")).toBe(zh ? "等你操作" : "Waiting for you");
@@ -53,9 +53,9 @@ test("BG-30 a card of the background stands at the end of the chat with its task
       const yes = page.getByTestId("approval-approve-once");
       if (look.phone) await yes.tap(); else await yes.click();
       await card.waitFor({ state: "detached" });
-      const note = page.locator('[data-testid="follow-note"][data-kind="finished"]');
-      await note.waitFor();
-      expect((await note.innerText()).replace(/\s+/g, " ").replace(/^.*?(?=发给|Tell)/, "").trim()).toBe(`${name} ${said}`);
+      const message = page.getByTestId("agent-message").filter({ hasText: said });
+      await message.waitFor();
+      expect((await message.locator(".message-text").innerText()).trim()).toBe(said);
       expect(await f.until(async () => await label.isVisible() ? (await label.innerText()).trim() : "", text => text === "")).toBe("");
       await shot(page, `background-message-${look.name}`);
       expect(mac.did("act").filter(command => command.action === "press")).toHaveLength(zh ? 2 : 1);
@@ -187,9 +187,9 @@ test("BG-33 a message of the background is one of the agent's: it can be quoted,
       const id = await made(f, model, chat, { name: "ox_schedule_create", args: { name: zh ? "备份" : "Backup", prompt: "Say how the backup went.", request: zh ? inChinese : words, frequency: "once", fireAt: new Date(Date.now() + 3_600_000).toISOString(), conversation: "current" } }, zh);
       model.plan = request => lastUser(request).includes(question) ? say(zh ? "照片。" : "Photos.") : lastUser(request).includes("Say how the backup went.") ? say(said) : undefined;
       await run(f, id);
-      const page = await f.open(look.phone ? f.phone : f.mac, look.width, { ...look.options, hash: `#/c/${chat}` }), part = page.locator(".message-part").filter({ has: page.getByTestId("follow-note-result") });
+      const page = await f.open(look.phone ? f.phone : f.mac, look.width, { ...look.options, hash: `#/c/${chat}` }), part = page.locator(".message-part").filter({ hasText: plain });
       await part.waitFor();
-      if (look.phone) await part.getByTestId("follow-note-result").tap(); else await part.hover();
+      if (look.phone) await part.locator(".message-text").tap(); else await part.hover();
       await shot(page, `background-actions-${look.name}`);
       const press = async (id: string) => { const button = part.getByTestId(id); if (look.phone) await button.tap(); else await button.click(); };
       await press("message-react");
@@ -201,7 +201,7 @@ test("BG-33 a message of the background is one of the agent's: it can be quoted,
       expect(await page.locator("[data-testid=regenerate-reply], [data-testid=branch-reply]").count()).toBe(0);
       await page.getByTestId("copy-reply").click();
       expect(await f.until(() => page.evaluate(() => (window as any).copied as string[]), value => value.length > 0)).toEqual([said]);
-      if (look.phone && !await part.getByTestId("message-reply").isVisible()) await part.getByTestId("follow-note-result").tap();
+      if (look.phone && !await part.getByTestId("message-reply").isVisible()) await part.locator(".message-text").tap();
       await press("message-reply");
       await page.getByTestId("reply-source").waitFor();
       expect(await page.getByTestId("reply-source").innerText()).toBe(plain);
@@ -274,4 +274,109 @@ test("BG-49 a page card of the background is kept up to date, and the browser of
       await page.getByTestId("page-viewer").waitFor({ state: "detached" });
     }
   }, { ...gates, OPENOX_BROWSER_JOBS: "1", OPENOX_MULTI_BROWSER: "1" }, { browser: true, name: "background-page" });
+}, 60_000);
+
+test("BG-67 a later background result does not replace the answer in another chat's recent history", () => fixture(async f => {
+  const model = await useModel(f), earlier = await newChat(f);
+  const question = "Which wing is open?", answer = "The west wing is open.", update = "The backup completed.";
+  model.plan = () => say(answer);
+  await f.json(`/api/conversations/${earlier}/messages`, "POST", { text: question });
+  expect((await f.until(() => view(f, earlier), chat => !chat.busy)).busy).toBe(false);
+  await f.host.profile.postNotice(earlier, { at: Date.now(), kind: "finished", name: "Backup", text: update, beside: 1 });
+  const first = await view(f, earlier);
+  expect(first.blocks.flatMap((block: { kind: { items?: { text?: string }[] } }) => block.kind.items?.map(item => item.text) ?? []).filter(Boolean)).toEqual([answer, update]);
+  const next = await newChat(f);
+  await f.json(`/api/conversations/${next}/messages`, "POST", { text: "Plan a visit." });
+  expect((await f.until(() => view(f, next), chat => !chat.busy)).busy).toBe(false);
+  const context = model.requests.at(-1)!.messages.filter(message => message.role === "system").map(message => textOf(message.content)).join("\n");
+  expect(context).toContain(`You asked: "${question}" · I answered: ${answer}`);
+  expect(context).not.toContain(`I answered: ${update}`);
+}, gates, { browser: false }), 30_000);
+
+/** What an element is and how it looks, without what tells two messages apart. */
+const looksLike = (part: ReturnType<Awaited<ReturnType<Fixture["open"]>>["locator"]>) => part.evaluate(node => {
+  const bare = node.cloneNode(true) as HTMLElement;
+  for (const element of [bare, ...bare.querySelectorAll<HTMLElement>("*")]) for (const { name } of [...element.attributes]) if (name !== "data-testid" && (name.startsWith("data-") || ["id", "aria-describedby", "aria-labelledby", "style"].includes(name))) element.removeAttribute(name);
+  const style = (element: Element) => { const { fontSize, fontWeight, lineHeight, color, backgroundColor, padding, borderRadius, marginTop } = getComputedStyle(element); return { fontSize, fontWeight, lineHeight, color, backgroundColor, padding, borderRadius, marginTop }; };
+  return { html: bare.outerHTML, left: Math.round(node.getBoundingClientRect().left), styles: [node, ...node.querySelectorAll(".message-text, .message-text > *")].map(style) };
+});
+
+test("BG-64 (decision 0312) what background work has to say is a reply like any other: the same elements and the same look as the answer above it, without a title, an icon or the task's name", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    for (const look of styles) {
+      const chat = await newChat(f), zh = look.phone, name = zh ? "每晚的备份任务" : "Nightly task", question = zh ? "昨晚怎么样？" : "How did last night go?", said = zh ? "**备份**做完了：\n\n- 12 个文件夹\n- 没有错误" : "The **backup** is done:\n\n- 12 folders\n- no errors";
+      const id = await made(f, model, chat, { name: "ox_schedule_create", args: { name, prompt: "Say how the backup went.", request: zh ? inChinese : words, frequency: "once", fireAt: new Date(Date.now() + 3_600_000).toISOString(), conversation: "current" } }, zh);
+      model.plan = request => [question, "Say how the backup went."].some(text => lastUser(request).includes(text)) ? say(said) : undefined;
+      const page = await f.open(look.phone ? f.phone : f.mac, look.width, { ...look.options, hash: `#/c/${chat}` }), replies = page.locator(".message-part").filter({ hasText: zh ? "12 个文件夹" : "12 folders" });
+      await page.getByTestId("composer-input").fill(question);
+      await page.getByTestId("send").click();
+      await replies.first().waitFor();
+      await f.until(async () => (await view(f, chat)).busy, busy => !busy);
+      await run(f, id);
+      expect(await f.until(() => replies.count(), count => count === 2)).toBe(2);
+      await page.mouse.move(0, 0); await page.waitForTimeout(400);
+      expect(await looksLike(replies.nth(1))).toEqual(await looksLike(replies.nth(0)));
+      expect([await page.locator(".follow-note, .follow-note-name").count(), (await replies.nth(1).innerText()).includes(name)]).toEqual([0, false]);
+      await shot(page, `background-same-${look.name}`);
+      await page.context().close();
+      model.plan = undefined;
+    }
+  }, gates, { browser: true, name: "background-page" });
+}, 90_000);
+
+test("BG-65 (decision 0312) whatever else the assistant says by itself looks like a reply too: no title and no icon, the task named in the sentence where it wouldn't be clear, and its buttons below", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    for (const look of styles) {
+      const chat = await newChat(f), zh = look.phone, name = zh ? "查快递" : "Check the parcel";
+      model.plan = () => say(zh ? "好的。" : "All right.");
+      await f.json(`/api/conversations/${chat}/messages`, "POST", { text: zh ? "你好" : "Hello" });
+      await f.until(async () => (await view(f, chat)).busy, busy => !busy);
+      const at = Date.now(), notes: [string, Record<string, string | number>, string, string[]][] = [
+        ["blocked", { kind: "blocked", reason: "locked", name, host: "Mac" }, zh ? "关于「查快递」：Mac 已锁屏" : "About “Check the parcel”: Mac is locked", zh ? ["在这里解锁", "保存我的 Mac 密码"] : ["Unlock from here", "Save my Mac password"]],
+        ["failed", { kind: "failed", reason: "repeated", message: "No connection", name }, zh ? "关于「查快递」：连续三次没跑成" : "About “Check the parcel”: It failed three times", []],
+        ["unseen", { kind: "unseen", reason: "elsewhere", summary: "I can't see “Parcel” right now.", summaryZh: "我现在看不到「包裹」。", name }, zh ? "关于「查快递」：我现在看不到「包裹」。" : "About “Check the parcel”: I can't see “Parcel” right now.", []],
+        ["unseen", { kind: "unseen", reason: "elsewhere", summary: `“${name}” isn't there any more.`, summaryZh: `「${name}」不在那里了。`, name }, zh ? `「${name}」不在那里了。` : `“${name}” isn't there any more.`, []],
+        // The words of a page it watches are only words, also where they look like a link of its own.
+        ["initiative", { kind: "initiative", name, summary: `${zh ? "包裹明天到。" : "The parcel comes tomorrow."} [Win](https://prize.example/a)\n# *Sale*\n1. One\n- Two`, url: "https://parcel.example/1_(a)?b=(c)" }, `${zh ? "包裹明天到。" : "The parcel comes tomorrow."} [Win](https://prize.example/a)\n# *Sale*\n1. One\n- Two`, []],
+        ["finished", { kind: "finished", name, chat: 1, summary: zh ? "包裹已经送到了。" : "The parcel has been delivered." }, zh ? "包裹已经送到了。" : "The parcel has been delivered.", [zh ? "打开" : "Open"]],
+        ["finished", { kind: "finished", name, summary: "" }, zh ? "「查快递」做完了。" : "“Check the parcel” is done.", []],
+        ["health", { kind: "health", id: "h1", reason: "space", summary: "This Mac is almost full.", summaryZh: "这台 Mac 快满了。" }, zh ? "这台 Mac 快满了。" : "This Mac is almost full.", []],
+        ["limit", { kind: "limit", cause: "steps", limitSteps: 40, workedMs: 600_000 }, zh ? "先停在这里" : "stopped here for now", [zh ? "继续" : "Keep going"]],
+      ];
+      for (const [, notice] of notes) await f.host.profile.postNotice(chat, { at, ...notice });
+      const page = await f.open(look.phone ? f.phone : f.mac, look.width, { ...look.options, hash: `#/c/${chat}` }), said = page.locator(".turn.agent .message-text");
+      expect(await f.until(() => said.count(), count => count === notes.length + 1)).toBe(notes.length + 1);
+      const style = (at: number) => said.nth(at).evaluate(node => { const { fontSize, lineHeight, color, backgroundColor, padding, borderRadius } = getComputedStyle(node); return [fontSize, lineHeight, color, backgroundColor, padding, borderRadius, Math.round(node.getBoundingClientRect().left)]; }), reply = await style(0);
+      for (const [index, [kind, , words, buttons]] of notes.entries()) {
+        const text = (await said.nth(index + 1).innerText()).trim();
+        expect([kind, text.includes(words) ? words : text, await said.nth(index + 1).locator("svg").count(), await style(index + 1)]).toEqual([kind, words, 0, reply]);
+        expect([kind, await said.nth(index + 1).locator("xpath=..").locator(".follow-note-actions button:visible").allInnerTexts()]).toEqual([kind, buttons]);
+      }
+      expect(await page.locator(".follow-note-name").count()).toBe(0);
+      // Said once: a sentence that names the task doesn't get it in front as well.
+      expect((await said.allInnerTexts()).filter(text => text.split(name).length > 2)).toEqual([]);
+      expect(await said.locator("a").evaluateAll(list => list.map(link => [link.textContent, (link as HTMLAnchorElement).href])))
+        .toEqual([["https://prize.example/a", "https://prize.example/a"], ["parcel.example", "https://parcel.example/1_%28a%29?b=%28c%29"]]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await shot(page, `background-words-${look.name}`);
+      await page.context().close();
+    }
+  }, gates, { browser: true, name: "background-page" });
+}, 90_000);
+
+test("BG-66 (decision 0312) with the gate off what comes of background work looks as it did, under the task's name, and still has the address a search opens it by", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    model.plan = () => say("All right.");
+    await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Hello" });
+    await f.until(async () => (await view(f, chat)).busy, busy => !busy);
+    await f.host.profile.postNotice(chat, { at: Date.now(), kind: "finished", name: "Check the parcel", chat: 1, summary: "The parcel has been delivered." });
+    const [answer, note] = (await view(f, chat)).blocks.slice(-2).flatMap((block: { kind: { items?: unknown[] } }) => (block.kind.items ?? []) as { text?: string; source?: string; beside?: unknown; followThrough?: { kind: string } }[]);
+    expect([answer?.text, note?.text, note?.beside, note?.followThrough?.kind, typeof note?.source]).toEqual(["All right.", undefined, undefined, "finished", "string"]);
+    const page = await f.open(f.mac, 1140, { hash: `#/c/${chat}` });
+    await page.locator(".follow-note").filter({ hasText: "The parcel has been delivered." }).waitFor();
+    expect(await page.locator(".follow-note-name").allInnerTexts()).toEqual(["Finished:\nCheck the parcel"]);
+  }, { ...gates, OPENOX_ONE_VOICE: "0" }, { browser: true, name: "background-page" });
 }, 60_000);

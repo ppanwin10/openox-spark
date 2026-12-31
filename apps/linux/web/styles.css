@@ -2373,7 +2373,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .muse-context-chat { border-right: 1px solid var(--outline); }
   .muse-shell[data-context="space"] > .muse-workbench { grid-column: 3; }
   .muse-context-chat .composer-wrap { padding-inline: 16px; }
-  .muse-workbench .muse-discovery-page { padding-inline: 64px; }
+  .muse-workbench .muse-discovery-page, .muse-discovery-page[data-testid="discovery-page-feed"] { padding-inline: 64px; }
 }
 @media (max-width: 899px) {
   .shell.muse-shell, .shell.muse-shell[data-agent="open"], .shell.muse-shell[data-collapsed="true"], .shell.muse-shell[data-collapsed="true"][data-agent="open"] {
@@ -3552,12 +3552,13 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .muse-message-actions .icon-button.action { opacity: 0; transition: opacity 0.12s ease; }
 :root[data-rich-pages] :is(.message-part, .turn.user):is(:hover, :focus-within, .show-actions) .muse-message-actions .icon-button.action,
 :root[data-rich-pages] .muse-message-actions .icon-button.action:is([aria-pressed=true], [aria-expanded=true]) { opacity: 1; }
-/* On phones the hidden actions take no room (a tap on the message shows them), so messages aren't spaced far apart; a reaction the user set stays. */
+/* On phones the hidden actions take no room (a tap on the message shows them), so messages aren't spaced far apart; a reaction the user set stays. Only the keyboard's focus shows them:
+   were it any focus, pressing a button in a message would move the button away before it is let go. */
 @media (pointer: coarse) {
   :root[data-ui-polish][data-input="touch"] :is(.message-part, .turn.user):not(.show-actions) .muse-message-actions:not(:focus-within) .icon-button.action:not([aria-pressed=true], [aria-expanded=true]),
-  :root[data-rich-pages] :is(.message-part, .turn.user):not(.show-actions):not(:focus-within) .muse-message-actions .icon-button.action:not([aria-pressed=true]):not([aria-expanded=true]) { display: none; }
+  :root[data-rich-pages] :is(.message-part, .turn.user):not(.show-actions):not(:has(:focus-visible)) .muse-message-actions .icon-button.action:not([aria-pressed=true]):not([aria-expanded=true]) { display: none; }
   :root[data-ui-polish][data-input="touch"] :is(.message-part, .turn.user):not(.show-actions) .muse-message-actions:not(:focus-within, :has(.action[aria-pressed=true], .action[aria-expanded=true])),
-  :root[data-rich-pages] :is(.message-part, .turn.user):not(.show-actions):not(:focus-within) .muse-message-actions:not(:has(.action[aria-pressed=true], .action[aria-expanded=true])) { margin: 0; }
+  :root[data-rich-pages] :is(.message-part, .turn.user):not(.show-actions):not(:has(:focus-visible)) .muse-message-actions:not(:has(.action[aria-pressed=true], .action[aria-expanded=true])) { margin: 0; }
 }
 /* Map link on card rows: a link blue that reads at 4.5:1 on the row surface in light and dark. */
 :root[data-rich-pages] .turn.agent .markdown a.ox-card-map { color: light-dark(#0062C4, #6CB6FF); }
@@ -4054,7 +4055,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell][data-rich-pages] body:has(.composer-wrap > .composer) > .toasts:not([data-over-sidebar]) > .toast.info { background: var(--menu-bg); }
 /* Decision 0062: with a phone's sidebar open, toasts sit on its bottom bar as short pills centred in the sidebar (Muse's "Side chat archived") */
 :root[data-app-shell] body > .toasts[data-over-sidebar] { left: var(--kit-toast-left); right: auto; width: var(--kit-toast-width); max-width: none; margin: 0; padding: 0 16px;
-  justify-items: center; transform: translateY(50%); }
+  justify-items: center; transform: translateY(min(50%, calc(var(--kit-toast-bottom) - 10px))); }
+/* A note with a way back: the button beside its words, and only as wide as they are */
+:root[data-app-shell] body > .toasts > .toast.info:has(> .toast-copy > .toast-action):not(:has(.toast-body)) { align-items: center; width: fit-content; max-width: 100%; margin-inline: auto; padding: 6px 8px 6px 14px; }
+:root[data-app-shell] body > .toasts > .toast.info > .toast-copy:has(> .toast-action):not(:has(.toast-body)) { display: flex; align-items: center; gap: 10px; }
+:root[data-app-shell] body > .toasts > .toast.info > .toast-copy:has(> .toast-action):not(:has(.toast-body)) > .toast-action { flex: none; margin: 0; }
 :root[data-app-shell] body > .toasts[data-over-sidebar] > .toast { max-width: 100%; box-shadow: 0 6px 20px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.45)); }
 /* T2: the reconnecting pill: centred, with centred text, just below the header so it covers none of its controls (centred with margins, so it can use the full width) */
 :root[data-app-shell] .offline { left: 0; right: 0; top: calc(var(--app-top) + 6px); width: fit-content; max-width: calc(100vw - 32px); margin-inline: auto; transform: none;
@@ -4107,6 +4112,23 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .app-row-wrap[data-lifted] { z-index: 5; }
 :root[data-app-shell] .app-row-wrap[data-lifted] > .app-row { border-radius: 999px; background: light-dark(#FFFFFF, #3A3A3E); box-shadow: 0 10px 28px light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.5)); }
 :root[data-app-shell] .app-sidebar[data-arranging] .app-row-more { opacity: 0 !important; }
+/* Decision 0314: the trash can below the navigation, in the place of what stands there otherwise, while something that can go is held */
+.app-trash { position: absolute; z-index: 6; left: calc(50% - 28px); bottom: calc(var(--app-safe-bottom, 0px) + 12px); display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; pointer-events: none;
+  background: light-dark(#FFFFFF, #3A3A3E); color: light-dark(#C4251B, #FF6B61); box-shadow: 0 8px 24px light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.5)); opacity: 0; visibility: hidden; transform: translateY(20px) scale(0.8);
+  transition: transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2), opacity 0.16s ease-out, background-color 0.12s, color 0.12s, visibility 0s 0.2s; }
+[data-removing] > .app-trash { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+[data-removing] > .app-trash[data-over] { background: light-dark(#C4251B, #E5483D); color: #FFF; transform: scale(1.16); }
+.app-sidebar-bar, .muse-rail-bottom { transition: opacity 0.16s ease-out; }
+[data-removing] > :is(.app-sidebar-bar, .muse-rail-bottom) { opacity: 0; pointer-events: none; }
+/* The row is seen all the way down to it. */
+:root[data-app-shell] .app-sidebar[data-removing] > .app-sidebar-scroll { -webkit-mask-image: none; mask-image: none; }
+.desktop-rail > .app-trash { left: 17px; bottom: 12px; width: 44px; height: 44px; }
+.desktop-rail[data-removing] .muse-rail-tooltip { display: none; }
+.desktop-rail a[data-loose] { opacity: 0.25; background: none !important; }
+.desktop-rail a[data-move] { touch-action: pan-y; -webkit-touch-callout: none; -webkit-user-drag: none; }
+.rail-loose { position: fixed; z-index: 90; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; pointer-events: none; color: var(--text); background: light-dark(#FFFFFF, #3A3A3E);
+  box-shadow: 0 8px 22px light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.55)); }
+@media (prefers-reduced-motion: reduce) { .app-trash, .app-sidebar-bar, .muse-rail-bottom { transition: none; } }
 :root[data-app-shell] .app-sidebar .conversation-row { -webkit-user-select: none; user-select: none; }
 :root[data-app-shell] :is(.app-row, .app-sidebar .conversation-row), :root[data-app-shell] :is(.app-row, .app-sidebar .conversation-row) * { -webkit-user-drag: none; }
 :root[data-app-shell] .chat-pin { display: inline-flex; flex: none; color: var(--text-tertiary, var(--text-secondary)); }
@@ -4410,7 +4432,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 /* Decision 0098: Cancel on a message waiting in line is a finger's size on a phone, without moving the line. */
 @media (pointer: coarse) { :root[data-app-shell] .turn.user.queued[data-waiting] .queued-status .link-button { padding: 8px 6px; margin: -8px -6px; } }
 /* Decision 0100: Keep going and Continue are a finger's size on a phone. */
-@media (pointer: coarse) { :root[data-app-shell] .follow-note-actions .button[data-testid="follow-keep-going"], :root[data-app-shell] .follow-note-actions .button[data-testid="follow-continue"] { height: 44px; padding: 0 20px; } }
+@media (pointer: coarse) { :root[data-app-shell] .follow-note-actions .button { height: auto; min-height: 44px; padding: 8px 20px; white-space: normal; } }
 /* C8: the "+" sheet, voice and actions that need the Host, greyed with one line saying why */
 :root[data-app-shell] .plus-sheet .plus-note { margin: 0 6px 12px; padding: 10px 12px; border-radius: 12px; background: var(--surface-secondary); font-size: 14px; line-height: 20px;
   color: var(--text-secondary); text-align: center; }

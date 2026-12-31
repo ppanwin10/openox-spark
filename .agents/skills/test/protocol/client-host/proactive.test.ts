@@ -949,7 +949,9 @@ const lineSwitch = async (f: Fixture) => (await f.json<any>("/api/routines")).fi
 const turnLine = (f: Fixture, enabled = true) => f.json<any>("/api/routines/finished-line", "PUT", { enabled });
 const mainID = async (f: Fixture) => (await f.json<{ id: number }>("/api/conversations/main", "POST", {})).id;
 const linesIn = async (f: Fixture, id: number) => (await f.json<any>(`/api/conversations/${id}`)).blocks
-  .flatMap((block: any) => block.kind.type === "agentContent" ? block.kind.items : []).map((item: any) => item.followThrough).filter((note: any) => note?.kind === "finished") as any[];
+  .flatMap((block: any) => block.kind.type === "agentContent" ? block.kind.items.map((item: any) => ({ at: (block.createdAt + 978307200) * 1_000, ...item })) : [])
+  // One with words is a reply like any other (decision 0312); `beside` says of which task it is.
+  .flatMap((item: any) => item.beside && !item.beside.found ? [{ kind: "finished", at: Math.round(item.at), summary: item.text, ...item.beside, chat: item.opens }] : item.followThrough?.kind === "finished" ? [item.followThrough] : []) as any[];
 const inOneDay = () => ({ type: "once", fireAt: Date.now() + 86_400_000 });
 const scheduled = async (f: Fixture, name: string, recurrence: object = inOneDay()) => (await f.json<any>("/api/schedules", "POST", { name, prompt: `Look into ${name}`, recurrence, enabled: true },
   { "idempotency-key": crypto.randomUUID() })).schedule.id as string;

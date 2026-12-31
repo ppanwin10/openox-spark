@@ -98,7 +98,7 @@ import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type
 import { combineCardItem, combineCardKey, combineForkOf, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
 import { closeLibraryView, isLibrarySection, libraryHash, portableSpaceActive, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, forgetFeedGeneration, pendingFeedGeneration, refreshDiscovery, renderDiscovery } from "./discovery";
-import { appHeader, desktopRail, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
+import { appHeader, arrange as arrangeTabs, desktopRail, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, removablePages, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
 import { mountConnectors } from "./connectors";
 import { closePressMenu, pressMessages } from "./message-press";
 import type { InboxNotice, ProactiveConversation, Space } from "@openox/agent/linux";
@@ -144,7 +144,9 @@ type Item = { text?: string; /** Decision 0302: the Host's own line where no rep
   /** Decision 0113: the card a finished coding request leaves, with the person's answer. */
   reviewCard?: ReviewCardItem;
   /** Decision 0304: what the request did with skills, told with its reply. */
-  skills?: { changes: SkillsUsed[]; language?: "zh" | "en" } };
+  skills?: { changes: SkillsUsed[]; language?: "zh" | "en" };
+  /** Decision 0312: the task a reply of the background came from, or that the assistant found it by itself; `opens`: the chat with all of it. */
+  beside?: { name?: string; schedule?: string; found?: true }; opens?: number };
 type SkillsUsed = { change: "used" | "created" | "updated"; names: string[] };
 /** Decision 0072: a skill learned or updated from this chat. */
 type SkillNoteItem = { change: "learned" | "updated"; name: string; title: string; entry: number; undone: boolean };
@@ -1005,6 +1007,11 @@ function lockZoom(on: boolean) {
 /** Decision 0062: the arrangement being saved (shown meanwhile), and saving it. The Host keeps it for every device and puts its Spaces in the same places. */
 let arranging: Arrangement | null = null;
 async function saveArrangement(next: Arrangement) {
+  // Decision 0314: a move says nothing of what was removed, which stays so.
+  if (tabsRemovable()) {
+    const placed = new Set([...next.tabs, ...next.others]);
+    next = { ...next, removed: next.removed ?? (state.settings?.appNavigation?.removed ?? []).filter(page => !placed.has(page)) };
+  }
   arranging = next;
   if (state.settings) state.settings.appNavigation = next;
   // The Spaces take their new places here at once too (the Host does the same), so nothing jumps while it answers.
@@ -1023,6 +1030,54 @@ async function saveArrangement(next: Arrangement) {
   }
   if (arranging === next) arranging = null;
 }
+const tabsRemovable = () => appShell() && state.settings?.features?.tabRemoval === true;
+/** Without `id`, as things are now. */
+const withoutTab = (id: string) => { const { tabs, others, removed } = arrangeTabs(shellHost); return { tabs: tabs.filter(item => item !== id), others: others.filter(item => item !== id), removed: (removed ?? []).filter(item => item !== id) }; };
+/** `id` beside its neighbour from before, in what is there now: nothing else that has changed since goes back. A full row of tabs sends its last one down, as a drag does. */
+function tabBack(id: string, before: Arrangement) {
+  const now = withoutTab(id), list = before.tabs.includes(id) ? "tabs" as const : "others" as const, rows = now[list], at = before[list].indexOf(id), there = (item: string) => rows.includes(item);
+  const above = before[list].slice(0, at).findLast(there), below = before[list].slice(at + 1).find(there);
+  rows.splice(above ? rows.indexOf(above) + 1 : below ? rows.indexOf(below) : rows.length, 0, id);
+  if (now.tabs.length > 4) now.others.unshift(now.tabs.pop()!);
+  return now;
+}
+/** Decision 0314: a page or a Space leaves the navigation on every device, with Undo. A Space stays in the Library; Settings › General has Feed, Ideas and Goals. */
+async function removeTab(id: string, name: string) {
+  // Decision 0313: inside the Mac app's window that window takes it out, and has the way back.
+  const part = nativeShell()?.part;
+  if (part?.has(`remove/${id}`)) { part.open(`remove/${id}`); return; }
+  const before = arrangeTabs(shellHost);
+  const spaces = [...state.mainSpaceTabs, ...state.pinnedSpaces], space = spaces.find(item => `space:${item.id}` === id);
+  const placement = state.mainSpaceTabs.some(item => item.id === space?.id) ? "main" as const : "sidebar" as const;
+  const place = async (value: "main" | "sidebar" | "hidden") => { await shellHost.placeSpace(space!, { placement: value }); await loadPinnedSpaces(); };
+  try {
+    if (space) {
+      [state.mainSpaceTabs, state.pinnedSpaces] = [state.mainSpaceTabs, state.pinnedSpaces].map(list => list.filter(item => item.id !== space.id)) as [Space[], Space[]];
+      refreshAppShell(true);
+      await place("hidden");
+      await saveArrangement(withoutTab(id));
+    } else { const now = withoutTab(id); await saveArrangement({ ...now, removed: [...now.removed, id] }); }
+  } catch (error) {
+    await loadPinnedSpaces().catch(() => {});
+    refreshAppShell(true);
+    failed(error);
+    return;
+  }
+  const where = shellWhere();
+  if (where.page === id || space && where.space === space.id) go("#/main");
+  toast(spacedLatin(t(space ? "appRemovedSpace" : "appRemoved", { name })), "info", undefined, { linger: 8_000, action: { label: t("appRemoveUndo"), run: () => {
+    void (async () => { if (space) await place(placement); await saveArrangement(tabBack(id, before)); })().catch(failed);
+  } } });
+}
+/** Settings › General: which of the pages that can go are there. One put back joins the end of what was in Tabs, or the top of the rest. */
+const navigationSwitches = () => tabsRemovable() ? {
+  pages: () => shellHost.pages().filter(page => removablePages.includes(page.key)).map(page => ({ id: page.key as string, shown: !(state.settings?.appNavigation?.removed ?? []).includes(page.key) })),
+  show: async (id: string, on: boolean) => {
+    const now = withoutTab(id);
+    if (!on) now.removed.push(id); else if (now.tabs.length < 4) now.tabs.push(id); else now.others.unshift(id);
+    await saveArrangement(now);
+  },
+} : undefined;
 /** Decision 0062: where this device kept its pages (decision 0056) is carried over once, when the Host has no arrangement yet. */
 let carried = false;
 function carryOverArrangement() {
@@ -3531,7 +3586,7 @@ const spaceStarter = (key: string | null, text: string | undefined) => key === "
   && (nativeShell()?.hostSwitch !== true || state.untouchedSpaceStarter);
 function nativeSpaceHandoff() {
   const features = state.settings?.features;
-  return window.top === window && !!nativeShell()?.previewWorkspace && !onPhone()
+  return window.top === window && !!(nativeShell()?.previewWorkspace || nativeShell()?.part) && !onPhone()
     && appShell() && features?.nativeApps === true && features.spaces === true
     && state.paired && !readOnly() && !offlineStart() && !hostUnreachable()
     && location.hash === contextHash({ name: "library", section: "spaces" });
@@ -3810,6 +3865,8 @@ function refreshAppShell(force = false) {
   const signature = JSON.stringify([where, desktop, library, useKeptArtwork(), desktop && state.route.name, museAgentName(museHost), ready && [ready.computer, ready.label, whereState(ready, connection)],
     state.pinnedSpaces.map(spaceSignature), state.mainSpaceTabs.map(spaceSignature), connectorsPageAvailable(), state.settings?.appNavigation ?? null, localPlacement(), locale]);
   if (!force && signature === shellSignature && sidebar.querySelector(".app-sidebar-scroll, .library-categories")) { placeLabel(); return; }
+  // Decision 0314: the rail isn't drawn again under an icon that is being drawn away.
+  if (previousRail?.querySelector("[data-loose]")) { previousRail.setAttribute("data-stale", ""); return; }
   // As the rail did on each page, re-read the agent's name and avatar.
   if (force) initMuseNav(museHost);
   shellSignature = signature;
@@ -3871,7 +3928,7 @@ const shellHost: ShellHost = {
   toggleSidebar: toggleAppSidebar,
   closeSidebar: () => { if (!sidebarColumn()) closeDrawer(); },
   openAgent: () => museHost.openAgent("activity", true),
-  search: () => openMuseSearch(museHost),
+  search: () => { const part = nativeShell()?.part; if (part?.has("search")) part.open("search"); else openMuseSearch(museHost); },
   settings: () => go("#/settings"),
   newChat: () => go("#/side"),
   createSpace: startSpaceCreation,
@@ -3888,6 +3945,7 @@ const shellHost: ShellHost = {
   changed: () => refreshAppShell(true),
   arrangement: () => state.settings?.appNavigation ?? null,
   saveArrangement,
+  get removeTab() { return tabsRemovable() ? (id: string, name: string) => void removeTab(id, name) : undefined; },
   chatMenu: (id, row, anchor) => {
     const chat = state.conversations.find(item => item.id === id);
     if (!chat || id === state.mainChatID) return;
@@ -4076,7 +4134,7 @@ function chatTalk() {
       const latest = view.blocks.findLast(block => block.kind.type === "userText");
       const input = latest?.kind.text;
       const answer = !view.busy && !view.error && last?.type === "agentContent" && !last.failure
-        ? (last.items as Item[] | undefined)?.at(-1)?.text : undefined;
+        ? (last.items as Item[] | undefined)?.findLast(item => !item.beside)?.text : undefined;
       return { chat: id, title: view.summary.title || t("untitled"), model: { provider, connectionId, modelId, thinkingLevel }, activity: view.summary.lastActivity,
         task: view.busy ? view.queueTarget : undefined, input: typeof input === "string" ? input : undefined, inputID: latest?.id, answer };
     } : undefined);
@@ -5780,10 +5838,10 @@ function legacyMessageItems(target: MessageTarget, shareCancelled?: () => void):
       }] : [])];
   }
   // Decision 0307: a message of the background is one by itself: it is no part of the reply before it, and there is no request of theirs to run again for it.
-  const beside = ((view.blocks[at]!.kind.items as Item[] | undefined) ?? []).find(item => item.source === target.ref.source)?.followThrough?.text;
-  if (beside) return replyMenuItems(view, undefined, beside, target.ref.source, target.ref.source, shareCancelled);
+  const beside = ((view.blocks[at]!.kind.items as Item[] | undefined) ?? []).find(item => item.source === target.ref.source && (item.beside || item.followThrough));
+  if (beside) return replyMenuItems(view, undefined, beside.text ?? beside.followThrough?.text ?? "", target.ref.source, target.ref.source, shareCancelled);
   const text = view.blocks.slice(first, last).flatMap(block => block.kind.type === "agentContent" && !block.kind.failure
-    ? ((block.kind.items as Item[] | undefined) ?? []).flatMap(item => item.text ? [item.text] : []) : []).join("\n\n");
+    ? ((block.kind.items as Item[] | undefined) ?? []).flatMap(item => item.text && !item.beside ? [item.text] : []) : []).join("\n\n");
   return replyMenuItems(view, entry, text, String(at), target.ref.source, shareCancelled);
 }
 function replyMenuItems(view: View, entry: number | undefined, text: string, fallback = "", source?: string, shareCancelled?: () => void) {
@@ -5895,7 +5953,7 @@ function renderConversation(initial = false) {
   };
   // Decision 0097: a finished task's line is not a step in this chat, so it does not take "Keep waiting" away from the note before it.
   const finishedOnly = (block: Block) => block.kind.type === "agentContent" && !!(block.kind.items as Item[] | undefined)?.length
-    && (block.kind.items as Item[]).every(item => item.followThrough?.kind === "finished" || item.followThrough?.kind === "initiative");
+    && (block.kind.items as Item[]).every(item => !!item.beside || item.followThrough?.kind === "finished" || item.followThrough?.kind === "initiative");
   const lastBlock = view.blocks.findLast(block => !finishedOnly(block));
   latestNote = lastBlock?.kind.type === "agentContent" ? ((lastBlock.kind.items as Item[] | undefined) ?? []).at(-1)?.followThrough : undefined;
   const endTurn = (block: Block, index: number) => {
@@ -5976,7 +6034,7 @@ function renderConversation(initial = false) {
     }
     if (kind.type === "agentContent" && !kind.failure) {
       const items = (kind.items as Item[] | undefined) ?? [];
-      texts.push(...items.flatMap(item => item.text && !item.silent ? [item.text] : []));
+      texts.push(...items.flatMap(item => item.text && !item.silent && !item.beside ? [item.text] : []));
       turnHasActions ||= items.some(item => !!item.source && !!messageActionHost.current(item.source));
     }
     endTurn(block, index);
@@ -6006,7 +6064,7 @@ function renderConversation(initial = false) {
   const lastKind = view.blocks.at(-1)?.kind.type;
   if (museMode() && view.messageActions?.limited) elements.push(h("p", { className: "muted small", "data-testid": "message-actions-limited", role: "status" }, t("mrActionsLimited")));
   // Decision 0074: one "•••" while the agent works and nothing waits on the person, unless the reply is being written.
-  const writing = (() => { const end = view.blocks.at(-1); return end?.kind.type === "agentContent" && ((end.kind.items as Item[] | undefined) ?? []).at(-1)?.text !== undefined; })();
+  const writing = (() => { const end = view.blocks.at(-1); return end?.kind.type === "agentContent" && ((end.kind.items as Item[] | undefined) ?? []).at(-1)?.text !== undefined && !finishedOnly(end); })();
   // Decision 0076: a card waiting on its own doesn't hold the agent, so it doesn't hide that it's working.
   const holding = pending && !view.pendingPrompt?.handedOff;
   if (clearStatus()) workingDot?.setAttribute("aria-label", inLanguage(view.language, () => t("statusThinking")));
@@ -6127,7 +6185,7 @@ const shownKey = () => state.route.name === "chat" ? draftKey() : null;
 const transferring = () => state.uploading > 0 || state.uploads.size > 0 || filesUploading || nativePicking > 0 || state.sending;
 function unsentWork() {
   const shown = shownKey(), value = composerRefs?.textarea.value;
-  const written = !!value && !(nativeShell()?.hostSwitch === true && spaceStarter(shown, value));
+  const native = nativeShell(), written = !!value && !((native?.hostSwitch === true || native?.part) && spaceStarter(shown, value));
   return written || state.attachments.length > 0 || state.replyDrafts.size > 0
     || [...state.drafts].some(([key, text]) => text && !spaceStarter(key, text))
     || [...state.attachmentDrafts].some(([key, files]) => key !== shown && files.length > 0);
@@ -6551,6 +6609,26 @@ function triggerLabel(note: FollowNote) {
   return note.kind === "scheduled" ? t("transcriptSchedule", { name: note.name || t("schedule") })
     : t(note.name === "feed" ? "feedUpdateRequested" : "ideasRequested");
 }
+/** Decision 0312: whatever the assistant says by itself reads like its replies. Where the sentence alone wouldn't tell what it is about, it names the task. */
+function ownWords(note: FollowNote) {
+  const named = !["limit", "cutShort", "health", "unlocked", "unlockFailed", "touched", "stillOpen"].includes(note.kind);
+  if (note.kind === "finished") return note.name ? t("besideDone", { name: note.name }) : t("followFinishedEmpty");
+  const text = note.kind === "limit" ? note.cause === "steps" ? t("limitSaidSteps", { limit: note.limitSteps ?? 0, time: workText(note.workedMs ?? 0) }) : t("limitSaidTime", { limit: workText(note.limitMs ?? 0), steps: stepsText(note.steps ?? 0) })
+    : note.kind === "cutShort" ? t("cutShortSaid", { at: clockText(note.at ?? 0) }) : note.kind === "health" ? (locale === "zh-Hans" ? note.summaryZh : undefined) ?? note.summary ?? "" : followNoteText(note);
+  return named && note.name && !text.includes(note.name) ? t("besideAbout", { name: note.name, text }) : note.kind === "limit" ? spacedLatin(text) : text;
+}
+function healthPress(note: FollowNote) {
+  const label = locale === "zh-Hans" ? note.buttonZh : note.button;
+  const press = label ? h("button", { type: "button", className: "button secondary small", "data-testid": "health-press", disabled: note.busy === true, onclick: async () => {
+    press!.disabled = true;
+    await api("/api/computer/health", { method: "POST", json: { id: note.id, language: locale } }).catch(error => { press!.disabled = false; failed(error); });
+    scheduleView(0);
+  } }, note.busy ? h("span", { className: "spinner small", "aria-hidden": "true" }) : null, label) : null;
+  return press;
+}
+/** The chat a task ran in, with all it has said there. */
+const openTask = (chat: number, name?: string) => h("div", { className: "button-row follow-note-actions" },
+  h("button", { type: "button", className: "button secondary small", "data-testid": "follow-open", "aria-label": t("followOpenTask", { name: name ?? "" }), onclick: () => go(`#/c/${chat}`) }, t("open")));
 function followNote(note: FollowNote) {
   if (note.kind === "settings") {
     const section = [...settingsTabs, ...museSettingsTabs, ...richSettingsTabs].find(key => key === note.section);
@@ -6573,13 +6651,9 @@ function followNote(note: FollowNote) {
         className: "small", "data-testid": "initiative-source" }, t("initiativeSource", { site: source.hostname })) : null);
   }
   // Decision 0299: the Host says it in both languages, so every device shows the same: one sentence, and one button while it can still be pressed.
-  if (note.kind === "health") {
-    const zh = locale === "zh-Hans", label = zh ? note.buttonZh : note.button;
-    const press = label ? h("button", { type: "button", className: "button secondary small", "data-testid": "health-press", disabled: note.busy === true, onclick: async () => {
-      press!.disabled = true;
-      await api("/api/computer/health", { method: "POST", json: { id: note.id, language: locale } }).catch(error => { press!.disabled = false; failed(error); });
-      scheduleView(0);
-    } }, note.busy ? h("span", { className: "spinner small", "aria-hidden": "true" }) : null, label) : null;
+  const plain = state.settings?.features?.oneVoice === true && note.kind !== "awake";
+  if (note.kind === "health" && !plain) {
+    const zh = locale === "zh-Hans", press = healthPress(note);
     return h("div", { className: "follow-note health", "data-testid": "health-note", "data-reason": note.reason ?? "", role: "status" },
       h("p", { className: "follow-note-text" }, icon(note.reason === "cleared" ? "check" : "monitor", 16), h("span", {}, zh ? note.summaryZh ?? note.summary ?? "" : note.summary ?? "")), press ? h("div", { className: "button-row follow-note-actions" }, press) : null);
   }
@@ -6590,13 +6664,9 @@ function followNote(note: FollowNote) {
   const symbol = note.kind === "finished" ? "check" : waits || note.kind === "expired" || note.kind === "limit" ? "clock" : ["blocked", "unlocked", "unlockFailed", "touched"].includes(note.kind) ? "lock" : note.kind === "awake" ? "monitor" : note.kind === "unseen" ? "eyeOff" : note.kind === "stopped" ? "stop" : "warning";
   const named = note.kind === "limit" ? t("followPausedName") : note.kind === "cutShort" ? t("followCutShortName") : note.kind === "awake" ? t("awakeLine") : note.name ?? "";
   const settle = (next: NonNullable<ComputerUseStatus["unlock"]>) => (done: boolean) => { if (done) { macUnlock = next; scheduleView(0); } };
-  return h("div", { className: `follow-note ${waits ? "waits" : note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
-    h("p", { className: "follow-note-name" }, icon(symbol, 14),
-      // The check mark is the only sign that a line is a finished task, and a screen reader skips it.
-      note.kind === "finished" ? h("span", { className: "visually-hidden" }, t("followFinishedLabel")) : null, h("span", {}, named)),
-    // Decision 0101: the line that says the Mac is kept awake is one sentence.
-    // Decision 0295: a task's result reads as a reply does.
-    note.kind === "awake" ? null : note.text ? h("div", { className: "follow-note-text markdown", "data-testid": "follow-note-result" }, markdown(note.text, resolver(state.view?.summary.id ?? null), copyLabel())) : h("p", { className: "follow-note-text" }, text),
+  const press = plain && note.kind === "health" ? healthPress(note) : null;
+  const buttons = [
+    press ? h("div", { className: "button-row follow-note-actions" }, press) : null,
     goingOnOffered(note) ? h("div", { className: "button-row follow-note-actions" },
       h("button", { type: "button", className: "button primary small", "data-testid": note.kind === "limit" ? "follow-keep-going" : "follow-continue", onclick: keepGoing },
         t(note.kind === "limit" ? "keepGoing" : "continueTask"))) : null,
@@ -6612,9 +6682,18 @@ function followNote(note: FollowNote) {
       h("button", { type: "button", className: "button secondary small", "data-testid": "follow-keep-waiting",
         onclick: (event: Event) => keepWaiting(event, note.schedule!) }, t("followKeepWaiting"))) : null,
     // Decision 0097: a finished task's line leads to the chat the task ran in.
-    note.kind === "finished" && note.chat !== undefined ? h("div", { className: "button-row follow-note-actions" },
-      h("button", { type: "button", className: "button secondary small", "data-testid": "follow-open", "aria-label": t("followOpenTask", { name: note.name ?? "" }),
-        onclick: () => go(`#/c/${note.chat}`) }, t("open"))) : null);
+    note.kind === "finished" && note.chat !== undefined ? openTask(note.chat, note.name) : null];
+  if (plain) return h("div", { className: "message-part", "data-testid": note.kind === "health" ? "health-note" : "follow-note", "data-kind": note.kind, "data-reason": note.reason ?? null }, h("div", { className: "markdown message-text" }, h("p", {}, ownWords(note))), ...buttons,
+    // What a reply keeps free below for its actions, so that they stand alike.
+    museMode() ? h("div", { className: "muse-message-actions", "aria-hidden": "true" }, h("span", { className: "icon-button action" })) : null);
+  return h("div", { className: `follow-note ${waits ? "waits" : note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
+    h("p", { className: "follow-note-name" }, icon(symbol, 14),
+      // The check mark is the only sign that a line is a finished task, and a screen reader skips it.
+      note.kind === "finished" ? h("span", { className: "visually-hidden" }, t("followFinishedLabel")) : null, h("span", {}, named)),
+    // Decision 0101: the line that says the Mac is kept awake is one sentence.
+    // Decision 0295: a task's result reads as a reply does.
+    note.kind === "awake" ? null : note.text ? h("div", { className: "follow-note-text markdown", "data-testid": "follow-note-result" }, markdown(note.text, resolver(state.view?.summary.id ?? null), copyLabel())) : h("p", { className: "follow-note-text" }, text),
+    ...buttons);
 }
 
 /** Decision 0082 (12b): what This iPhone's cards do: Set up a computer opens the Computer tab; Add files opens the iPhone's own picker. */
@@ -6755,7 +6834,7 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
     if (current?.querySelector("ox-canvas [data-kept]")) { keptHeld.add(block.id); return; }
     const text = item.text !== undefined ? h("div", { className: `markdown${actionable ? " message-text" : ""}`, "data-ref": item.ref ?? null,
       "data-search-source": actionable ? null : item.source ?? null }) : undefined;
-    const told = text && item.skills ? skillLine(item.skills) : null;
+    const told = text && item.opens !== undefined ? openTask(item.opens, item.beside?.name) : text && item.skills ? skillLine(item.skills) : null;
     const element = text ? actionable ? h("div", { className: "message-part", "data-search-source": item.source! }, text, told, messageControls(item.source!, messageActionHost)) : told ? h("div", { className: "message-part" }, text, told) : text
       : item.progress !== undefined ? clearStatus() ? h("div", { className: "markdown", "data-testid": "progress" }, h("p", {}, item.progress))
         : h("div", { className: "progress-line", "data-testid": "progress" }, icon("spark", 14), h("span", {}, item.progress))
@@ -6825,7 +6904,7 @@ function arrange(view: View, every = false): Block[] {
     const to = starts[n + 1] ?? blocks.length, part = blocks.slice(from, to), working = to === blocks.length && view.busy && !state.optimistic;
     // The last thing the request did: a Host line after it came between requests.
     const done = part.findLastIndex(block => ["thinking", "confirm", "toolStopped"].includes(block.kind.type)
-      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote && !item.skills && !item.phoneCard && !item.combineCard && !item.reviewCard));
+      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.beside && !item.skillNote && !item.skills && !item.phoneCard && !item.combineCard && !item.reviewCard));
     const head = part[0]!.kind.type === "userText" || part[0]!.kind.run === "scheduled" ? part[0] : undefined;
     const traces: Block[] = [], entries: Trace["entries"] = [], body: Block[] = [];
     part.forEach((block, index) => {
@@ -6859,7 +6938,7 @@ function arrange(view: View, every = false): Block[] {
       out.push({ id: `steps:${first.id}`, createdAt: first.createdAt, kind: { type: "thinking", steps: true, ...language ? { language } : {}, trace: { entries } } });
     }
     const cards = first ? [{ id: `cards:${first.id}`, createdAt: first.createdAt, kind: { type: "cards", traces } }] : [];
-    const said = body.findLastIndex(block => block.kind.type === "agentContent" && itemsOf(block).some(item => item.text !== undefined || item.progress !== undefined || item.skills));
+    const said = body.findLastIndex(block => block.kind.type === "agentContent" && itemsOf(block).some(item => item.text !== undefined && !item.beside || item.progress !== undefined || item.skills));
     out.push(...body.slice(0, said + 1), ...cards, ...body.slice(said + 1));
   });
   // Allowed again after it was taken back: only the newest line can be in force.
@@ -7276,6 +7355,7 @@ async function clearForSignOut() {
 }
 
 const settingsHost: SettingsHost = {
+  navigation: navigationSwitches,
   currentDevice: () => state.paired && !offlineStart() && !hostAway() && !readOnly() ? state.deviceID : undefined,
   changeLanguage: value => {
     const settings = state.settings;
@@ -7416,7 +7496,18 @@ async function changeTask(id: string) {
   if (await editSchedule(task, true) && state.route.name === "schedules") renderMain();
 }
 
+/** Decision 0313: inside the Mac app's own window, a link to what that window draws itself goes back to it, and this page stays as it is. */
+function handedBack() {
+  const part = nativeShell()?.part, path = location.hash.replace(/^#\/?/, "");
+  if (!part || !state.paired || !part.has(path)) return false;
+  history.replaceState(null, "", routeHash(state.route));
+  closeDrawer();
+  part.open(path);
+  return true;
+}
+
 function route() {
+  if (handedBack()) return;
   if (museMode()) { closeMessageMenus(); retireQuotePreview(); }
   closeMuseSearch();
   if (searchAnchor && searchAnchor.hash !== location.hash) clearSearchAnchor();
@@ -7674,11 +7765,14 @@ async function start() {
   openPhoneReminder();
   if (!previewing) void syncPush().catch(() => {});
   // Decision 0085: the away chat's page has nothing to introduce; the computer's own workspace did that.
-  if (!document.querySelector("dialog[open]") && state.settings && !awaySpace()) firstRunPresentation = firstRun(updateComposer,
+  // Decision 0313: nor does a page inside the Mac app's own window.
+  const part = nativeShell()?.part;
+  if (!document.querySelector("dialog[open]") && state.settings && !awaySpace() && !part) firstRunPresentation = firstRun(updateComposer,
     state.settings.features?.phone ? { workspace: state.settings.profile.name, host: t("whereThisIPhoneName"), phone: true }
       : { workspace: state.settings.profile.name, host: state.settings.host.id });
   // Opening from the copy, it's asked once the Host has said this device is paired (below, after the preview).
   if (!previewing) askFullCopy();
+  part?.ready();
 }
 
 /** Decision 0107 (0105, step 2, 2b-2b): a browser the Host offers a full copy is asked once, after the page has opened (paired, as the Host has said; not over
@@ -7693,6 +7787,16 @@ function askFullCopy() {
 }
 
 window.addEventListener("hashchange", () => { closePressMenu(); route(); });
+if (window.top === window && nativeShell()?.part) {
+  // Decision 0313: once what this page was opened over has closed, what is under it may be something the window draws itself; then the window is there again, as it was.
+  const closed = () => setTimeout(() => {
+    const part = nativeShell()?.part;
+    if (state.paired && !settingsOpen() && !document.querySelector("dialog[open]") && part?.has(routeHash(state.route).replace(/^#\/?/, ""))) part.done();
+  });
+  new MutationObserver(changes => { if (changes.some(change => [...change.removedNodes].some(node => node instanceof HTMLDialogElement))) closed(); }).observe(document.body, { childList: true });
+  // Asked before the window lets this page go.
+  Object.defineProperty(window, "openoxUnsent", { writable: false, configurable: false, value: () => unsentWork() });
+}
 // Round 5 (decision 0056): a long press on a message (a right-click on a desktop) lifts it, with the reactions above it and its actions below.
 pressMessages(document, { ...messageActionHost, on: () => appShell(), copy: text => void copyMuseMessage(text), select: selectMessageText,
   linkPress: () => state.settings?.features?.nativeLinkPress === true && !hostAway() && !readOnly(),

@@ -492,7 +492,7 @@ test("FL-08 Settings › General has Finished tasks beside the Daily note: off u
 
 test("FL-09 a finished task's line arrives in the Main chat while it is open, stays after a reload, names the task, shows the start of its result and opens the chat it ran in; long text stays on the screen in both languages", async () => {
   const long = `Tide table https://example.com/${"a".repeat(200)} then ${Array.from({ length: 40 }, (_, index) => `word${index}`).join(" ")}`;
-  const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll<HTMLElement>('[data-testid="follow-note"]')]
+  const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll<HTMLElement>(".turn.agent .message-part")]
     .every(card => card.scrollWidth <= card.clientWidth && card.getBoundingClientRect().right <= innerWidth + 0.5));
   await fixture(async f => {
     await useDeepSeek(f, long);
@@ -500,27 +500,23 @@ test("FL-09 a finished task's line arrives in the Main chat while it is open, st
     await f.json("/api/routines/finished-line", "PUT", { enabled: true });
     const page = await f.open(f.mac, 1280, { hash: `#/c/${main}` });
     await page.getByTestId("composer-input").waitFor();
-    expect(await page.getByTestId("follow-note").count()).toBe(0);
+    expect(await page.getByTestId("follow-open").count()).toBe(0);
     const made = await f.json<any>("/api/schedules", "POST", { name: "Check the tide table", prompt: "Look into the tide table", recurrence: { type: "once", fireAt: Date.now() + 86_400_000 }, enabled: true },
       { "idempotency-key": crypto.randomUUID() });
     await f.json(`/api/schedules/${made.schedule.id}/run`, "POST", {});
-    // It arrives by itself, in the chat that is open: the task's name, the start of its result and a way to the chat it ran in.
-    const card = page.getByTestId("follow-note");
+    // It arrives by itself, in the chat that is open: a reply with the start of its result, and a way to the chat it ran in (decision 0312).
+    const card = page.locator(".message-part").filter({ has: page.getByTestId("follow-open") });
     await card.waitFor({ timeout: 20_000 });
-    expect(await card.getAttribute("data-kind")).toBe("finished");
-    expect(await card.locator(".follow-note-name > span:not(.visually-hidden)").innerText()).toBe("Check the tide table");
-    // A screen reader hears that it is a finished task: the check mark alone says so only to the eye.
-    expect(await card.locator(".follow-note-name .visually-hidden").textContent()).toBe("Finished: ");
-    expect(await card.locator(".follow-note-text").innerText()).toStartWith("Tide table https://example.com/");
+    expect((await card.locator(".message-text").innerText()).trim()).toStartWith("Tide table https://example.com/");
     expect(await card.getByTestId("follow-open").innerText()).toBe("Open");
     expect(await card.getByTestId("follow-open").getAttribute("aria-label")).toBe("Open Check the tide table");
-    expect(await unnamed(page, '[data-testid="follow-note"]')).toEqual([]);
+    expect(await unnamed(page, ".turn.agent .message-part")).toEqual([]);
     expect(await fits(page)).toBe(true);
     await shot(page, "finished-line-card-en-1280");
     // Still there after a reload, once.
     await page.reload();
-    await page.getByTestId("follow-note").waitFor();
-    expect(await page.getByTestId("follow-note").count()).toBe(1);
+    await page.getByTestId("follow-open").waitFor();
+    expect(await page.getByTestId("follow-open").count()).toBe(1);
     // Open goes to the chat the task ran in, where its whole result is.
     const run = ((await f.json<any>("/api/schedules")).schedules as any[]).find(row => row.id === made.schedule.id).conversationId as number;
     expect(run).not.toBe(main);
@@ -531,14 +527,13 @@ test("FL-09 a finished task's line arrives in the Main chat while it is open, st
 
     // On a phone, in Chinese, dark: the same line, and one with no words of its own, which says it is done.
     const phone = await f.open(f.phone, 390, { language: "zh", dark: true, touch: true, hash: `#/c/${main}` });
-    await phone.getByTestId("follow-note").waitFor();
+    await phone.getByTestId("follow-open").waitFor();
     expect(await phone.getByTestId("follow-open").innerText()).toBe("打开");
     expect(await phone.getByTestId("follow-open").getAttribute("aria-label")).toBe("打开 Check the tide table");
     await f.host.profile.postNotice(main, { kind: "finished", schedule: made.schedule.id, name: "没有文字的任务", at: Date.now(), chat: run });
-    await phone.waitForFunction(() => document.querySelectorAll('[data-testid="follow-note"]').length === 2);
-    expect(await phone.getByTestId("follow-note").nth(1).locator(".follow-note-text").innerText()).toBe("已完成。");
-    expect(await phone.getByTestId("follow-note").nth(1).locator(".follow-note-name .visually-hidden").textContent()).toBe("已完成：");
-    for (const index of [0, 1]) expect(await unnamed(phone, `[data-testid="follow-note"] >> nth=${index}`)).toEqual([]);
+    await phone.waitForFunction(() => document.querySelectorAll('[data-testid="follow-open"]').length === 2);
+    expect(await phone.getByTestId("follow-note").locator(".message-text").innerText()).toBe("「没有文字的任务」做完了。");
+    expect(await unnamed(phone, '[data-testid="follow-note"]')).toEqual([]);
     expect(await fits(phone)).toBe(true);
     await shot(phone, "finished-line-card-zh-390");
     await phone.context().close();
@@ -559,7 +554,7 @@ test("FL-09b a finished task's line after an ended wait leaves Keep waiting wher
     await page.route("**/api/schedules", route => route.request().method() === "GET" ? route.fulfill({ json: { schedules: [row] } }) : route.continue());
     await page.reload();
     await page.getByTestId("follow-note").first().waitFor();
-    expect(await page.locator('[data-testid="follow-note"]').evaluateAll(cards => cards.map(card => card.getAttribute("data-kind")))).toEqual(["expired", "finished"]);
+    expect((await page.locator(".turn.agent .message-text").allInnerTexts()).map(text => text.trim().slice(0, 31))).toEqual(["About “Wait for the tide”: It d", "Low tide at 4:12 PM."]);
     await page.getByTestId("follow-keep-waiting").waitFor();
     expect(await page.getByTestId("follow-keep-waiting").count()).toBe(1);
     await page.context().close();
