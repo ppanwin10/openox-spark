@@ -93,6 +93,30 @@ function local(f: Fixture, path: string, body?: object) {
     body: body ? JSON.stringify(body) : undefined });
 }
 
+test("NWO-08 Library offers a review on this Mac and the paired phone; cancelling leaves the document in place", () => fixture(async f => {
+  const path = "artifacts/guide.txt";
+  await f.host.profile.writeFile(path, "Opening hours");
+  const files = "/api/library?category=documents&limit=100";
+  const { items } = await f.json<{ items: { id: string; path: string }[] }>(files);
+  const id = items.find(row => row.path === path)!.id;
+  for (const phone of [false, true]) {
+    const page = await f.open(phone ? f.phone : f.mac, phone ? 390 : 1200, { touch: phone, hash: "#/library/documents" });
+    try {
+      if (phone) await page.getByTestId("library-phone-options").click();
+      await page.getByTestId(phone ? "library-phone-select" : "library-select").click();
+      await page.getByTestId(`library-select-${id}`).check();
+      const remove = page.getByTestId("library-remove-selected");
+      expect(await remove.isEnabled()).toBe(true);
+      await remove.click();
+      expect(await page.getByTestId("library-removal-scope").innerText()).toContain(path);
+      await shot(page, `file-review-${phone ? "phone" : "mac"}`);
+      await page.keyboard.press("Escape");
+      await page.getByTestId("library-file-remove-dialog").waitFor({ state: "hidden" });
+      expect((await f.json(files)).items).toEqual(items);
+    } finally { await page.context().close(); }
+  }
+}, gates), 60_000);
+
 test("NWO-08 the Mac removes only the reviewed Library file and its proof still belongs to this device after restart", () => fixture(async f => {
   const path = "artifacts/notes.txt";
   await f.host.profile.writeFile(path, "One");
@@ -141,7 +165,7 @@ for (const preferences of [false, true]) test(`NWO-08 confirmed Reset on this Ma
   }
 }, { ...gates, OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" }, { browser: false }), 60_000);
 
-test.if(process.platform === "darwin")("NWO-03, NWO-04 the Mac app has its own window from the first start, signs in without a page, shows a Space inside that window and comes back from every link in it, keeps that page for the next time and gets a new one when it's lost; the old window never comes", async () => {
+test.if(process.platform === "darwin")("NWO-03, NWO-04, NWO-06, NWO-07, NWO-09 the Mac stays native through links, drafts, model changes and signing back in", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-only-"));
   try {
     const app = await macWorkspaceCaller(work, "workspace-only");
@@ -175,10 +199,23 @@ test.if(process.platform === "darwin")("NWO-03, NWO-04 the Mac app has its own w
           run.stdin.write(link + "\n"); await run.stdin.flush();
         }
         // Asked from another device meanwhile.
-        for (let asked = false; await more();) if (!asked && (asked = said.includes("ask\n"))) await f.json(`/api/conversations/${main}/messages`, "POST", { text: "What did they say?" });
+        let asked = false, changed = false, reenter = false;
+        while (await more()) {
+          if (!asked && (asked = said.includes("ask\n"))) await f.json(`/api/conversations/${main}/messages`, "POST", { text: "What did they say?" });
+          if (!changed && (changed = said.includes("change\n"))) {
+            const { connectionId } = (await view(f, side)).summary.model;
+            await f.json("/api/settings/providers/deepseek/key", "PUT", { action: "add", key: "fixture-second-connection" });
+            await f.json("/api/settings/providers/deepseek/key", "DELETE", { connectionId });
+          }
+          if (!reenter && (reenter = said.includes("again\n"))) {
+            const link = await f.until(async () => f.opened[opened], url => !!url);
+            expect(link).toMatch(/#\/local-workspace\/[a-f0-9]{64}$/);
+            run.stdin.write(link + "\n"); await run.stdin.flush();
+          }
+        }
         expect(await run.exited).toBe(0);
         // Only someone who isn't signed in here yet asks the Host for a link.
-        expect(f.opened.length - opened).toBe(cookie || outside ? 0 : 1);
+        expect(f.opened.length - opened).toBe(outside ? 0 : 1);
         return JSON.parse(said.trim().split("\n").at(-1)!) as string[];
       };
       // Someone new: signed in without a page, and welcomed once.
@@ -189,8 +226,10 @@ test.if(process.platform === "darwin")("NWO-03, NWO-04 the Mac app has its own w
       expect(await start(null, { outside: true })).toEqual(["outside pages=0 paired=true held=true", "again same=true page=library/spaces"]);
       expect(await start(f.mac)).toEqual(["open pages=0 paired=true", "welcome false again=false", "space pages=0 native=true here=true greeted=0 once=true", "reply waits=true", "feed", "again same=true quick=true", "search page=true",
         "chat", "main", "link pages=0 native=true held=true", "removed page=spaces/trip note=true", "removed page=-", "pair page=none code=true waits=false", "ended path=true waits=true again=true", "renewed new=true", "kept gone=true",
-        "silent waited=true", "unsent stays=true closed=true", "unsent text=I want to make a space about our garden", "empty gone"]);
+        "silent waited=true", "unsent stays=true closed=true", "unsent text=I want to make a space about our garden", "empty gone",
+        "routes native=true pages=0", "new space returned=true", "model held=true recovered=true", "signed out=true back=true pages=0"]);
+      expect(model.requests).toHaveLength(2);
     }, { ...gates, OPENOX_CHAT_SETTINGS: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
-      OPENOX_LOCAL_HOST_ENTRY: "1" }, { browser: false });
+      OPENOX_LOCAL_HOST_ENTRY: "1", OPENOX_SIGN_OUT_REVIEW: "1", OPENOX_NATIVE_SKILL_SHEET: "1", OPENOX_NATIVE_MODEL_SETTINGS: "1" }, { browser: false });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 300_000);
