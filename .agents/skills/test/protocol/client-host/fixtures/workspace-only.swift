@@ -160,6 +160,11 @@ struct Only {
             guard let view = session.inside.view else { throw Failure(line: #line) }
             return try await view.evaluateJavaScript(code)
         }
+        func pressInside(_ id: String, line: Int = #line) async throws {
+            try await until(line: line) {
+                try await script("(() => { const button = document.querySelector('[data-testid=\"\(id)\"]'); if (!button || button.disabled) return false; button.click(); return true })()") as? Bool == true
+            }
+        }
         let space = "spaces/\(input.trip)", framed = "document.querySelectorAll('[data-testid=\"space-canvas\"] iframe').length"
         func showsSpace() async throws -> Bool {
             guard session.inside.ready else { return false }
@@ -185,11 +190,14 @@ struct Only {
         session.select(.main)
         try await until { try await !client.chat(main).summary.unread && session.chat?.busy == false }
         said.append("reply waits=\(waits)")
+        try await until { named("workspace.reply-page") && named("workspace.media-toggle") }
+        guard session.viewed.isEmpty && session.insidePath == nil else { throw Failure(line: #line) }
+        try await capture("native-inline-files")
         session.navigate(space)
         try await until { try await showsSpace() }
 
         // Its own navigation leads back to the window.
-        _ = try await script("document.querySelector('[data-testid=\"desktop-feed\"]').click()")
+        try await pressInside("desktop-feed")
         try await until { session.page == .feed && session.insidePath == nil }
         said.append("feed")
         // The same page again, at once, without loading anew.
@@ -198,7 +206,7 @@ struct Only {
         try await until { try await showsSpace() && session.insidePath == space }
         said.append("again same=\(session.inside.view === first) quick=\(ContinuousClock.now - asked < .seconds(1))")
         // Search opens over it; closed without a choice, the Space is still there.
-        _ = try await script("document.querySelector('[data-testid=\"muse-search-open\"]').click()")
+        try await pressInside("muse-search-open")
         try await until { named("workspace.query") }
         try press("workspace.close-list")
         try await until { !named("workspace.query") }
@@ -303,6 +311,10 @@ struct Only {
                                 ("activity", "activity"), ("todos", "todos"), ("feed/past%20post", "feed"), ("ideas/old", "ideas"), ("goals", "goals")] {
             session.visit(address)
             guard session.page?.path == page, session.insidePath == nil else { throw Failure(line: #line) }
+            if page == "computer" {
+                try await until { named("workspace.computer-pair") && !named("workspace.computer-advanced") }
+                try await capture("native-computer-classic")
+            }
             if page == "feed" || page == "ideas" {
                 try await until { named("workspace.discovery-source-unavailable") }
                 try press("workspace.discovery-source-back")

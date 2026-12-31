@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, shot, shots, type Fixture } from "./fixtures/model-browser";
 import { lastUser, newChat, useModel, view } from "./fixtures/held-model";
-import { completions, native } from "./fixtures/provider-fakes";
+import { completions, native, silentSpeech } from "./fixtures/provider-fakes";
 import { macWorkspaceCaller } from "./fixtures/workspace-caller";
 
 // Decision 0313: the Mac app has one window. What it doesn't draw itself, a Space above all, is the Host's page inside it, and every link leads back to the window (NWO-01–NWO-05).
@@ -165,14 +165,15 @@ for (const preferences of [false, true]) test(`NWO-08 confirmed Reset on this Ma
   }
 }, { ...gates, OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" }, { browser: false }), 60_000);
 
-test.if(process.platform === "darwin")("NWO-03, NWO-04, NWO-06, NWO-07, NWO-09 the Mac stays native through links, drafts, model changes and signing back in", async () => {
+test.if(process.platform === "darwin")("NWO-03, NWO-04, NWO-06, NWO-07, NWO-09, NWO-10 the Mac stays native through links, files, drafts, model changes and signing back in", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-only-"));
   try {
     const app = await macWorkspaceCaller(work, "workspace-only");
     await fixture(async f => {
       const model = await useModel(f);
       // A quote with the separators some pages put between lines.
-      model.plan = request => lastUser(request) === "What did they say?" ? completions("They said:\n\n> One\u2028two\u0085three\n> four\n\n- five\u2029six\n\nThat was all.") : undefined;
+      await f.host.profile.writeFile("artifacts/guide.wav", silentSpeech());
+      model.plan = request => lastUser(request) === "What did they say?" ? completions("They said:\n\n> One\u2028two\u0085three\n> four\n\n- five\u2029six\n\nThat was all.\n\n![Trip](artifacts/trip.html)\n\nListen to [the guide](artifacts/guide.wav).") : undefined;
       let side = 0, main = 0;
       const trip = await space(f, "Trip");
       const start = async (cookie: string | null, { fresh = false, outside = false } = {}) => {
@@ -204,7 +205,7 @@ test.if(process.platform === "darwin")("NWO-03, NWO-04, NWO-06, NWO-07, NWO-09 t
           if (!asked && (asked = said.includes("ask\n"))) await f.json(`/api/conversations/${main}/messages`, "POST", { text: "What did they say?" });
           if (!changed && (changed = said.includes("change\n"))) {
             const { connectionId } = (await view(f, side)).summary.model;
-            await f.json("/api/settings/providers/deepseek/key", "PUT", { action: "add", key: "fixture-second-connection" });
+            await f.json("/api/settings/providers/openrouter/key", "PUT", { key: "fixture-second-connection" });
             await f.json("/api/settings/providers/deepseek/key", "DELETE", { connectionId });
           }
           if (!reenter && (reenter = said.includes("again\n"))) {
@@ -230,6 +231,7 @@ test.if(process.platform === "darwin")("NWO-03, NWO-04, NWO-06, NWO-07, NWO-09 t
         "routes native=true pages=0", "new space returned=true", "model held=true recovered=true", "signed out=true back=true pages=0"]);
       expect(model.requests).toHaveLength(2);
     }, { ...gates, OPENOX_CHAT_SETTINGS: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
-      OPENOX_LOCAL_HOST_ENTRY: "1", OPENOX_SIGN_OUT_REVIEW: "1", OPENOX_NATIVE_SKILL_SHEET: "1", OPENOX_NATIVE_MODEL_SETTINGS: "1" }, { browser: false });
+      OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1", OPENOX_LOCAL_HOST_ENTRY: "1",
+      OPENOX_SIGN_OUT_REVIEW: "1", OPENOX_NATIVE_SKILL_SHEET: "1", OPENOX_NATIVE_MODEL_SETTINGS: "1" }, { browser: false });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 300_000);

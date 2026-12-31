@@ -45,7 +45,7 @@ export async function macWorkspaceCaller(work: string, name: "workspace-main" | 
   const recovery = ["workspace-interruption", "workspace-unseen", "workspace-opening"].includes(name) ? "<key>OXPhoneRecovery</key><string>YES</string>" : "";
   // Decision 0313: one window. The others are from when there were two, or show the page as it opens on the iPhone and with older Hosts.
   const only = ["workspace-only", "workspace-tasks", "workspace-card", "workspace-steps", "workspace-feel"].includes(name) ? "<key>OXMacNativeOnly</key><string>YES</string>" : "";
-  const pages = name === "workspace-only" ? "<key>OXNativeDiscovery</key><string>YES</string><key>OXNativeGoals</key><string>YES</string>" : "";
+  const pages = name === "workspace-only" ? ["Discovery", "Goals", "RichContent", "FilePlayback"].map(option => `<key>OXNative${option}</key><string>YES</string>`).join("") : "";
   await writeFile(info, `<plist version="1.0"><dict><key>OXNativeWorkspace</key><string>YES</string>
     <key>OXMacWorkspaceChrome</key><string>YES</string><key>OXMacNativeMain</key><string>YES</string>${hostSwitch}${recovery}${only}${pages}</dict></plist>`);
   const app = join(work, name === "workspace-main" ? "workspace" : `selection-${crypto.randomUUID()}`);

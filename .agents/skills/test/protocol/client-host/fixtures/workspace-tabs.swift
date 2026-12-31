@@ -250,13 +250,19 @@ struct Tabs {
             guard place("workspace.tab-shown-\(key)") == nil else { throw Failure(line: #line) }
         }
         for name in ["hidden", "restored"] {
+            var previous: CGPoint?
+            try await until {
+                let point = place("workspace.tab-shown-ideas")
+                defer { previous = point }
+                return point != nil && point == previous && !session.loading && !session.saving
+            }
+            _ = try picture(name == "hidden" ? "native-trash-settings-on" : "native-trash-settings")
             guard let toggle = place("workspace.tab-shown-ideas") else { throw Failure(line: #line) }
             try pointer(.leftMouseDown, toggle)
             try await Task.sleep(for: .milliseconds(60))
             try pointer(.leftMouseUp, toggle)
             try await until { !session.saving && !session.loading && session.index?.order.all.contains("ideas") == (name == "restored") }
             facts.orders[name] = try await order()
-            if name == "hidden" { _ = try picture("native-trash-settings") }
         }
         return facts
     }

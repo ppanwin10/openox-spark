@@ -9,7 +9,7 @@ import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures
 import { fixture, latestRelease, noSideScroll, shot, shots, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
 import { holdMicrophone } from "./fixtures/speaking";
 import { fullHistory } from "./fixtures/full-lists";
-import { completions, native } from "./fixtures/provider-fakes";
+import { completions, native, silentSpeech } from "./fixtures/provider-fakes";
 import { weakNetwork, type Weather } from "./fixtures/weak-network";
 import { macWorkspaceCaller, workspaceCaller } from "./fixtures/workspace-caller";
 import { noisePNG } from "./fixtures/noise-png";
@@ -2434,14 +2434,6 @@ test("AS-36d checked native Send delivers the selected photo, not just its name,
     }, settings, { browser: false, name: "native-image" });
   } finally { model.stop(true); }
 }, 60_000);
-
-function silentSpeech() {
-  const samples = Buffer.alloc(48_000), header = Buffer.alloc(44);
-  header.write("RIFF"); header.writeUInt32LE(36 + samples.length, 4); header.write("WAVEfmt ", 8); header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(8_000, 24); header.writeUInt32LE(16_000, 28);
-  header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write("data", 36); header.writeUInt32LE(samples.length, 40);
-  return Buffer.concat([header, samples]);
-}
 
 const readingSettings = { ...settings, OPENOX_NATIVE_READ_ALOUD: "1", OPENOX_MEDIA_URL: "https://reader.invalid",
   OPENOX_MEDIA_TOKEN: crypto.randomUUID(), OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };

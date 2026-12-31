@@ -4739,6 +4739,7 @@ BG-64 to BG-66 in `background-page.test.ts`. The suites that show such a message
 | NWO-07 | An existing chat's model is no longer offered; its connection is restored or another is chosen | The draft remains unsent, the reason and recovery actions are visible, and sending works again only with a usable route |
 | NWO-08 | The Mac's own entry and a paired device: remove a reviewed Library file, then Reset with search and shopping preferences saved | Only the reviewed content goes; the original caller can check the receipt after restart, and preferences survive |
 | NWO-09 | Sign out on the Mac and explicitly return | No page change or automatic sign-in on sign-out; the same window can sign in again |
+| NWO-10 | A reply shows an HTML document and links a recording; visit Computer on a Host with the original layout | The document and player open within the reply, the recording waits for Play, and the device list including Pair is visible without opening Advanced |
 
 ## Computer health packet HLT (decision 0299; gate `OPENOX_COMPUTER_TRUST`, off with `OPENOX_COMPUTER_HEALTH=0`)
 

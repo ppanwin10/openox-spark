@@ -5,6 +5,13 @@ export type Hit = { method: string; url: string; headers: Headers; body: string;
 export type Handler = (hit: Hit) => Response | Promise<Response>;
 
 export const native = globalThis.fetch;
+export function silentSpeech() {
+  const samples = Buffer.alloc(48_000), header = Buffer.alloc(44);
+  header.write("RIFF"); header.writeUInt32LE(36 + samples.length, 4); header.write("WAVEfmt ", 8); header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(8_000, 24); header.writeUInt32LE(16_000, 28);
+  header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write("data", 36); header.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([header, samples]);
+}
 export const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
   choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 /** What an OpenAI-compatible server reports in the usage chunk of a stream (decision 0090: only this is counted). */
