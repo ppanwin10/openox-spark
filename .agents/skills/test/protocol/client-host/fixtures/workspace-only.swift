@@ -19,6 +19,15 @@ struct Only {
     static func main() async {
         Quiet.begin()
         do {
+            if CommandLine.arguments.contains("-WindowDefaults") {
+                let work = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+                guard let home = UserDefaults.standard.string(forKey: "LocalHostHome"),
+                      URL(fileURLWithPath: home).resolvingSymlinksInPath().path == work.resolvingSymlinksInPath().path,
+                      !FileManager.default.fileExists(atPath: work.appending(path: "launch.json").path) else { throw Failure(line: #line) }
+                let enabled = LocalHost().environment().filter { $0.key.hasPrefix("OPENOX_") && $0.value == "1" }.keys.sorted()
+                print(String(decoding: try JSONEncoder().encode(enabled), as: UTF8.self))
+                return
+            }
             let input = try JSONDecoder().decode(Input.self, from: Data((readLine() ?? "").utf8))
             print(String(decoding: try JSONEncoder().encode(try await run(input)), as: UTF8.self))
         } catch {
@@ -190,7 +199,11 @@ struct Only {
         session.select(.main)
         try await until { try await !client.chat(main).summary.unread && session.chat?.busy == false }
         said.append("reply waits=\(waits)")
-        try await until { named("workspace.reply-page") && named("workspace.media-toggle") }
+        try await until {
+            guard named("workspace.document-page"), !named("workspace.document-page-loading"),
+                  let button = view("workspace.media-toggle") else { return false }
+            return button.value(forKey: "accessibilityLabel") as? String == "Play" && button.value(forKey: "accessibilityEnabled") as? Bool == true
+        }
         guard session.viewed.isEmpty && session.insidePath == nil else { throw Failure(line: #line) }
         try await capture("native-inline-files")
         session.navigate(space)

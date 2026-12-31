@@ -13,7 +13,7 @@ const own = /static let own = #"(.+)"#/.exec(await readFile(join(import.meta.dir
 const gates = { OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1", OPENOX_CONNECTOR_SETTINGS: "1", OPENOX_COMPUTER_PAGE: "1", OPENOX_NATIVE_APPS: "1" };
 async function space(f: Fixture, name: string) {
   const entry = `artifacts/${name.toLowerCase()}.html`;
-  expect((await f.api(`/api/files/content?path=${encodeURIComponent(entry)}`, "PUT", `<h1>${name}</h1>`)).status).toBe(201);
+  await f.host.profile.writeFile(entry, `<h1>${name}</h1>`);
   return (await f.json<{ space: { id: string } }>("/api/spaces", "POST", { name, entryPath: entry, placement: "sidebar" }, { "idempotency-key": crypto.randomUUID() })).space.id;
 }
 
@@ -169,6 +169,21 @@ test.if(process.platform === "darwin")("NWO-03, NWO-04, NWO-06, NWO-07, NWO-09, 
   const work = await mkdtemp(join(tmpdir(), "native-only-"));
   try {
     const app = await macWorkspaceCaller(work, "workspace-only");
+    const clean = Bun.spawn([app, "-WindowDefaults", "YES", "-LocalHostHome", work, "-StateDirectory", work, "-localHostAutoStart", "NO"],
+      { cwd: work, stdout: "pipe", stderr: "inherit", timeout: 10_000 });
+    const text = await new Response(clean.stdout).text();
+    expect(await clean.exited).toBe(0);
+    const enabled = JSON.parse(text) as string[];
+    const options = Object.fromEntries(["MUSE_APP_SHELL", "NATIVE_APPS", "PROVIDER_SIGNIN", "MODEL_CHOICE", "MODEL_CONNECTIONS", "MODEL_ROUTE_PIN",
+      "OFFLINE_COPY", "FULL_COPY", "OFFLINE_EDITS", "DEVICE_CONTINUITY"].map(name => [`OPENOX_${name}`, enabled.includes(`OPENOX_${name}`) ? "1" : "0"]));
+    await fixture(async f => {
+      const page = await f.json("/api/settings?workspace=1");
+      expect(page.features).toMatchObject({ appShell: true, nativeApps: true, deviceContinuity: true });
+      const model = await useModel(f), id = await newChat(f);
+      await f.json(`/api/conversations/${id}/messages`, "POST", { text: "First message" });
+      expect(await f.until(() => view(f, id), chat => !chat.busy)).toMatchObject({ busy: false, error: null });
+      expect(model.requests).toHaveLength(1);
+    }, options, { browser: false });
     await fixture(async f => {
       const model = await useModel(f);
       // A quote with the separators some pages put between lines.
