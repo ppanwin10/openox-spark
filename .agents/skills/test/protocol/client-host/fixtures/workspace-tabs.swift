@@ -232,13 +232,16 @@ struct Tabs {
         try await until { session.gone == nil && !session.saving && !session.loading && place("workspace.page.\(input.trip)") != nil }
         facts.orders["spaceBack"] = try await order()
 
-        // A small drag still only moves it.
+        // A refresh that brings back the same list must not cancel a drag already in progress.
         let feed = try await icon("feed"), ideas = try await icon("ideas")
         try pointer(.leftMouseDown, feed)
-        try await drag(feed, CGPoint(x: feed.x, y: ideas.y + 4))
+        let halfway = CGPoint(x: feed.x, y: (feed.y + ideas.y) / 2)
+        try await drag(feed, halfway)
+        try await until { try trash() == "there" }
+        await session.connect()
+        try await drag(halfway, CGPoint(x: feed.x, y: ideas.y + 4))
         try pointer(.leftMouseUp, CGPoint(x: feed.x, y: ideas.y + 4))
-        try await Task.sleep(for: .milliseconds(200))
-        try await until { !session.saving }
+        try await until { !session.saving && !session.loading && session.index?.order.tabs.first == "ideas" }
         facts.orders["moved"] = try await order()
 
         session.navigate("settings/general")
