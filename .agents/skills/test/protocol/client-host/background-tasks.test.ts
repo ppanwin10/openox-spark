@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { taskBinding } from "../../../../../apps/linux/src/vm/task-authorization";
-import { fixture, latestRelease, shot, shots, type Fixture } from "./fixtures/model-browser";
+import { fixture, shot, shots, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, textOf, useModel, view, type Model, type Wire } from "./fixtures/held-model";
 import { lastUser, say } from "./fixtures/agent-turns";
 import { lines } from "./fixtures/limits";
@@ -524,7 +524,7 @@ test("BGT-13b the result reads like a reply in its chat, and the task can be cha
       await run(f, id);
       model.plan = undefined;
       const page = await f.open(look.phone ? f.phone : f.mac, look.width, { ...look.options, hash: `#/c/${chat}` });
-      const result = page.getByTestId("follow-note-result");
+      const result = page.locator(".turn.agent .message-text").filter({ hasText: "17°C" });
       await result.waitFor();
       expect(await result.locator("strong").innerText()).toBe("17°C");
       expect(await result.locator("a").getAttribute("href")).toBe("https://handbook.example/weather");
@@ -676,7 +676,7 @@ test.if(process.platform === "darwin")("BGT-12 the Mac's own views show the same
       const review = [JSON.stringify("Review new reports"), JSON.stringify("Add a to-do each time a report is ready."), "Each new match:", JSON.stringify("A new weekly report is on screen"), "every 600 seconds", "Ends (UTC):", "2026-12-28T04:00:00Z",
         "Run the selected model and save results in this task:", JSON.stringify("deepseek / deepseek-flash"), "App and window:", JSON.stringify("Numbers (com.apple.iWork.Numbers) · Weekly review"), "Read visible text in this window", "Add local to-dos without reminders",
         "It can only do what is listed. You can pause or delete it at any time.", "Other actions are skipped and recorded. No passwords, payments, sending or deletion."].join("\n");
-      const input = { origin: f.origin, cookie: f.mac, latestRelease, chat, daily, wait: waiting, paused, followUp, review, shots };
+      const input = { origin: f.origin, cookie: f.mac, chat, daily, wait: waiting, paused, followUp, review, shots };
       const run = Bun.spawn([app, "-OpenOxAutomation", "YES", "-EphemeralWorkspace", "YES", "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO"],
         { cwd: work, stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 90_000 });
       const result = await new Response(run.stdout).text();

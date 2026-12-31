@@ -8,6 +8,7 @@ struct InterruptionJourney {
 
     @MainActor
     static func main() async {
+        Quiet.begin()
         do { try await run() }
         catch {
             FileHandle.standardError.write(Data("Space interruption: \(error)\n".utf8))

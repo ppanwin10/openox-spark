@@ -1,19 +1,16 @@
 import SwiftUI
 
 extension WorkspaceClient.AgentUpdate {
-    func status(_ ui: WorkspaceStrings) -> String {
-        if cancelled { return ui("Cancelled") }
-        return unread ? ui("Unread") : ui("Read")
-    }
+    func status(_ ui: WorkspaceStrings) -> String { readAt == nil ? ui("Unread") : ui("Read") }
 
     fileprivate func handoff(_ ui: WorkspaceStrings) -> String {
         switch delivery {
         case .pending: ui("Waiting for notification handoff")
-        case .sending: ui("Submitting to the push service")
-        case .accepted: ui("The push service accepted this update. Display on the device isn’t confirmed.")
-        case .failed: ui("The push service didn’t accept this update.")
-        case .unknown: ui("Push outcome unknown. It won’t be retried automatically.")
-        case .inApp: ui("Saved here. No push delivery requested.")
+        case .sending: ui("Submitting to Push")
+        case .accepted: ui("Accepted by a push service; device display is not confirmed")
+        case .failed: ui("Push was not accepted")
+        case .unknown: ui("Push outcome unknown; not automatically retried")
+        case .inApp: ui("Saved update; no Push delivery requested")
         case .suppressed: ui("Push skipped")
         }
     }
@@ -24,51 +21,32 @@ struct WorkspaceUpdateRow: View {
     let item: WorkspaceClient.AgentUpdate
     let sourceTitle: String?
     let opening, sending: Bool
+    var accent = Theme.workspaceAccent
     let openChat: (() -> Void)?
     let inspect: () -> Void
-
-    private var subtitle: String {
-        let date = item.saved.formatted(date: Calendar.current.isDateInToday(item.saved) ? .omitted : .abbreviated, time: .shortened)
-        return [item.cancelled ? item.status(ui) : nil, sourceTitle, date].compactMap { $0 }.joined(separator: " · ")
-    }
 
     var body: some View {
         HStack(spacing: 4) {
             Button(action: openChat ?? inspect) {
                 HStack(spacing: 8) {
-                    Image(systemName: openChat == nil ? "list.bullet" : "bubble.left")
-                        .font(.system(size: 15)).frame(width: 16).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: item.title)
-                            #if os(macOS)
-                            .font(.system(size: 13, weight: .medium))
-                            #else
-                            .font(.subheadline.weight(.medium))
-                            #endif
-                            .foregroundStyle(Theme.text)
-                        Text(verbatim: item.body).lineLimit(2)
-                        Text(verbatim: subtitle)
+                    GlyphIcon(openChat == nil ? "activity" : "chat", size: 16).foregroundStyle(Theme.text)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(verbatim: item.title).pageText(13, 19.5, .medium).foregroundStyle(Theme.text)
+                        Text(verbatim: item.body).pageText(12, 18)
+                        Text(verbatim: [sourceTitle, ui.when(item.saved)].compactMap { $0 }.joined(separator: " · ")).pageText(12, 18)
                     }
-                    #if os(macOS)
-                    .font(.system(size: 12))
-                    #else
-                    .font(.footnote)
-                    #endif
-                    .foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    if opening { ProgressView().controlSize(.small) }
-                    else if item.unread {
-                        Circle().fill(Theme.accent).frame(width: 8, height: 8).accessibilityHidden(true)
-                    }
+                    if opening { PanelSpinner(size: 12) }
+                    else if item.unread { Circle().fill(accent).frame(width: 8, height: 8).accessibilityHidden(true) }
                 }
-                .multilineTextAlignment(.leading).padding(.vertical, 10).frame(minHeight: 50).contentShape(Rectangle())
+                .multilineTextAlignment(.leading).padding(.vertical, 10).frame(minHeight: 55).contentShape(Rectangle())
             }
             .buttonStyle(WorkspacePress()).accessibilityValue(item.status(ui))
             .disabled(sending && openChat != nil)
             .accessibilityHint(openChat == nil ? ui("Update details") : ui("Open original chat"))
             .accessibilityIdentifier("workspace.update.\(item.id)")
-            WorkspaceAction(title: ui("Update details"), icon: "ellipsis", id: "update-detail.\(item.id)",
-                            glyph: 16, action: inspect)
+            PageIconButton(icon: "more", title: ui("Update details"), id: "update-detail.\(item.id)", size: 16, action: inspect)
                 .accessibilityHint(Text(verbatim: "\(item.title) · \(item.body)"))
         }
     }
@@ -91,7 +69,6 @@ struct WorkspaceUpdateView: View {
     @State private var item: WorkspaceClient.AgentUpdate?
     @State private var state = ReadState.ready
     @State private var retry = 0
-    @State private var visible: Bool?
     @State private var closing = false
     @State private var opening = false
     @State private var problem: String?
@@ -105,90 +82,32 @@ struct WorkspaceUpdateView: View {
         return !closing && phase == .active && session.uses(client)
     }
     private var busy: Bool { opening || state == .sending || state == .checking }
-    private var automatic: Bool { active && visible == true && !busy && state == .ready && item?.unread == true }
+    private var automatic: Bool { active && !busy && state == .ready && item?.unread == true }
     private var unconfirmed: Bool { state == .uncertain || state == .checking }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(ui("Update details")).font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                if busy { ProgressView().controlSize(.small) }
-                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "update-close", size: 50) {
-                    closing = true
-                    dismiss()
+        PanelDialog(width: 520) {
+            PanelDialogHead(title: ui("Update details"), id: "update-close") { closing = true; dismiss() }
+        } content: {
+            VStack(alignment: .leading, spacing: 0) {
+                if let item {
+                    detail(item).padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Theme.surface, in: RoundedRectangle(cornerRadius: 24))
+                    note(ui("Read state is shared, but reading a notice does not approve an action or complete a task."))
+                    note(ui("Push depends on each device’s permission and connection. Acceptance is not display or reading; clearing a shown popup is best effort."))
+                } else if problem == nil {
+                    PanelLoader(size: 24, color: session.palette.fill).padding(.vertical, 64).frame(maxWidth: .infinity)
                 }
-                .keyboardShortcut(.cancelAction)
             }
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.leading, 20).padding(.trailing, 12).padding(.top, 8)
-            if let item {
-                GeometryReader { area in
-                    let height = area.size.height
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(verbatim: item.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                                Text(verbatim: item.body).font(.body).textSelection(.enabled)
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                            .onGeometryChange(for: Bool.self) { proxy in
-                                let frame = proxy.frame(in: .named("workspace.update-scroll"))
-                                return frame.height > 0 && frame.minY >= 0 && frame.maxY <= height
-                            } action: { visible = $0 }
-                            Divider()
-                            evidence(item)
-                            if !item.cancelled {
-                                action(fromChat ? ui("Open full workspace") : ui("Open related item"),
-                                       icon: fromChat ? "arrow.up.forward" : "arrow.right", id: "source") { reveal(item) }
-                                    .disabled(session.sending)
-                                if let sourceProblem { Text(verbatim: sourceProblem).font(.callout) }
-                            }
-                            if let problem {
-                                Text(verbatim: problem).font(.callout).accessibilityIdentifier("workspace.update-feedback")
-                            }
-                            if item.unread && (visible == false || state == .manual || unconfirmed) {
-                                if unconfirmed {
-                                    action(ui("Check read state"), icon: "arrow.clockwise", id: "verify") {
-                                        acknowledge(item, checking: true)
-                                    }
-                                } else {
-                                    action(ui("Mark as read"), icon: "checkmark", id: "mark") {
-                                        acknowledge(item, checking: false)
-                                    }
-                                }
-                            } else if original.unread && item.readAt != nil && visible == false {
-                                actionLabel(ui("Mark as read"), icon: "checkmark")
-                                    .hidden()
-                                    .overlay {
-                                        Label(ui("Read"), systemImage: "checkmark.circle")
-                                            .accessibilityIdentifier("workspace.update-receipt")
-                                    }
-                            }
-                            Text(ui("Read status is shared. Reading an update doesn’t approve an action or complete a task."))
-                                .font(.footnote).foregroundStyle(Theme.secondaryText)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20).padding(.vertical, 16)
-                    }
-                    .coordinateSpace(name: "workspace.update-scroll")
+            .padding(.horizontal, 20).padding(.bottom, 20)
+        } foot: {
+            VStack(alignment: .leading, spacing: 12) {
+                if item == nil, let problem {
+                    failure(problem, id: "failed")
+                    Button(ui("Try again")) { retry += 1 }.buttonStyle(PageButtonStyle(inset: 16)).accessibilityIdentifier("workspace.update-retry")
                 }
-            } else if let problem {
-                ContentUnavailableView {
-                    Label(ui("Update unavailable"), systemImage: "tray")
-                } description: {
-                    Text(verbatim: problem)
-                } actions: {
-                    Button { retry += 1 } label: {
-                        Text(ui("Try Again")).fontWeight(.medium)
-                            .padding(.horizontal, 20).frame(minHeight: 50)
-                            .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
-                    }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.update-retry")
-                }
-            } else {
-                ProgressView(ui("Loading update…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 12)
         }
-        .background(Color.workspaceBackground)
         .task(id: retry) { await load() }
         .onChange(of: latest()) { _, current in adoptRead(current) }
         .task(id: automatic) {
@@ -197,36 +116,47 @@ struct WorkspaceUpdateView: View {
             if automatic, !Task.isCancelled, let item { acknowledge(item, checking: false) }
         }
         .onDisappear { closing = true; operation?.cancel() }
-        #if os(macOS)
-        .frame(width: 440, height: 490)
-        #endif
     }
 
-    private func evidence(_ item: WorkspaceClient.AgentUpdate) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: unconfirmed ? ui("Read status unknown") : item.status(ui))
-                .fontWeight(.medium).accessibilityIdentifier("workspace.update-state")
-            Text(ui("Saved: \(item.saved.formatted(date: .abbreviated, time: .shortened))"))
-            if item.target.hasPrefix("/#/todos/") {
-                Text(ui("Original reminder: \(item.occurred.formatted(date: .abbreviated, time: .shortened))"))
+    private func detail(_ item: WorkspaceClient.AgentUpdate) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: item.status(ui)).pageText(12, 16, .semibold).foregroundStyle(Theme.workspaceSecondary).padding(.horizontal, 8).frame(height: 20)
+                .background(Theme.raised, in: Capsule()).padding(.top, 1).accessibilityIdentifier("workspace.update-state")
+            Text(verbatim: item.title).pageText(20, 26, .semibold).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                .accessibilityAddTraits(.isHeader)
+            note(item.body).textSelection(.enabled).padding(.top, 16)
+            note(ui("Saved update: \(moment(item.saved))"))
+            if item.target.hasPrefix("/#/todos/") { note(ui("Original reminder time: \(moment(item.occurred))")) }
+            note(item.handoff(ui)).accessibilityIdentifier("workspace.update-delivery")
+            if item.cancelled { note(ui("This unclaimed reminder was cancelled.")) }
+            if let problem { failure(problem, id: "feedback") }
+            if let sourceProblem { failure(sourceProblem, id: "source-problem") }
+            HStack(spacing: 8) {
+                Button(ui("Open related item")) { reveal(item) }.buttonStyle(PageButtonStyle(kind: .primary, inset: 16, accent: session.palette))
+                    .disabled(busy || session.sending).accessibilityIdentifier("workspace.update-source")
+                if unconfirmed {
+                    Button(ui(LocalizedStringResource("update.check", defaultValue: "Check read state"))) { acknowledge(item, checking: true) }.buttonStyle(PageButtonStyle(inset: 16))
+                        .disabled(busy).accessibilityIdentifier("workspace.update-verify")
+                } else if item.unread {
+                    Button(ui("Mark as read")) { acknowledge(item, checking: false) }.buttonStyle(PageButtonStyle(inset: 16))
+                        .disabled(busy).accessibilityIdentifier("workspace.update-mark")
+                }
             }
-            Text(verbatim: item.handoff(ui)).accessibilityIdentifier("workspace.update-delivery")
+            .padding(.top, 20)
         }
-        .font(.callout).fixedSize(horizontal: false, vertical: true)
     }
 
-    private func actionLabel(_ title: String, icon: String) -> some View {
-        Label(title, systemImage: icon).multilineTextAlignment(.leading)
-            .padding(.horizontal, 16).padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 50)
+    private func moment(_ date: Date) -> String {
+        ui.bare(date.formatted(Date.FormatStyle(locale: ui.formatLocale).year().month(.abbreviated).day().hour().minute()))
     }
 
-    private func action(_ title: String, icon: String, id: String, run: @escaping () -> Void) -> some View {
-        Button(action: run) {
-            actionLabel(title, icon: icon)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18)).contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspacePress()).disabled(!active || busy).accessibilityIdentifier("workspace.update-\(id)")
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text).pageText(15, 21).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func failure(_ text: String, id: String) -> some View {
+        Text(verbatim: text).pageText(14, 19).foregroundStyle(Theme.dialogProblem).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("workspace.update-\(id)")
     }
 
     private func load() async {
@@ -237,7 +167,7 @@ struct WorkspaceUpdateView: View {
             item = result
             adoptRead(latest())
         } catch {
-            if !Task.isCancelled { problem = ui.error(error) }
+            if !Task.isCancelled { problem = ui.described(error) }
         }
     }
 
@@ -258,13 +188,13 @@ struct WorkspaceUpdateView: View {
                 guard !Task.isCancelled, !closing, session.uses(client) else { return }
                 item = result
                 state = .manual
-                if result.unread { problem = ui("Still unread. You can mark it as read now.") }
+                if result.unread { problem = ui("The notice is still unread. You can explicitly try marking it again.") }
             } catch {
                 guard !Task.isCancelled else { return }
                 let status = (error as? ComputerAPI.Failure)?.status
                 if checking || status == nil || status == 0 || status == 408 || (status ?? 0) >= 500 {
                     state = .uncertain
-                    problem = ui("Read status wasn’t confirmed. Check it before trying again.")
+                    problem = ui("Read was not confirmed. Check its saved state before trying again.")
                 } else {
                     state = .manual
                     problem = ui.error(error)
@@ -289,7 +219,7 @@ struct WorkspaceUpdateView: View {
                 closing = true
                 dismiss()
             } catch {
-                if !Task.isCancelled { sourceProblem = ui("The original item isn’t available. Nothing was recreated.") }
+                if !Task.isCancelled { sourceProblem = ui("The original related item is unavailable. Nothing was recreated.") }
             }
         }
     }

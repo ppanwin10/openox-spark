@@ -38,245 +38,306 @@ struct WorkspaceDiscoveryRows: View {
         let sorted = entries.sorted { $0.created == $1.created ? $0.id < $1.id : $0.created > $1.created }
         if page == .feed {
             if let prompt {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(ui("Your feed prompt")).font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondaryText)
-                    Text(verbatim: prompt.text).lineLimit(4).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                    if prompt.review != nil || session.feedAttempt != nil {
-                        WorkspaceFeedControls(prompt: prompt, session: session, edit: edit)
-                    } else {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 16) { promptActions(prompt) }
-                            VStack(alignment: .trailing, spacing: 8) { promptActions(prompt) }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .font(.callout.weight(.medium)).buttonStyle(WorkspacePress())
-                    }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: ui["feedYourPrompt"]).pageText(13, 18, .medium).foregroundStyle(Theme.text.opacity(0.7)).accessibilityAddTraits(.isHeader)
+                    Text(verbatim: prompt.text).pageText(16, 22).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        .padding(.top, 12).padding(.bottom, 10)
+                    Spacer(minLength: 0)
+                    WorkspaceFeedControls(prompt: prompt, session: session, edit: edit)
                 }
-                .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 6)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .padding(.bottom, 18)
+                .padding(20).frame(maxWidth: .infinity, minHeight: 162, alignment: .topLeading)
+                .background(Theme.raised, in: RoundedRectangle(cornerRadius: 32)).padding(.horizontal, 1)
+                .padding(.top, 19)
+                if let attempt = session.feedAttempt { WorkspaceFeedRecovery(attempt: attempt, prompt: prompt, session: session).padding(.top, 16) }
+                else if let run = prompt.run { WorkspaceGenerationControls(source: .init(scope: prompt.scope, run: run), session: session).padding(.top, 16) }
             }
             if prompt?.review == nil && session.feedAttempt == nil { request }
-            ForEach(sorted) { post in WorkspaceDiscoveryPost(entry: post, session: session) }
+            LazyVStack(alignment: .leading, spacing: 28) { ForEach(sorted) { post in WorkspaceFeedPost(entry: post, session: session).id(post.id) } }.padding(.top, 36)
+            if sorted.isEmpty {
+                empty(prompt?.review != nil ? ui("No posts yet.") :
+                    ui("Nothing here yet. As we chat, I’ll post news, deals and updates about the things you care about here, a few at a time through the day."))
+            }
         } else {
-            Text(ui("Choose an idea to start a draft you can edit before sending."))
-                .font(.callout).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, 16)
+            Text(ui("I’m always thinking about new and different ways to help you. I’ll surface my favorite ideas here."))
+                .pageText(18, 26).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
             request
             let groups = Dictionary(grouping: sorted.dropFirst(4)) { Category(rawValue: $0.item.category ?? "") ?? .other }
-            ForEach(sorted.prefix(4)) { idea in WorkspaceDiscoveryPost(entry: idea, session: session) }
-            ForEach(Category.allCases, id: \.self) { category in
-                if let ideas = groups[category] {
-                    Text(verbatim: category.title(ui)).font(.headline).padding(.top, 24).padding(.bottom, 12)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(ideas) { idea in WorkspaceDiscoveryPost(entry: idea, session: session) }
+            LazyVStack(alignment: .leading, spacing: 56) {
+                if !sorted.isEmpty { ideas(Array(sorted.prefix(4)), title: nil) }
+                ForEach(Category.allCases, id: \.self) { category in
+                    if let group = groups[category] { ideas(group, title: category.title(ui)) }
                 }
             }
+            .padding(.top, 26)
+            if sorted.isEmpty { empty(ui("No ideas yet. After a few chats I’ll suggest ways I can help, like watching a price or planning a trip.")) }
+        }
+    }
+
+    private func empty(_ words: String) -> some View {
+        Text(verbatim: words).pageText(14, 22).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("workspace.discovery-empty")
+    }
+
+    private func ideas(_ group: [Entry], title: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let title {
+                Text(verbatim: title).pageText(18, 24, .medium).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
+            }
+            ForEach(group) { idea in WorkspaceIdeaRow(entry: idea, session: session).id(idea.id) }
         }
     }
 
     @ViewBuilder private var request: some View {
         if let generation, ![.completed, .noUpdate].contains(generation.run.status) {
-            WorkspaceGenerationControls(source: generation, session: session)
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .padding(.bottom, 16)
+            WorkspaceGenerationControls(source: generation, session: session).padding(.top, 16)
         }
-    }
-
-    @ViewBuilder private func promptActions(_ current: WorkspaceClient.FeedPrompt) -> some View {
-        Button { edit(current) } label: {
-            Label(ui("Edit"), systemImage: "pencil")
-                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-        }
-        .accessibilityIdentifier("workspace.feed-edit")
-        Button { session.openFull(page.path) } label: {
-            Label(ui("Open full workspace"), systemImage: "arrow.up.forward")
-                .fixedSize(horizontal: false, vertical: true).frame(minHeight: 44).contentShape(Rectangle())
-        }
-        .accessibilityIdentifier("workspace.feed-prompt")
     }
 }
 
-private struct WorkspaceDiscoveryPost: View {
+/// The picture of an item, or its page's icon where it has none.
+private struct DiscoveryMark: View {
+    let icon, fallback: String
+    let size: CGFloat
+    var body: some View {
+        Group {
+            if icon.count == 1 { Text(verbatim: icon).font(.system(size: size)) }
+            else { GlyphIcon(fallback, size: 24) }
+        }
+        .frame(width: 40, height: 40).accessibilityHidden(true)
+    }
+}
+
+private struct WorkspaceIdeaRow: View {
+    @Environment(\.workspaceStrings) private var ui
+    let entry: WorkspaceClient.Discovery
+    let session: WorkspaceSession
+    @State private var hovered = false
+    @FocusState private var focused: Bool
+    private var item: WorkspaceClient.Discovery.Item { entry.item }
+
+    private func perform(_ action: WorkspaceSession.DiscoveryAction) { Task { await session.perform(action, on: entry) } }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 4) {
+            Button { perform(.discuss) } label: {
+                HStack(alignment: .top, spacing: 16) {
+                    DiscoveryMark(icon: item.icon, fallback: "bulb", size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: item.name).pageText(16, 22, .medium)
+                        Text(verbatim: item.body).pageText(15, 21).foregroundStyle(Theme.workspaceSecondary)
+                    }
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 10).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress()).disabled(item.hidden).opacity(item.hidden ? 0.6 : 1)
+            .accessibilityIdentifier("workspace.discuss.\(item.id)")
+            Menu {
+                if item.hidden {
+                    Button(ui("Restore item")) { perform(.feedback(.visibility)) }.accessibilityIdentifier("workspace.restore.\(item.id)")
+                } else {
+                    Button(ui("Let’s do it")) { perform(.discuss) }.accessibilityIdentifier("workspace.idea-action.\(item.id)")
+                    if entry.moreLikeThis(ui) != nil {
+                        Button(ui("More like this")) { perform(.similar) }.accessibilityIdentifier("workspace.idea-more.\(item.id)")
+                    }
+                    Button(ui("Not interested")) { perform(.feedback(.visibility)) }.accessibilityIdentifier("workspace.hide.\(item.id)")
+                }
+            } label: { RowMenuLabel(title: ui("More: \(item.name)")) }
+            .workspaceValueMenu().fixedSize().focused($focused).revealed(hovered || focused).padding(.top, 10)
+            .accessibilityIdentifier("workspace.discovery-menu.\(item.id)")
+        }
+        .onHover { hovered = $0 }
+    }
+}
+
+/// The three dots at the end of a row.
+struct RowMenuLabel: View {
+    let title: String
+    var size: CGFloat = 32
+    var body: some View {
+        GlyphIcon("more", size: 18).foregroundStyle(Theme.text)
+            #if os(iOS)
+            .frame(width: 44, height: 44)
+            #else
+            .frame(width: size, height: size)
+            #endif
+            .contentShape(Rectangle()).accessibilityElement().accessibilityLabel(title)
+    }
+}
+
+extension View {
+    /// What a row offers shows while the pointer is over it. A finger can't hover, so there it always shows.
+    @ViewBuilder func revealed(_ shown: Bool) -> some View {
+        #if os(iOS)
+        self
+        #else
+        opacity(shown ? 1 : 0)
+        #endif
+    }
+}
+
+private struct WorkspaceFeedPost: View {
     @Environment(\.workspaceStrings) private var ui
     let entry: WorkspaceClient.Discovery
     let session: WorkspaceSession
     @State private var explaining = false
     @State private var hiding: WorkspaceClient.Discovery?
     @State private var reacting: WorkspaceClient.Discovery?
+    @State private var hovered = false
     private var item: WorkspaceClient.Discovery.Item { entry.item }
-    private var feed: Bool { item.kind == .feed }
-    private var action: String { feed && item.actionKind != "do" ? ui("Discuss") : ui("Let’s do it") }
-    private var hideTitle: String { feed ? ui("Hide item") : ui("Not interested") }
+    private var does: Bool { item.actionKind == "do" }
 
     private func perform(_ action: WorkspaceSession.DiscoveryAction) {
         Task { await session.perform(action, on: entry) }
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Group {
-                if item.icon.count == 1 { Text(verbatim: item.icon) }
-                else { Image(systemName: feed ? "newspaper" : "lightbulb") }
-            }
-            .font(.title2).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .frame(width: 32, height: 44).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(verbatim: item.name).font(.headline).fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
-                        if feed {
-                            TimelineView(.everyMinute) { clock in
-                                Text(verbatim: abs(entry.created.timeIntervalSince(clock.date)) < 60 ? ui("Just now") :
-                                    entry.created.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated).locale(ui.formatLocale)))
-                                    .font(.caption).foregroundStyle(Theme.secondaryText)
-                            }
-                        }
+        HStack(alignment: .top, spacing: 12) {
+            DiscoveryMark(icon: item.icon, fallback: "feedPages", size: 30)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top, spacing: 12) {
+                    Text(verbatim: item.name).pageText(18, 24, .medium).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+                    TimelineView(.everyMinute) { clock in
+                        Text(verbatim: ui.when(entry.created, now: clock.date)).pageText(13, 20).foregroundStyle(Theme.workspaceSecondary).fixedSize()
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.top, 9)
                     menu
                 }
-                WorkspaceText(text: item.body, markdown: item.provenance == .modelProvided)
-                    .foregroundStyle(feed ? Theme.text : Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                WorkspaceText(text: item.body, markdown: item.provenance == .modelProvided, style: .post).textSelection(.enabled).padding(.top, 6)
+                if !entry.rich { sources }
                 if item.hidden {
-                    control(ui("Restore item"), "arrow.uturn.backward", "restore") { perform(.feedback(.visibility)) }
+                    Button(ui("Restore item")) { perform(.feedback(.visibility)) }.buttonStyle(PageButtonStyle()).padding(.top, 8)
+                        .accessibilityIdentifier("workspace.restore.\(item.id)")
                 } else {
-                    sources
-                    if feed, entry.rich, AppModel.nativeRichContent, let ref = item.pictureRef {
-                        WorkspaceFeedPictures(entry: entry, session: session).id(ref)
+                    if entry.rich, AppModel.nativeRichContent, let ref = item.pictureRef {
+                        WorkspaceFeedPictures(entry: entry, session: session).id(ref).padding(.top, 12)
                     }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { feedback; discussion }
-                        VStack(alignment: .leading, spacing: 8) { feedback; discussion }
-                    }
+                    actions.padding(.top, 8).padding(.leading, -10)
                 }
             }
         }
-        .padding(.bottom, 20)
+        #if os(macOS)
+        .padding(.leading, -52)
+        #endif
+        .contentShape(Rectangle()).onHover { hovered = $0 }
         .alert(ui("Why I created this post"), isPresented: $explaining) {
             Button(ui("OK"), role: .cancel) {}
         } message: { Text(verbatim: item.why ?? "") }
-        .alert(ui("Hide this item?"), isPresented: Binding(get: { hiding != nil }, set: { if !$0 { hiding = nil } }),
+        .alert(ui("Delete this post?"), isPresented: Binding(get: { hiding != nil }, set: { if !$0 { hiding = nil } }),
                presenting: hiding) { reviewed in
-            Button(ui("Hide item"), role: .destructive) {
+            Button(ui("Delete"), role: .destructive) {
                 Task { await session.perform(.feedback(.visibility), on: reviewed) }
             }
             .accessibilityIdentifier("workspace.confirm-hide")
             Button(ui("Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.cancel-hide")
-        } message: { reviewed in Text(verbatim: reviewed.item.name) }
+        } message: { _ in Text(ui("It won’t show in your Feed anymore.")) }
     }
 
-    private var discussion: some View {
-        control(action, feed && item.actionKind != "do" ? "bubble.left" : "sparkles", "discuss") { perform(.discuss) }
-    }
-
-    @ViewBuilder private var feedback: some View {
-        if feed {
-            HStack(spacing: 8) {
-                WorkspaceAction(title: item.loved ? ui("Remove love") : ui("Love"),
-                                icon: item.loved ? "heart.fill" : "heart", id: "love.\(item.id)", selected: item.loved, size: 44) {
-                    perform(.feedback(.love))
-                }
-                if entry.canReact {
-                    Button { reacting = entry } label: {
-                        Group {
-                            if let reaction = item.reaction { Text(verbatim: reaction.rawValue) }
-                            else { Image(systemName: "face.smiling") }
-                        }
-                        .font(.system(size: 18)).frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspacePress())
-                    .accessibilityLabel(ui("React to \(item.name)"))
-                    .accessibilityValue(item.reaction?.rawValue ?? "")
-                    .accessibilityIdentifier("workspace.feed-react.\(item.id)")
-                    .popover(item: $reacting, arrowEdge: .bottom) { reviewed in
-                        HStack(spacing: 4) {
-                            ForEach(WorkspaceClient.Discovery.Reaction.allCases, id: \.self) { choice in
-                                let selected = reviewed.item.reaction == choice
-                                Button {
-                                    reacting = nil
-                                    Task { await session.perform(.feedback(.reaction(choice)), on: reviewed) }
-                                } label: {
-                                    Text(verbatim: choice.rawValue).font(.system(size: 23))
-                                        .frame(width: 44, height: 44)
-                                        .background(selected ? Theme.surface : Color.clear, in: Circle())
-                                        .overlay { if selected { Circle().strokeBorder(Theme.accent, lineWidth: 2) } }
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(WorkspacePress())
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                                .accessibilityLabel(selected ? ui("Remove \(choice.rawValue)") : choice.rawValue)
-                                .accessibilityIdentifier("workspace.feed-reaction.\(choice.rawValue)")
-                            }
-                            Button(role: .cancel) { reacting = nil } label: {
-                                Image(systemName: "xmark").font(.system(size: 15, weight: .medium))
-                                    .frame(width: 44, height: 44).contentShape(Rectangle())
-                            }
-                            .buttonStyle(WorkspacePress()).keyboardShortcut(.cancelAction)
-                            .accessibilityLabel(ui("Cancel"))
-                            .accessibilityIdentifier("workspace.feed-reaction-cancel")
-                        }
-                        #if os(iOS)
-                        .background { WorkspaceDismissKeys { reacting = nil } }
-                        #endif
-                        .accessibilityAction(.escape) { reacting = nil }
-                        .padding(8).presentationCompactAdaptation(.popover)
-                    }
-                }
+    private var actions: some View {
+        HStack(spacing: 4) {
+            Button { perform(.feedback(.love)) } label: {
+                GlyphIcon("heart", size: 20).foregroundStyle(item.loved ? Theme.danger : Theme.text)
+                    .background { if item.loved { Glyph(name: "heart").fill(Theme.danger).frame(width: 20, height: 20) } }
+                    .frame(width: 40, height: 44).contentShape(Rectangle())
             }
+            .buttonStyle(WorkspacePress()).accessibilityLabel(item.loved ? ui("Remove love") : ui("Love"))
+            .accessibilityAddTraits(item.loved ? .isSelected : []).accessibilityIdentifier("workspace.love.\(item.id)")
+            if let reaction = item.reaction {
+                Button { perform(.feedback(.reaction(reaction))) } label: {
+                    Text(verbatim: reaction.rawValue).font(.system(size: 18)).padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44)
+                        .background(Theme.raised, in: Capsule()).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).accessibilityLabel(ui("Remove reaction")).accessibilityIdentifier("workspace.feed-unreact.\(item.id)")
+            }
+            Button { perform(.discuss) } label: {
+                HStack(spacing: 8) {
+                    GlyphIcon(does ? "spark" : "chat", size: 18)
+                    Text(does ? ui("Let’s do it") : ui("Discuss")).pageText(14, 20)
+                }
+                .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.discuss.\(item.id)")
+            Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                if entry.canReact {
+                    tool("smile", ui("React to \(item.name)"), "feed-react") { reacting = entry }
+                        .popover(item: $reacting, arrowEdge: .bottom) { reviewed in
+                            HStack(spacing: 4) {
+                                ForEach(WorkspaceClient.Discovery.Reaction.allCases, id: \.self) { choice in
+                                    let selected = reviewed.item.reaction == choice
+                                    Button {
+                                        reacting = nil
+                                        Task { await session.perform(.feedback(.reaction(choice)), on: reviewed) }
+                                    } label: {
+                                        Text(verbatim: choice.rawValue).font(.system(size: 23))
+                                            .frame(width: 44, height: 44)
+                                            .background(selected ? Theme.surface : Color.clear, in: Circle())
+                                            .overlay { if selected { Circle().strokeBorder(Theme.accent, lineWidth: 2) } }
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(WorkspacePress())
+                                    .accessibilityAddTraits(selected ? .isSelected : [])
+                                    .accessibilityLabel(selected ? ui("Remove \(choice.rawValue)") : choice.rawValue)
+                                    .accessibilityIdentifier("workspace.feed-reaction.\(choice.rawValue)")
+                                }
+                                Button(role: .cancel) { reacting = nil } label: {
+                                    Image(systemName: "xmark").font(.system(size: 15, weight: .medium))
+                                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                                }
+                                .buttonStyle(WorkspacePress()).keyboardShortcut(.cancelAction)
+                                .accessibilityLabel(ui("Cancel"))
+                                .accessibilityIdentifier("workspace.feed-reaction-cancel")
+                            }
+                            #if os(iOS)
+                            .background { WorkspaceDismissKeys { reacting = nil } }
+                            #endif
+                            .accessibilityAction(.escape) { reacting = nil }
+                            .padding(8).presentationCompactAdaptation(.popover)
+                        }
+                }
+                tool("reply", ui("Reply"), "feed-reply") { perform(.discuss) }
+            }
+            .revealed(hovered || reacting != nil)
         }
+    }
+
+    private func tool(_ glyph: String, _ title: String, _ id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { GlyphIcon(glyph, size: 18).frame(width: 44, height: 44).contentShape(Rectangle()) }
+            .buttonStyle(WorkspacePress()).help(title).accessibilityLabel(title).accessibilityIdentifier("workspace.\(id).\(item.id)")
     }
 
     private var menu: some View {
         Menu {
             if !item.hidden {
-                if entry.moreLikeThis(ui) != nil {
-                    Button(ui("Let’s do it")) { perform(.discuss) }
-                        .accessibilityIdentifier("workspace.idea-action.\(item.id)")
-                    Button(ui("More like this")) { perform(.similar) }
-                        .accessibilityIdentifier("workspace.idea-more.\(item.id)")
-                }
                 if item.why?.isEmpty == false {
-                    Button(ui("Why I created this post")) { explaining = true }
-                        .accessibilityIdentifier("workspace.why.\(item.id)")
+                    Button(ui("Why I created this")) { explaining = true }.accessibilityIdentifier("workspace.why.\(item.id)")
                 }
-                Button(hideTitle) { hiding = entry }.accessibilityIdentifier("workspace.hide.\(item.id)")
+                if item.chat != nil {
+                    Button(ui("Open original chat")) { perform(.originalChat) }.accessibilityIdentifier("workspace.origin.\(item.id)")
+                }
+                if entry.rich { sources }
+                Button(ui("Delete"), role: .destructive) { hiding = entry }.accessibilityIdentifier("workspace.hide.\(item.id)")
+            } else {
+                Button(ui("Restore item")) { perform(.feedback(.visibility)) }
             }
-            Button(ui("Open full workspace")) { session.openFull(entry.path) }
-                .accessibilityIdentifier("workspace.open-item.\(item.id)")
-        } label: {
-            Image(systemName: "ellipsis").font(.system(size: 18)).frame(width: 44, height: 44).contentShape(Rectangle())
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(ui("More: \(item.name)"))
-        }
+        } label: { RowMenuLabel(title: ui("More: \(item.name)"), size: 36) }
         .workspaceValueMenu().fixedSize()
         .accessibilityIdentifier("workspace.discovery-menu.\(item.id)")
     }
 
+    /// The pages it is from, where its words don't link to them already.
     @ViewBuilder private var sources: some View {
-        if item.chat != nil {
-            control(ui("Open original chat"), "arrow.turn.up.left", "origin") { perform(.originalChat) }
-        }
-        ForEach(Array(item.sources.enumerated()), id: \.offset) { index, source in
-            Link(destination: source.url) {
-                Label(source.name, systemImage: "arrow.up.right")
-                    .font(.callout).multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(Rectangle())
+        let linked = item.provenance == .modelProvided ? Set(MarkdownCache.shared.read(item.body).addresses) : []
+        let others = item.sources.filter { !linked.contains($0.url) }
+        if !others.isEmpty {
+            ForEach(Array(others.enumerated()), id: \.offset) { index, source in
+                Link(destination: source.url) { Text(verbatim: source.name).pageText(14, 20).foregroundStyle(Theme.link).contentShape(Rectangle()) }
+                    .modifier(WorkspaceLinkReview()).accessibilityIdentifier("workspace.discovery-source.\(item.id).\(index)")
             }
-            .modifier(WorkspaceLinkReview())
-            .accessibilityIdentifier("workspace.discovery-source.\(item.id).\(index)")
+            .padding(.top, 8)
         }
-    }
-
-    private func control(_ title: String, _ icon: String, _ key: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon).font(.callout.weight(.medium)).multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.\(key).\(item.id)")
     }
 }
 

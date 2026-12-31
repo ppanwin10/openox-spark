@@ -10,8 +10,6 @@ struct WorkspaceBrowserTasks: View {
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric private var titleSize: CGFloat = 15
-    @ScaledMetric private var siteSize: CGFloat = 14
     @State private var pages: [Item]?
     @State private var problem: String?
     @State private var notice: String?
@@ -40,37 +38,21 @@ struct WorkspaceBrowserTasks: View {
     private var refresh: String { "\(session.reload)-\(session.browserRevision)-\(retry)-\(current)-\(viewer == nil)" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if index.browserDesktop {
+        VStack(alignment: .leading, spacing: 0) {
+            if let problem { PanelProblem(text: problem, id: "browsers") { retry += 1 } }
+            else if let pages, desktop != nil || desktopFailed || !index.browserDesktop || watching {
                 if let desktop { computer(desktop) }
-                else if desktopFailed {
-                    Button { retry += 1 } label: {
-                        Label(ui("Check computer status again"), systemImage: "arrow.clockwise")
-                            .frame(minHeight: 44)
-                    }
-                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.browser-computer-retry")
+                heading(pages.count).padding(.top, 4).padding(.bottom, pages.isEmpty ? 4 : 12)
+                if let notice {
+                    Text(verbatim: notice).pageText(14, 21).foregroundStyle(Theme.problem).fixedSize(horizontal: false, vertical: true).padding(.vertical, 6)
+                        .accessibilityIdentifier("workspace.browser-notice")
                 }
-            }
-            if let notice {
-                Text(verbatim: notice).font(.callout).accessibilityIdentifier("workspace.browser-notice")
-            }
-            if let problem {
-                Text(verbatim: problem).font(.callout)
-                Button(ui("Try Again")) { retry += 1 }
-                    .buttonStyle(PillButtonStyle(kind: .secondary))
-                    .accessibilityIdentifier("workspace.browser-list-retry")
-            } else if let pages {
-                heading(pages.count)
                 if pages.isEmpty {
-                    Text(ui("No browsers open. Start one with +, or ask your agent to look something up."))
-                        .font(.callout).foregroundStyle(Theme.workspaceSecondary)
-                        .accessibilityIdentifier("workspace.browsers-empty")
+                    PanelNote(text: ui("No browsers open. Start one with +, or ask your agent to look something up."), id: "browsers-empty")
                 } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(pages) { item in row(item) }
-                    }
+                    VStack(spacing: 0) { ForEach(pages) { item in row(item) } }
                 }
-            } else { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24) }
+            } else { PanelWaiting() }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(!current || request != nil || session.sending || session.saving)
@@ -115,13 +97,9 @@ struct WorkspaceBrowserTasks: View {
 
     private func heading(_ count: Int) -> some View {
         HStack(spacing: 12) {
-            Text(count == 1 ? ui("1 browser task") : ui("\(count.formatted()) browser tasks"))
-                .font(.system(size: siteSize)).accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("workspace.browsers-count")
-            Spacer(minLength: 0)
-            if request != nil { ProgressView().controlSize(.small) }
-            WorkspaceAction(title: ui("New browser"), icon: "plus", id: "browser-new") { request = .create }
-                .background { Circle().fill(Theme.surface).frame(width: 36, height: 36) }
+            PanelHeading(title: count == 1 ? ui("1 browser task") : ui("\(count.formatted()) browser tasks"), id: "browsers-count")
+            if request != nil { PanelSpinner() }
+            PageIconButton(icon: "plus", title: ui("New browser"), id: "browser-new", size: 18) { request = .create }.background(Theme.raised, in: Circle())
         }
     }
 
@@ -135,17 +113,15 @@ struct WorkspaceBrowserTasks: View {
                 session.navigate("computer")
             } label: {
                 rowLabel(status.name, detail: detail) {
-                    Image(systemName: "display").font(.system(size: 24)).foregroundStyle(Theme.workspaceSecondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    GlyphIcon("monitor", size: 26).foregroundStyle(Theme.workspaceSecondary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.browser-computer")
             if session.host.kind == .remote && status.canWatch {
-                Button(ui("Watch screen")) { watching = true }
-                    .font(.callout.weight(.medium)).frame(minHeight: 44).buttonStyle(WorkspacePress())
-                    .accessibilityIdentifier("workspace.browser-watch")
+                Button(ui(LocalizedStringResource("desktop.control", defaultValue: "Control"))) { watching = true }.buttonStyle(PageButtonStyle(height: 32, inset: 12)).accessibilityIdentifier("workspace.browser-watch")
             }
         }
+        .frame(minHeight: 64)
     }
 
     private var layout: AnyLayout {
@@ -164,13 +140,11 @@ struct WorkspaceBrowserTasks: View {
             .accessibilityIdentifier("workspace.browser-open.\(item.key)")
             HStack(spacing: 8) {
                 if !item.readOnly {
-                    WorkspaceAction(title: ui("Ask the agent to take over"), icon: "bubble.left",
-                                    id: "browser-ask.\(item.key)", glyph: 16) { request = .draft(item) }
+                    PageIconButton(icon: "chat", title: ui("Ask the agent to take over"), id: "browser-ask.\(item.key)", size: 18) { request = .draft(item) }
                         .accessibilityValue(item.name(ui))
                         .disabled(session.holdsHostSwitch || session.loading || session.recoveryText != nil)
                 }
-                WorkspaceAction(title: ui("Close browser"), icon: "xmark",
-                                id: "browser-close.\(item.key)", glyph: 14) { closing = item }
+                PageIconButton(icon: "close", title: ui("Close browser"), id: "browser-close.\(item.key)", size: 18) { closing = item }
                     .accessibilityValue(item.name(ui))
             }
         }
@@ -181,12 +155,12 @@ struct WorkspaceBrowserTasks: View {
         HStack(spacing: 14) {
             preview()
                 .frame(width: 80, height: 52, alignment: .top)
-                .background(Theme.surface).clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.outline) }
+                .background(Theme.raised).clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(red: 142 / 255, green: 142 / 255, blue: 147 / 255).opacity(0.3)) }
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: title).font(.system(size: titleSize, weight: .medium))
-                Text(verbatim: detail).font(.system(size: siteSize)).foregroundStyle(Theme.workspaceSecondary)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: title).pageText(15, 20, .medium)
+                Text(verbatim: detail).pageText(14, 20).foregroundStyle(Theme.workspaceSecondary)
             }
             .lineLimit(stacked ? nil : 1).multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -204,7 +178,7 @@ struct WorkspaceBrowserTasks: View {
         } catch {
             guard current, !Task.isCancelled else { return }
             pages = nil
-            problem = ui("Couldn’t load browser tasks.")
+            problem = ui.unread(error)
             session.accessFailed(error, from: client)
         }
     }
@@ -253,8 +227,7 @@ private struct BrowserThumbnail: View {
         ZStack {
             if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() }
             else {
-                Image(systemName: failed ? "photo.badge.exclamationmark" : "globe").foregroundStyle(Theme.workspaceSecondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                GlyphIcon(failed ? "image" : "globe").foregroundStyle(Theme.workspaceSecondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: item) {

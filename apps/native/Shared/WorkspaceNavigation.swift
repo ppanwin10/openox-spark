@@ -47,18 +47,33 @@ struct WorkspaceAction: View {
     }
 }
 
+private extension EnvironmentValues { @Entry var pressReach = CGSize.zero }
+extension View {
+    /// For a small button in the style below: a press counts this far around it too, as on the page. It takes no more room for that. A content shape larger than the label does nothing on the Mac.
+    func reach(_ across: CGFloat, _ along: CGFloat? = nil) -> some View {
+        environment(\.pressReach, CGSize(width: across, height: along ?? across)).padding(.horizontal, -across).padding(.vertical, -(along ?? across))
+    }
+}
+
 struct WorkspacePress: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pressReach) private var reach
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        label(configuration)
             .opacity(configuration.isPressed ? 0.62 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+
+    @ViewBuilder private func label(_ configuration: Configuration) -> some View {
+        if reach == .zero { configuration.label }
+        else { configuration.label.padding(.horizontal, reach.width).padding(.vertical, reach.height).contentShape(Rectangle()) }
     }
 }
 
 struct WorkspaceSwitch: ToggleStyle {
     var showsLabel = true
     var accent: WorkspaceAppearance.Accent = .auto
+    var off = Theme.workspaceSecondary
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     func makeBody(configuration: Configuration) -> some View {
@@ -68,12 +83,13 @@ struct WorkspaceSwitch: ToggleStyle {
                     configuration.label.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Capsule()
-                    .fill(configuration.isOn ? accent.fill : Theme.workspaceSecondary)
+                Capsule(style: .circular)
+                    .fill(configuration.isOn ? accent.fill : off)
                     .frame(width: 40, height: 24)
-                    .overlay { if configuration.isOn && accent == .neutral { Capsule().strokeBorder(Theme.workspaceSecondary) } }
+                    .overlay { if configuration.isOn && accent == .neutral { Capsule(style: .circular).strokeBorder(Theme.workspaceSecondary) } }
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                        Circle().fill(configuration.isOn ? accent.ink : .white).frame(width: 20, height: 20).padding(2)
+                        Circle().fill(configuration.isOn ? accent.ink : .white).frame(width: 20, height: 20)
+                            .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1).padding(2)
                     }
                     .animation(reduced ? nil : .easeOut(duration: 0.16), value: configuration.isOn)
                     .frame(width: 44, height: 44)
@@ -98,6 +114,43 @@ private struct WorkspaceHint: PreferenceKey {
     static let defaultValue: Target? = nil
     static func reduce(value: inout Target?, nextValue: () -> Target?) {
         if let next = nextValue() { value = next }
+    }
+}
+
+/// Decision 0314: an icon of the left navigation in the pointer's hold, above everything else in the window.
+private struct WorkspaceLoose: PreferenceKey {
+    struct Held {
+        let center: Anchor<CGPoint>
+        let icon: AnyView
+    }
+    static let defaultValue: Held? = nil
+    static func reduce(value: inout Held?, nextValue: () -> Held?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+/// Escape while something is being dragged, whatever has the keyboard.
+private struct WorkspaceEscape: ViewModifier {
+    let active: Bool
+    let perform: () -> Void
+    @State private var monitor: Any?
+
+    func body(content: Content) -> some View {
+        content.onChange(of: active) { _, on in on ? listen() : stop() }.onDisappear(perform: stop)
+    }
+
+    private func listen() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53 else { return event }
+            perform()
+            return nil
+        }
+    }
+
+    private func stop() {
+        monitor.map(NSEvent.removeMonitor)
+        monitor = nil
     }
 }
 
@@ -166,6 +219,12 @@ extension View {
                         .accessibilityHidden(true)
                 }
             }.allowsHitTesting(false)
+        }
+        .overlayPreferenceValue(WorkspaceLoose.self) { loose in
+            GeometryReader { proxy in
+                if let loose { loose.icon.position(proxy[loose.center]) }
+            }
+            .allowsHitTesting(false).accessibilityHidden(true)
         }
         #else
         self
@@ -268,7 +327,65 @@ struct WorkspaceMoves: View {
                 Button(ui("Move down")) { session.move(order.moving(key, toTabs: top, at: position + 1)) }
                     .accessibilityIdentifier("workspace.down.\(key)")
             }
+            if order.canRemove(key) {
+                Divider()
+                Button(ui("Remove from the sidebar"), systemImage: "trash") { session.remove(key) }
+                    .accessibilityIdentifier("workspace.remove.\(key)")
+            }
         }
+    }
+}
+
+struct WorkspaceTabTrash: View {
+    @Environment(\.workspaceStrings) private var ui
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    let over: Bool
+    let size: CGFloat
+
+    var body: some View {
+        GlyphIcon("trash", size: 22)
+            .foregroundStyle(over ? Color.white : Color(light: 0xC4251B, dark: 0xFF6B61)).frame(width: size, height: size)
+            .background(over ? Color(light: 0xC4251B, dark: 0xE5483D) : Color(light: 0xFFFFFF, dark: 0x3A3A3E), in: Circle())
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 8)
+            .scaleEffect(over && !reduced ? 1.16 : 1).animation(reduced ? nil : .easeOut(duration: 0.14), value: over)
+            .transition(reduced ? .opacity : .move(edge: .bottom).combined(with: .scale(scale: 0.8)).combined(with: .opacity))
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore).accessibilityLabel(ui("Remove from the sidebar"))
+            .accessibilityIdentifier("workspace.trash")
+    }
+}
+
+/// Decision 0314: says what has left the navigation, for a few seconds, with the way back.
+struct WorkspaceGoneNote: View {
+    @Environment(\.workspaceStrings) private var ui
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    let session: WorkspaceSession
+    var visible = true
+
+    var body: some View {
+        Group {
+            if visible, let gone = session.gone {
+                HStack(spacing: 8) {
+                    GlyphIcon("check", size: 16).foregroundStyle(Theme.link)
+                    Text(verbatim: gone.words(ui)).pageText(15, 20, .semibold).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("workspace.gone")
+                    Button(ui("Undo")) { session.bringBack(gone) }.buttonStyle(PageButtonStyle(height: 32)).padding(.leading, 2)
+                        .accessibilityIdentifier("workspace.gone-undo")
+                }
+                .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 6)
+                .background {
+                    Capsule().fill(Color(light: 0xF4F4F4, dark: 0x333333)).overlay { Capsule().strokeBorder(Theme.cardRule) }.shadow(color: .black.opacity(0.12), radius: 10, y: 6)
+                }
+                .frame(maxWidth: 560).padding(.horizontal, 12).foregroundStyle(Theme.text)
+                .transition(reduced ? .opacity : .opacity.combined(with: .offset(y: 6)))
+                .task(id: gone.id) {
+                    AccessibilityNotification.Announcement(gone.words(ui)).post()
+                    do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                    session.forget(gone)
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: session.gone)
     }
 }
 
@@ -278,7 +395,7 @@ extension WorkspaceSession {
         let model = AppModel.shared
         return sending || pendingRerun != nil || messageEdit != nil || sideEditor != nil ||
             branchReview != nil || rerunReview != nil || goalReview != nil || generationDecision != nil ||
-            editingFeed != nil || model.sheet != nil || model.popup != nil || model.fullControl ||
+            editingFeed != nil || skillsPresented || model.sheet != nil || model.popup != nil || model.fullControl ||
             model.hostSwitch != nil || model.switchingWorkspace
     }
 }
@@ -303,7 +420,7 @@ struct WorkspaceHostPicker: View {
             model.sheet = .hosts
             model.showMainWindow?()
         } label: {
-            if menuAvailable != nil { Label(title, systemImage: "laptopcomputer") }
+            if menuAvailable != nil { MenuGlyph(title: title, icon: "laptop") }
             else { Image("NavHost").frame(width: 30, height: 30).contentShape(Rectangle()) }
         }
         .buttonStyle(WorkspacePress()).help(title).accessibilityLabel(title)
@@ -320,38 +437,41 @@ enum WorkspaceRailHelp: String, Identifiable {
 struct WorkspaceRailHelpView: View {
     @Environment(\.workspaceStrings) private var ui
     let item: WorkspaceRailHelp
+    var accent = WorkspaceAppearance.Accent.auto
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(item.title(ui)).font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            if item == .shortcuts {
-                VStack(spacing: 0) {
-                    row(ui("Search"), "⌘K")
-                    row(ui("Settings"), "⌘,")
-                    row(WorkspaceRailHelp.shortcuts.title(ui), "⌘/")
-                    row(ui("Close"), ui("Escape"))
+        PanelDialog(most: .infinity, margin: 34, back: Theme.surface) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(verbatim: item.title(ui)).pageText(16, 22, .semibold).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                if item == .shortcuts {
+                    VStack(spacing: 0) {
+                        row(ui("Search"), "Cmd / Ctrl + K")
+                        row(ui("Settings"), "Cmd / Ctrl + ,")
+                        row(WorkspaceRailHelp.shortcuts.title(ui), "Cmd / Ctrl + /")
+                        row(ui("Close"), "Esc")
+                    }
+                } else {
+                    Text(ui("A support submission channel is not configured for this preview. Nothing will be sent."))
+                        .pageText(14, 20).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
                 }
-            } else {
-                Text(ui("A support submission channel is not configured for this preview. Nothing will be sent."))
-                    .fixedSize(horizontal: false, vertical: true)
+                Button(ui("OK")) { dismiss() }.buttonStyle(PageButtonStyle(kind: .primary, inset: 16, accent: accent))
+                    .keyboardShortcut(.defaultAction).accessibilityIdentifier("workspace.rail-help-close").frame(maxWidth: .infinity, alignment: .trailing)
             }
-            Button(ui("OK")) { dismiss() }
-                .keyboardShortcut(.defaultAction).accessibilityIdentifier("workspace.rail-help-close")
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(24)
         }
-        .font(.system(size: 14)).padding(24).frame(width: 420)
+        #if os(macOS)
         .onExitCommand { dismiss() }
+        #endif
         .accessibilityIdentifier("workspace.rail-\(item.id)-dialog")
     }
 
     private func row(_ name: String, _ keys: String) -> some View {
-        HStack {
-            Text(name)
-            Spacer()
+        HStack(spacing: 24) {
+            Text(verbatim: name).frame(maxWidth: .infinity, alignment: .leading)
             Text(verbatim: keys).monospaced()
         }
-        .frame(minHeight: 41)
+        .pageText(14, 21).padding(.vertical, 10).accessibilityElement(children: .combine)
     }
 }
 
@@ -371,12 +491,12 @@ struct WorkspaceRailOptions: View {
     }
 
     var body: some View {
-        Button(WorkspaceRailHelp.shortcuts.title(ui), systemImage: "keyboard") { if ready { help(.shortcuts) } }
+        Button { if ready { help(.shortcuts) } } label: { MenuGlyph(title: WorkspaceRailHelp.shortcuts.title(ui), icon: "keyboard") }
             .keyboardShortcut("/").accessibilityIdentifier("workspace.rail-shortcuts")
-        Button(WorkspaceRailHelp.report.title(ui), systemImage: "ladybug") { if ready { help(.report) } }
+        Button { if ready { help(.report) } } label: { MenuGlyph(title: WorkspaceRailHelp.report.title(ui), icon: "bug") }
             .accessibilityIdentifier("workspace.rail-report")
         if localConsole {
-            Button(ui("Open Host console"), systemImage: "desktopcomputer") {
+            Button {
                 Task {
                     guard ready, localConsole else { return }
                     do {
@@ -385,14 +505,14 @@ struct WorkspaceRailOptions: View {
                         }
                     } catch { model.show(ui.error(error)) }
                 }
-            }
+            } label: { MenuGlyph(title: ui("Open Host console"), icon: "monitor") }
             .accessibilityIdentifier("workspace.rail-console")
         }
-        if AppModel.nativeHostSwitch {
+        if model.offersHosts {
             WorkspaceHostPicker(session: session, close: {}, menuAvailable: { ready })
         }
         Divider()
-        Button(ui("Settings"), systemImage: "gearshape") { if ready { session.navigate("settings") } }
+        Button { if ready { session.navigate("settings") } } label: { MenuGlyph(title: ui("Settings"), icon: "gear") }
             .keyboardShortcut(",").accessibilityIdentifier("workspace.settings")
     }
 }
@@ -429,10 +549,13 @@ struct WorkspaceRail: View {
     @FocusState private var focus: String?
     @GestureState private var drag: Lift?
     @State private var cancelled = false
+    @State private var letGo = Date.distantPast
 
     private struct Lift {
         let key: String
         let offset: CGSize
+        /// Where the pointer is in the whole navigation; nil until it moves.
+        var at: CGPoint?
     }
 
     private struct Layout {
@@ -469,6 +592,17 @@ struct WorkspaceRail: View {
     private var order: WorkspaceClient.Order { index.order }
     private var motion: Animation? { reduced ? nil : .smooth(duration: 0.19) }
 
+    /// Something that can go is held: the trash can stands below.
+    private var removing: Bool { drag.map { !cancelled && order.canRemove($0.key) } ?? false }
+
+    private static let can: CGFloat = 34
+
+    /// A little beside it still counts.
+    private func gone(_ lift: Lift, height: CGFloat) -> Bool {
+        guard !cancelled, let at = lift.at, order.canRemove(lift.key) else { return false }
+        return abs(at.x - 39) <= 36 && abs(at.y - (height - Self.can)) <= 36
+    }
+
     private func destination(_ lift: Lift, layout: Layout) -> WorkspaceClient.Order {
         guard !cancelled, abs(lift.offset.width) < 65, let source = order.all.firstIndex(of: lift.key) else { return order }
         let center = layout.y(source) + layout.buttonHeight / 2 + lift.offset.height
@@ -486,17 +620,47 @@ struct WorkspaceRail: View {
         return order.moving(lift.key, toTabs: top, at: top ? position : position - order.tabs.count)
     }
 
-    private func gesture(_ key: String, layout: Layout) -> some Gesture {
-        DragGesture(minimumDistance: 5, coordinateSpace: .named("workspace.rail"))
-            .updating($drag) { value, state, _ in state = Lift(key: key, offset: value.translation) }
+    /// Held a moment first. It stands beside the button: before it, a long press takes the button's clicks away.
+    private func hold(_ key: String, layout: Layout, height: CGFloat) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.38, maximumDistance: 5)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("workspace.navigation")))
+            .updating($drag) { value, state, _ in
+                guard case .second(true, let moved) = value else { return }
+                state = Lift(key: key, offset: moved?.translation ?? .zero, at: moved?.location)
+            }
             .onEnded { value in
-                let next = destination(Lift(key: key, offset: value.translation), layout: layout)
-                if phase == .active && enabled && order == session.index?.order { withAnimation(motion) { session.move(next) } }
+                guard case .second(true, let moved) = value else { return }
+                letGo = .now
+                if let moved { drop(Lift(key: key, offset: moved.translation, at: moved.location), layout: layout, height: height) }
             }
     }
 
+    /// Drawn away at once.
+    private func pull(_ key: String, layout: Layout, height: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named("workspace.navigation"))
+            .updating($drag) { value, state, _ in state = Lift(key: key, offset: value.translation, at: value.location) }
+            .onEnded { drop(Lift(key: key, offset: $0.translation, at: $0.location), layout: layout, height: height) }
+    }
+
+    private func drop(_ lift: Lift, layout: Layout, height: CGFloat) {
+        guard phase == .active, enabled, order == session.index?.order else { return }
+        if gone(lift, height: height) { withAnimation(motion) { session.remove(lift.key) } }
+        else {
+            let next = destination(lift, layout: layout)
+            withAnimation(motion) { session.move(next) }
+        }
+    }
+
+    private func looseIcon(_ key: String, over: Bool) -> AnyView {
+        let item = WorkspaceDestination(key, in: index, ui: ui)
+        return AnyView(glyph(key, icon: item.icon, mark: item.mark(client)).frame(width: 44, height: 44)
+            .background { Circle().fill(Color(light: 0xFFFFFF, dark: 0x3A3A3E)).shadow(color: Color(light: 0x000000, dark: 0x000000).opacity(0.24), radius: 11, y: 8) }
+            .scaleEffect(over ? 0.7 : 1.06).animation(motion, value: over))
+    }
+
     private func pages(_ layout: Layout, height: CGFloat) -> some View {
-        let preview = drag.map { destination($0, layout: layout) } ?? order
+        let over = drag.map { gone($0, height: height) } ?? false
+        let preview = drag.map { over ? order.removing($0.key) : destination($0, layout: layout) } ?? order
         let target = Layout(preview, height: height, desktop: desktop)
         let rows = drag == nil ? [:] : Dictionary(uniqueKeysWithValues: preview.all.enumerated().map { ($1, $0) })
         return ZStack(alignment: .top) {
@@ -511,32 +675,38 @@ struct WorkspaceRail: View {
             ForEach(Array(order.all.enumerated()), id: \.element) { position, key in
                 let item = WorkspaceDestination(key, in: index, ui: ui)
                 let lifted = drag?.key == key && !cancelled
-                action(item.title, key: key, icon: item.icon, id: "page.\(key)", selected: item.selected(on: session.page), mark: item.mark(client)) {
-                    if drag == nil { session.navigate(item.path) }
+                action(item.title, key: key, icon: item.icon, id: "page.\(key)", selected: session.shows(item), mark: item.mark(client)) {
+                    // The button also counts the release that ends a hold as a click.
+                    if drag == nil, letGo.timeIntervalSinceNow < -0.2 { session.navigate(item.path) }
                 }
                 .frame(width: 78, height: layout.buttonHeight)
-                .background {
-                    if lifted { Circle().fill(Theme.surface).frame(width: 46, height: 46).shadow(color: .black.opacity(0.2), radius: 8, y: 4) }
-                }
+                // The place it would have; the icon itself is with the pointer.
+                .opacity(lifted ? over ? 0 : 0.25 : 1)
                 .contentShape(Rectangle())
-                .highPriorityGesture(gesture(key, layout: layout))
+                .simultaneousGesture(hold(key, layout: layout, height: height))
+                .highPriorityGesture(pull(key, layout: layout, height: height))
                 .contextMenu { WorkspaceMoves(key: key, order: order, session: session) }
                 .accessibilityActions { WorkspaceMoves(key: key, order: order, session: session) }
-                .zIndex(lifted ? 1 : 0)
-                .offset(y: lifted ? layout.y(position) + (drag?.offset.height ?? 0) : target.y(rows[key] ?? position))
-                .animation(lifted ? nil : motion, value: preview)
+                .offset(y: target.y(rows[key] ?? position))
+                .animation(motion, value: preview)
             }
         }
         .frame(width: 78, height: layout.height, alignment: .top)
-        .coordinateSpace(name: "workspace.rail")
-        .disabled(session.saving || session.loading)
+        .anchorPreference(key: WorkspaceLoose.self, value: .point(drag.flatMap { lift in
+            order.all.firstIndex(of: lift.key).map { CGPoint(x: 39 + lift.offset.width, y: layout.y($0) + layout.buttonHeight / 2 + lift.offset.height) }
+        } ?? .zero)) { center in
+            guard let drag, !cancelled else { return nil }
+            return .init(center: center, icon: looseIcon(drag.key, over: over))
+        }
+        .disabled(session.saving)
         .onChange(of: drag?.key) { _, key in
             if key == nil { cancelled = false }
             else { hint = nil }
         }
         .onChange(of: order) { _, _ in if drag != nil { cancelled = true } }
-        .onExitCommand { if drag != nil { cancelled = true } }
+        .modifier(WorkspaceEscape(active: drag != nil) { cancelled = true })
         .onChange(of: phase) { _, value in if value != .active && drag != nil { cancelled = true } }
+        .sensoryFeedback(.alignment, trigger: over) { _, now in now }
         .transformPreference(WorkspaceHint.self) { if drag != nil { $0 = nil } }
     }
 
@@ -556,6 +726,17 @@ struct WorkspaceRail: View {
             }
     }
 
+    private func glyph(_ key: String, icon: String, mark: WorkspaceSpaceMark?) -> some View {
+        Group {
+            if let mark { mark }
+            else if key.hasPrefix("space:") { Image(systemName: icon).font(.system(size: 20)) }
+            else if key == "search" { Image("NavSearch") }
+            else if key == "agent" { AgentPortrait(image: session.portrait, size: 44) }
+            else { TabGlyph(key: key).stroke(style: .navigation(22)).frame(width: 22, height: 22) }
+        }
+        .accessibilityHidden(true).foregroundStyle(Theme.text)
+    }
+
     @ViewBuilder private func action(_ title: String, key: String, icon: String, id: String, selected: Bool = false,
                                      mark: WorkspaceSpaceMark? = nil, perform: @escaping () -> Void) -> some View {
         if desktop {
@@ -565,15 +746,7 @@ struct WorkspaceRail: View {
                 guard available(), session.uses(client), !session.railBlocked else { return }
                 perform()
             } label: {
-                Group {
-                    if let mark { mark }
-                    else if key.hasPrefix("space:") { Image(systemName: icon).font(.system(size: 20)) }
-                    else if key == "search" { Image("NavSearch") }
-                    else if key == "agent" { AgentPortrait(image: session.portrait, size: 44) }
-                    else { TabGlyph(key: key).stroke(style: .navigation(22)).frame(width: 22, height: 22) }
-                }
-                .accessibilityHidden(true).foregroundStyle(Theme.text)
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+                glyph(key, icon: icon, mark: mark).frame(width: 44, height: 44).contentShape(Rectangle())
             }
             decorate(button, title, id, selected: selected)
                 .keyboardShortcut(id == "search" ? KeyboardShortcut("k", modifiers: .command) : nil)
@@ -583,9 +756,9 @@ struct WorkspaceRail: View {
     }
 
     private var chat: some View {
-        action(ui("Chat"), key: "chat", icon: "bubble.left", id: "chat", selected: session.page == nil) {
+        action(ui("Chat"), key: "chat", icon: "bubble.left", id: "chat", selected: !session.away) {
             if !desktop { session.showChat() }
-            else if session.page != nil || session.selection != .main || session.chatProblem != nil { session.select(.main) }
+            else if session.away || session.selection != .main || session.chatProblem != nil { session.select(.main) }
         }
     }
 
@@ -595,7 +768,7 @@ struct WorkspaceRail: View {
 
     private var create: some View {
         action(ui("Create a space"), key: "create", icon: "plus.square", id: "create") {
-            session.openFull(WorkspaceDestination.create)
+            session.startSpace()
         }
     }
 
@@ -607,7 +780,7 @@ struct WorkspaceRail: View {
                 .foregroundStyle(Theme.text).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .menuStyle(.button).menuIndicator(.hidden).menuOrder(.fixed).fixedSize()
-        return decorate(menu, ui("More options"), "rail-menu", selected: session.page == .settings)
+        return decorate(menu, ui("More options"), "rail-menu", selected: session.settingsPresented)
     }
 
     var body: some View {
@@ -616,9 +789,9 @@ struct WorkspaceRail: View {
             let layout = Layout(order, height: height, desktop: desktop)
             VStack(spacing: 0) {
                 if desktop {
-                    WorkspaceWindowHandle().frame(height: layout.spacer(height, portrait: session.page != nil))
+                    WorkspaceWindowHandle().frame(height: layout.spacer(height, portrait: session.away))
                         .overlay(alignment: .top) {
-                            if session.page != nil {
+                            if session.away {
                                 action(ui("Open Agent"), key: "agent", icon: "person.crop.circle",
                                        id: "rail-agent", perform: agent).padding(.top, 40)
                             }
@@ -642,14 +815,25 @@ struct WorkspaceRail: View {
                         if desktop && (hover != nil || hint != nil) { hover = nil; hint = nil }
                     }
                 }.scrollIndicators(.hidden)
-                if desktop {
-                    options.padding(.top, 6).padding(.bottom, 10)
-                } else {
-                    WorkspaceAction(title: ui("Settings"), icon: "line.3.horizontal", id: "settings", selected: session.page == .settings, size: 44, glyph: 20) {
-                        session.navigate("settings")
-                    }.padding(.bottom, 12)
+                Group {
+                    if desktop {
+                        options.padding(.top, 6).padding(.bottom, 10)
+                    } else {
+                        WorkspaceAction(title: ui("Settings"), icon: "line.3.horizontal", id: "settings", selected: session.settingsPresented, size: 44, glyph: 20) {
+                            session.navigate("settings")
+                        }.padding(.bottom, 12)
+                    }
                 }
+                .opacity(removing ? 0 : 1)
             }.frame(width: 78)
+            .overlay(alignment: .bottom) {
+                if removing {
+                    WorkspaceTabTrash(over: drag.map { gone($0, height: height) } ?? false, size: 44)
+                        .padding(.bottom, Self.can - 22)
+                }
+            }
+            .animation(reduced ? nil : .easeOut(duration: 0.18), value: removing)
+            .coordinateSpace(.named("workspace.navigation"))
             .task(id: hover) {
                 guard desktop else { return }
                 hint = nil
@@ -975,7 +1159,7 @@ struct WorkspacePhonePages: View {
             .disabled(session.saving || session.loading)
         }
         Section {
-            Button { session.openFull(WorkspaceDestination.create) } label: { Label(ui("Create a space"), systemImage: "plus.square") }
+            Button { dismiss(); session.startSpace() } label: { Label(ui("Create a space"), systemImage: "plus.square") }
                 .accessibilityIdentifier("workspace.create")
             Button { dismiss(); session.navigate("settings") } label: { Label(ui("Settings"), systemImage: "gearshape") }
                 .accessibilityIdentifier("workspace.settings")

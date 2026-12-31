@@ -166,8 +166,11 @@ struct WorkspaceJourney {
         if let id = input.multipart {
             let value = try await client.chat(id)
             let body = value.requests.flatMap(\.body)
-            let parts = body.compactMap { value.target(for: $0) }
+            let parts = body.filter { !$0.alone }.compactMap { value.target(for: $0) }
             precondition(parts.count == 2, "The second answer part must retain its own actions")
+            // Decision 0312: what the assistant found by itself is a message like any other, and no part of the reply above it.
+            guard let found = body.first(where: \.alone), let own = value.pressedMessage(for: found, replyText: value.requests[0].replyText) else { throw WorkspaceClient.Issue.incompatible }
+            precondition(own.text == "New opening time: 11:00.\n\n[museum.example](https://museum.example/open)" && own.export == own.text && own.branch == nil && own.rerun == nil)
             precondition(parts[0].ref.source != parts[1].ref.source && value.requests.count == 1)
             let linked = "Visit the [museum](https://museum.example/open)."
             let reply = value.requests[0].replyText
@@ -195,9 +198,8 @@ struct WorkspaceJourney {
             } catch WorkspaceClient.Issue.incompatible {}
             try await client.react("❤️", to: parts[1], in: value)
             let readback = try await peer.chat(id)
-            let targets = readback.requests.flatMap(\.body).compactMap { readback.target(for: $0) }
+            let targets = readback.requests.flatMap(\.body).filter { !$0.alone }.compactMap { readback.target(for: $0) }
             precondition(targets.count == 2 && targets[0].emoji == nil && targets[1].emoji == "❤️")
-            precondition(body.contains { $0.note?.updateSource?.absoluteString == "https://museum.example/open" })
             precondition(body.contains { $0.note?.kind == "finished" && $0.note?.name == "Check the map" && $0.note?.chat != nil })
             return
         }

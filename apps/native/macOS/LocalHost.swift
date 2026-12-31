@@ -4,6 +4,7 @@ import Foundation
 import Observation
 import OSLog
 import ServiceManagement
+import WebKit
 
 struct LocalHostSettings: Codable, Equatable {
     var dataDirectory: String
@@ -23,6 +24,17 @@ struct LocalHostSettings: Codable, Equatable {
         "OPENOX_MEMORY_REMEMBER", "OPENOX_MULTI_BROWSER", "OPENOX_ONE_SIGN_IN", "OPENOX_PRICE_SUMMARY", "OPENOX_PROACTIVE_AGENT",
         "OPENOX_QUICK_ANSWERS", "OPENOX_READABLE_QUOTES", "OPENOX_RENDERED_READS", "OPENOX_RESEARCH_PAGES", "OPENOX_RICH_ANSWERS",
         "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING", "OPENOX_SOURCE_LABELS", "OPENOX_VISIBLE_RESEARCH", "OPENOX_VOICE_INPUT",
+    ]
+
+    /// Decision 0313: what the Mac's own window draws needs these of its Host. They are on where the saved settings don't say otherwise.
+    static let window = [
+        "OPENOX_MUSE_APP_SHELL", "OPENOX_PROVIDER_SIGNIN", "OPENOX_OFFLINE_COPY", "OPENOX_FULL_COPY", "OPENOX_OFFLINE_EDITS",
+        "OPENOX_ACCESS_PANELS", "OPENOX_BROWSER_SETTINGS", "OPENOX_CHAT_FOLDER_ACCESS", "OPENOX_CHAT_SETTINGS", "OPENOX_CHECKED_FEED", "OPENOX_COMPUTER_PAGE", "OPENOX_CONNECTOR_SETTINGS",
+        "OPENOX_DATA_SETTINGS", "OPENOX_DESKTOP_SHELL", "OPENOX_DEVICE_CONTINUITY", "OPENOX_FEED_PICTURES", "OPENOX_MODEL_CHOICE", "OPENOX_MODEL_CONNECTIONS", "OPENOX_MODEL_ROUTE_PIN",
+        "OPENOX_NATIVE_AGENT_IDENTITY", "OPENOX_NATIVE_BRANCHES", "OPENOX_NATIVE_BROWSER_TASKS", "OPENOX_NATIVE_CHAT_SERVICES", "OPENOX_NATIVE_CONNECTOR_REVIEW", "OPENOX_NATIVE_LINK_PRESS",
+        "OPENOX_NATIVE_MODEL_SETTINGS", "OPENOX_NATIVE_PERMISSION_EDITS", "OPENOX_NATIVE_PORTRAIT_PREVIEW", "OPENOX_NATIVE_READ_ALOUD", "OPENOX_NATIVE_REPLY_CHOICES", "OPENOX_NATIVE_RERUNS",
+        "OPENOX_NATIVE_RERUN_INPUTS", "OPENOX_NATIVE_SIDE_CHATS", "OPENOX_NATIVE_SKILL_SHEET", "OPENOX_NATIVE_UPDATES", "OPENOX_NOTIFICATION_SETTINGS", "OPENOX_READING_VOICES",
+        "OPENOX_RICH_SEARCH_PREVIEWS", "OPENOX_ROUTINE_SETTINGS", "OPENOX_SETUP_SETTINGS", "OPENOX_SIGN_OUT_REVIEW", "OPENOX_STORE_SETTINGS", "OPENOX_UI_POLISH",
     ]
 
     static func standard(home: URL) -> LocalHostSettings {
@@ -225,12 +237,39 @@ final class LocalHost {
     func prepareWorkspace(for host: HostRecord, progress: (String) -> Void) async throws -> URL {
         try await ensureRunning(progress: progress)
         let owned = isOwned
-        let session = try await HostProbe.session(origin: origin, cookies: await WebsiteData.cookies(for: host))
+        let session = try await HostProbe.session(origin: origin, cookies: await WebsiteData.cookies(for: host, load: true))
         if session.paired { return host.home }
         guard owned, session.localEntry == true else { throw LocalHostProblem.startedOutside }
         progress(String(localized: "Signing in on this Mac…"))
         return try await requestGrant()
     }
+
+    /// Decision 0313: this Mac's own window signs in without a page: the Host hands its link to this app, which redeems it for the device's cookie.
+    func signIn(_ host: HostRecord, progress: (String) -> Void) async throws {
+        let session = try await HostProbe.session(origin: origin, cookies: await WebsiteData.cookies(for: host, load: true))
+        if session.paired { return }
+        guard isOwned, session.localEntry == true else { throw LocalHostProblem.startedOutside }
+        progress(String(localized: "Signing in on this Mac…"))
+        try await redeem(requestGrant(), for: host)
+    }
+
+    /// The link is good for one sign-in; one that is signed in already leaves it.
+    func redeem(_ link: URL, for host: HostRecord) async throws {
+        if await signedIn(host) { return }
+        guard let grant = link.fragment()?.split(separator: "/").dropFirst().first else { throw LocalHostProblem.failed(Self.noSignIn) }
+        var request = URLRequest(url: origin.appending(path: "api/local-workspace"))
+        request.httpMethod = "POST"
+        request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["grant": String(grant), "name": String(localized: "OpenOx on this Mac")])
+        let (_, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+        guard let response = response as? HTTPURLResponse, (200...201).contains(response.statusCode) else { throw LocalHostProblem.failed(Self.noSignIn) }
+        let fields = Dictionary(uniqueKeysWithValues: response.allHeaderFields.compactMap { field in (field.key as? String).flatMap { key in (field.value as? String).map { (key, $0) } } })
+        let store = WebsiteData.store(for: host.id).httpCookieStore
+        for cookie in HTTPCookie.cookies(withResponseHeaderFields: fields, for: origin) { await store.setCookie(cookie) }
+    }
+
+    private static var noSignIn: String { String(localized: "The Host didn't open a sign-in for this Mac. Try again in a moment.") }
 
     private func requestGrant() async throws -> URL {
         grantWaiter?.resume(throwing: CancellationError())
@@ -244,7 +283,7 @@ final class LocalHost {
         request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
         let (_, response) = try await URLSession(configuration: .ephemeral).data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 202 else {
-            throw LocalHostProblem.failed(String(localized: "The Host didn't open a sign-in for this Mac. Try again in a moment."))
+            throw LocalHostProblem.failed(Self.noSignIn)
         }
         if let arrived = arrivedGrant {
             arrivedGrant = nil
@@ -270,6 +309,8 @@ final class LocalHost {
                 waiter.resume(returning: url)
             } else if grantAttempt != nil {
                 arrivedGrant = url
+            } else if AppModel.nativeOnly {
+                model.enter(with: url)
             } else {
                 model.open(url, in: record(in: model.store))
             }
@@ -300,7 +341,7 @@ final class LocalHost {
     }
 
     /// Decision 0054: OPENOX_COMPUTER_PAGE in the launch settings gives the Host's workspace a Computer page in place of the console window.
-    var computerPage: Bool { settings.environment["OPENOX_COMPUTER_PAGE"] == "1" }
+    var computerPage: Bool { environment()["OPENOX_COMPUTER_PAGE"] == "1" }
 
     func computerPageURL(pairing: Bool) -> URL {
         var page = URLComponents(url: origin.appending(path: "/"), resolvingAgainstBaseURL: false)!
@@ -309,7 +350,7 @@ final class LocalHost {
     }
 
     func signedIn(_ host: HostRecord) async -> Bool {
-        (try? await HostProbe.session(origin: origin, cookies: await WebsiteData.cookies(for: host)))?.paired == true
+        (try? await HostProbe.session(origin: origin, cookies: await WebsiteData.cookies(for: host, load: true)))?.paired == true
     }
 
     var loginItemEnabled: Bool {
@@ -364,11 +405,12 @@ final class LocalHost {
         AppModel.shared.showKeepRunning()
     }
 
-    private func environment() -> [String: String] {
+    func environment() -> [String: String] {
         let inherited = ProcessInfo.processInfo.environment
         var environment = inherited.filter { ["HOME", "USER", "LOGNAME", "TMPDIR", "SHELL", "LANG", "LC_ALL", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"].contains($0.key) }
         environment["PATH"] = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         environment["LANG"] = environment["LANG"] ?? "en_US.UTF-8"
+        if AppModel.nativeOnly { for option in LocalHostSettings.window { environment[option] = "1" } }
         environment.merge(settings.environment) { _, new in new }
         environment["BROWSER"] = helperURL.path
         return environment

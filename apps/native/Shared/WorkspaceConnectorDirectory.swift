@@ -8,11 +8,8 @@ struct WorkspaceConnectorDirectory: View {
     typealias Category = WorkspaceClient.Connector.Category
     let rows: [Row]
     let query: String
-    let session: WorkspaceSession
     @Binding var connected: Bool
     @Binding var category: Category?
-    let review: Bool
-    var inSettings = false
     let open: (Row, Bool) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var rowSize: CGFloat = 14
@@ -22,28 +19,11 @@ struct WorkspaceConnectorDirectory: View {
     static let secondary = Color(light: 0x595959, dark: 0xCECFD2)
 
     private var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var heading: Font { inSettings ? .system(size: rowSize, weight: .medium) : .subheadline.weight(.medium) }
-
-    private var matches: [Row] {
-        rows.filter { row in
-            guard let item = row.connector else { return false }
-            return (!connected || item.status.connected) && (category == nil || item.category == category) && item.matches(needle)
-        }.sorted { a, b in
-            if a.missing != b.missing { return !a.missing }
-            return a.title.localizedStandardCompare(b.title) == .orderedAscending
-        }
-    }
+    private var heading: Font { .system(size: rowSize, weight: .medium) }
 
     var body: some View {
-        let items = matches
+        let items = rows.connectors(matching: needle, connected: connected, in: category)
         VStack(alignment: .leading, spacing: 18) {
-            if let category, !inSettings {
-                Button { self.category = nil } label: {
-                    Label(category.title(ui), systemImage: "chevron.left").font(.headline).frame(minHeight: 44)
-                }
-                .buttonStyle(WorkspacePress()).accessibilityHint(ui("Back"))
-                .accessibilityIdentifier("workspace.connector.back")
-            }
             HStack(spacing: 0) {
                 segment(ui("Available"), connected: false)
                 segment(ui("Connected"), connected: true)
@@ -62,12 +42,10 @@ struct WorkspaceConnectorDirectory: View {
             } else if category != nil || connected || !needle.isEmpty {
                 list(items)
             } else {
-                let featured = ["calendar.google.com", "drive.google.com", "github.com"].compactMap { domain in
-                    items.first { $0.connector?.domain == domain && $0.connector?.featured == true }
-                }
+                let featured = items.featuredConnectors
                 if !featured.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(ui("Featured")).font(heading).foregroundStyle(inSettings ? Theme.workspaceSecondary : Theme.text)
+                        Text(ui("Featured")).font(heading).foregroundStyle(Theme.workspaceSecondary)
                         #if os(iOS)
                         ScrollView(.horizontal) {
                             HStack(spacing: 12) {
@@ -76,7 +54,7 @@ struct WorkspaceConnectorDirectory: View {
                         }
                         .scrollIndicators(.hidden).scrollTargetBehavior(.viewAligned)
                         #else
-                        if inSettings && typeSize.isAccessibilitySize {
+                        if typeSize.isAccessibilitySize {
                             ForEach(featured) { row in tile(row) }
                         } else {
                             HStack(alignment: .top, spacing: 12) {
@@ -90,7 +68,7 @@ struct WorkspaceConnectorDirectory: View {
                     let entries = items.filter { $0.connector?.category == group }
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Text(group.title(ui)).font(heading).foregroundStyle(inSettings ? Theme.workspaceSecondary : Theme.text)
+                            Text(group.title(ui)).font(heading).foregroundStyle(Theme.workspaceSecondary)
                             Spacer()
                             Button { category = group } label: {
                                 HStack(spacing: 4) {
@@ -106,25 +84,15 @@ struct WorkspaceConnectorDirectory: View {
                     }
                 }
             }
-            if category == nil && !inSettings {
-                Text(ui("Connections belong to this Host. Saved preferences and chat attachments do not prove account access."))
-                    .font(.callout).foregroundStyle(Theme.secondaryText)
-                Button { session.openFull("settings/services") } label: {
-                    Label(ui("Manage connections in full workspace"), systemImage: "arrow.up.forward")
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.connector.manage")
-            }
         }
-        .padding(.bottom, inSettings ? 0 : 20)
     }
 
     private func segment(_ title: String, connected value: Bool) -> some View {
         Button { connected = value } label: {
-            Text(title).font(inSettings ? .system(size: rowSize, weight: .medium) : .body.weight(.medium))
+            Text(title).font(heading)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 8).padding(.vertical, 6)
-                .frame(maxWidth: .infinity, minHeight: inSettings ? 44 : Theme.buttonHeight)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background {
                     if connected == value { Capsule().fill(Color(light: 0xD5D5D5, dark: 0x595B5C)).padding(.vertical, 4) }
                 }
@@ -140,7 +108,7 @@ struct WorkspaceConnectorDirectory: View {
                 VStack(alignment: .leading, spacing: 4) {
                     WorkspaceConnectorMark(item: item, size: 40).padding(.bottom, 10)
                     Text(verbatim: item.name).font(heading).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    Text(verbatim: item.description).font(inSettings ? .system(size: captionSize) : .footnote).foregroundStyle(Self.secondary)
+                    Text(verbatim: item.description).font(.system(size: captionSize)).foregroundStyle(Self.secondary)
                         .lineLimit(4)
                 }
                 .multilineTextAlignment(.leading).padding(16)
@@ -193,39 +161,12 @@ struct WorkspaceConnectorDirectory: View {
         LazyVStack(spacing: 0) {
             ForEach(entries) { row in
                 if let item = row.connector {
-                    if row.id != entries.first?.id {
-                        if inSettings { Divider().padding(.leading, 54).padding(.trailing, 18) }
-                        else { Divider() }
-                    }
-                    if review {
-                        controls(row, item: item)
-                    } else {
-                        originalRow(row, item: item)
-                    }
+                    if row.id != entries.first?.id { Divider().padding(.leading, 54).padding(.trailing, 18) }
+                    controls(row, item: item)
                 }
             }
         }
         .background(Self.surface, in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private func originalRow(_ row: Row, item: WorkspaceClient.Connector.Listing) -> some View {
-        Button { open(row, false) } label: {
-            HStack(spacing: 8) {
-                WorkspaceConnectorMark(item: item, size: 32)
-                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                    : AnyLayout(HStackLayout(spacing: 10))
-                layout {
-                    name(item)
-                    let view = item.status.connected || ["configured", "authorizationRequired"].contains(item.status.state)
-                    Text(!item.available ? ui("Unavailable") :
-                         view ? ui("View") : ui("Connect"))
-                        .foregroundStyle(item.available ? action : Self.secondary)
-                }
-            }
-            .multilineTextAlignment(.leading).padding(.horizontal, 14).padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 49).contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.item.\(row.id)")
     }
 }
 
@@ -242,13 +183,12 @@ struct WorkspaceConnectorMark: View {
             if let loaded, loaded.url == url {
                 Image(decorative: loaded.image, scale: 1).resizable().scaledToFit()
             } else {
-                Image(systemName: item.category.symbol).font(.system(size: size * 0.62))
-                    .foregroundStyle(Color(light: 0x046EAF, dark: 0x89CEFF))
+                GlyphIcon(item.category.glyph, size: size > 32 ? 26 : 22).foregroundStyle(Color(light: 0x047BC5, dark: 0x64BEFF))
             }
         }
         .frame(width: size, height: size)
-        .background(Color.workspaceBackground)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.28))
+        .background(Color(light: 0xD2E6F2, dark: 0x273947))
+        .clipShape(RoundedRectangle(cornerRadius: size > 32 ? 12 : 9))
         .saturation(item.available ? 1 : 0)
         .accessibilityHidden(true)
         .onGeometryChange(for: Bool.self) { proxy in

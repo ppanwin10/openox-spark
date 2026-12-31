@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fixture, latestRelease, shots } from "./fixtures/model-browser";
+import { fixture, shots } from "./fixtures/model-browser";
 import { callTool, lastUser, newChat, useModel, view } from "./fixtures/held-model";
-import { ask, parsed, say, sinceUser, turn, type Step } from "./fixtures/agent-turns";
+import { parsed, say, sinceUser, turn, type Step } from "./fixtures/agent-turns";
 import { agentIn, running } from "./fixtures/agent-box";
 import { macWorkspaceCaller } from "./fixtures/workspace-caller";
 
@@ -24,9 +24,8 @@ test.if(process.platform === "darwin")("AK-18, SV-12, FH-18, BG-34 the app's own
     await running([{ tty: "ttys002", program: "copilot" }], () => fixture(async f => {
       const model = await useModel(f);
       await agentIn(f);
-      const first = await newChat(f), chat = await newChat(f), waiting = await newChat(f), beside = await newChat(f);
+      const chat = await newChat(f), waiting = await newChat(f), beside = await newChat(f);
       await f.host.profile.mainConversation({ createWith: f.host.defaultModel()! });
-      await ask(f, model, first, []);
       await f.host.profile.writeFile("skills/send-notes/SKILL.md", skill("send-notes"));
       await turn(f, model, chat, [run("看一下怎么做", `return await ox.fs.read({ purpose: "看一下怎么做", path: "skills/send-notes/SKILL.md" });`),
         run("写下来", `return await ox.fs.write({ purpose: "写下来", path: "skills/water-plants/SKILL.md", content: ${JSON.stringify(skill("water-plants"))} });`)], [], "整理一下 skill");
@@ -43,7 +42,7 @@ test.if(process.platform === "darwin")("AK-18, SV-12, FH-18, BG-34 the app's own
       model.plan = request => lastUser(request).includes("删掉旧的清单。") ? tidies(request) : lastUser(request).includes(own) ? next < steps.length ? callTool(steps[next]!.name, { purpose: "发给它", ...steps[next++]!.args }) : undefined : before?.(request);
       await writeFile(join(work, "launch.json"), JSON.stringify({ dataDirectory: join(work, "data"), port: Number(new URL(f.origin).port), name: "This Mac", environment: {} }));
       const views = Bun.spawn([app, "-OpenOxAutomation", "YES", "-EphemeralWorkspace", "YES", "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO"],
-        { cwd: work, stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.mac, latestRelease, first, chat, waiting, beside, shots })]), stdout: "pipe", stderr: "inherit", timeout: 120_000 });
+        { cwd: work, stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.mac, chat, waiting, beside, shots })]), stdout: "pipe", stderr: "inherit", timeout: 120_000 });
       let said = "", asked = false;
       for await (const part of views.stdout) {
         said += new TextDecoder().decode(part);
@@ -51,7 +50,7 @@ test.if(process.platform === "darwin")("AK-18, SV-12, FH-18, BG-34 the app's own
       }
       expect(await views.exited).toBe(0);
       const facts = JSON.parse(said.trim().split("\n").at(-1)!), covered = "以后给 GitHub Copilot 发消息都允许";
-      expect(facts.requests).toEqual([{ steps: false, allowed: [], skills: ["创建了 skill：water-plants", "用了 skill：send-notes"], more: false }, { steps: false, allowed: [{ words: covered, holds: true }], skills: [], more: false }]);
+      expect(facts.requests).toEqual([{ steps: false, allowed: [], skills: ["创建了 skill：water-plants", "用了 skill：send-notes"] }, { steps: false, allowed: [{ words: covered, holds: true }], skills: [] }]);
       expect(facts.log).toEqual(["shown true kept true steps [true, true]", "给 GitHub Copilot 发消息", "已收回，给 GitHub Copilot 发消息会再问你 false", "left 0"]);
       expect(facts.card).toEqual({ title: "发消息给 Terminal 里的 GitHub Copilot", said: expect.stringMatching(/^“第 1 条/), whole: long, beside: "以后给 Terminal 里的 GitHub Copilot 发消息都允许，所有对话都算。想收回，点聊天里的“收回”，或点头像打开“审批”。", still: "付款、删除、密码和系统设置每次都会问。",
         answers: ["允许这一次", "以后这类都允许", "不允许"], english: ["Allow once", "Always allow this kind", "Don’t allow"] });

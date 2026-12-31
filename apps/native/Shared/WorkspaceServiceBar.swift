@@ -117,7 +117,14 @@ struct WorkspaceServiceBar: View {
     private var request: String { "\(session.chatID ?? -1)-\(session.serviceRevision)-\(session.reload)-\(query != nil)-\(retry)-\(session.offersServices)" }
 
     var body: some View {
-        VStack(spacing: 4) {
+        // Nothing to say takes no room.
+        VStack(spacing: 0) { Group { parts }.padding(.bottom, 8) }
+            .task(id: request) { await menu.read(session, choosing: query != nil) }
+            .onChange(of: session.text) { _, _ in menu.resetSelection() }
+    }
+
+    @ViewBuilder private var parts: some View {
+        Group {
             if session.needsServiceCheck || menu.phase == .failed {
                 HStack(spacing: 12) {
                     Text(session.needsServiceCheck ? ui("Service change not confirmed.") : ui("Couldn’t load this list."))
@@ -145,8 +152,6 @@ struct WorkspaceServiceBar: View {
                 }
             }
         }
-        .task(id: request) { await menu.read(session, choosing: query != nil) }
-        .onChange(of: session.text) { _, _ in menu.resetSelection() }
     }
 
     private func picker(_ query: String) -> some View {

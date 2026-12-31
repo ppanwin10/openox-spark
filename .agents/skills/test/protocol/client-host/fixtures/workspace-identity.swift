@@ -315,13 +315,13 @@ struct AgentJourney {
         if input.action == "skills" {
             let peer = try await paired(input.peer)
             let catalog = try await client.skillCatalog()
-            precondition(initial.nativeSkillSheet && catalog.groups(matching: "").map(\.id) == ["learned", "profile", "system"])
-            let results = catalog.groups(matching: "day in the garden")
-            guard results.count == 1, let learned = results.first?.items.first, learned.name == "garden-guide",
+            precondition(initial.nativeSkillSheet && catalog.groups.map(\.id) == ["learned", "profile", "system"] && catalog.fromChats)
+            precondition(Set(catalog.groups[0].items.map(\.name)) == ["garden-guide", "trail-site"])
+            guard let learned = catalog.groups[0].items.first(where: { $0.name == "garden-guide" }),
                   learned.learned?.uses == 3, learned.title == "A day in the garden",
                   let personal = catalog.skills.first(where: { $0.name == "walk-list" }),
                   let builtIn = catalog.skills.first(where: { $0.name == "checkout" }) else { throw WorkspaceClient.Issue.incompatible }
-            precondition(catalog.groups(matching: "trails.example").first?.items.first?.name == "trail-site")
+            precondition(catalog.groups[0].items.contains { $0.name == "trail-site" && $0.learned?.site == "trails.example" })
             precondition(!builtIn.removable && personal.removable && learned.removable)
             try await client.setSkill(learned, enabled: false)
             let paused = try await peer.skillCatalog()

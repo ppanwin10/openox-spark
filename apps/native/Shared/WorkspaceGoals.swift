@@ -137,17 +137,24 @@ extension WorkspaceClient {
             func description(_ ui: WorkspaceStrings) -> String {
                 switch self {
                 case .interval(let seconds):
-                    let interval = Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .wide).locale(ui.formatLocale))
-                    return ui("Every \(interval)")
-                case .wallTime(let time, let zone, let weekday):
-                    let clock = time.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: ui.formatLocale, timeZone: .gmt))
-                    let zoneName = ScheduledTask.zoneName(zone)
-                    guard let weekday else { return ui("Daily at \(clock) · \(zoneName)") }
+                    if seconds == 86_400 { return ui("Every day") }
+                    if seconds % 86_400 == 0 { return ui("Every \(seconds / 86_400) days") }
+                    if seconds % 3_600 == 0 { return ui("Every \(seconds / 3_600) h") }
+                    if seconds % 60 == 0 { return ui("Every \(seconds / 60) min") }
+                    return ui("Every \(seconds) s")
+                case .wallTime(_, let zone, let weekday):
+                    let time = zone.identifier == TimeZone.current.identifier ? clock(ui) : "\(clock(ui)) (\(zone.identifier))"
+                    guard let weekday else { return ui("Every day at \(time)") }
                     var calendar = Calendar.current
                     calendar.locale = ui.formatLocale
-                    let name = calendar.weekdaySymbols[weekday - 1]
-                    return ui("Every \(name) at \(clock) · \(zoneName)")
+                    return ui("\(calendar.shortWeekdaySymbols[weekday - 1]) at \(time)")
                 }
+            }
+
+            func clock(_ ui: WorkspaceStrings) -> String {
+                guard case .wallTime(let time, _, _) = self else { return "" }
+                let text = time.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: ui.formatLocale, timeZone: .gmt))
+                return ui.code == "zh-Hans" && text.hasPrefix("0") ? String(text.dropFirst()) : text
             }
         }
 
@@ -168,13 +175,44 @@ extension WorkspaceClient {
         var waits = false
         /// Decision 0308: it only waits until the computer is free.
         var waitsForComputer = false
+        /// What is in its way, and the step it does without asking once that happens.
+        var blocked: String?
+        var asked: Asked?
         var outcome: String?
+        var ran = false
+        /// The chat of its last run.
+        var lastChat: Int?
         /// A reminder's own, for changing it.
         var revision: Int?
         /// The person changes its words and times. A Goal's check and a Space's update are changed where they belong.
         var changeable = true
-        /// What it does, and what it waits for; not of a Goal's check or a Space's update, which say so where they belong.
+        /// What it does, and what it waits for.
         var prompt, condition: String?
+        /// Why its last run failed.
+        var failure: String?
+        /// When it runs by itself next; one that waits for a day that is gone has none.
+        var fires: Date?
+        var check: AppCheck?
+        var follows: Following?
+
+        /// What it saw of an app the last time it looked.
+        struct AppCheck: Decodable, Equatable, Sendable {
+            let at: Double
+            let status: String
+            let unlockedByHost: Bool?
+        }
+
+        /// The one step it does without asking.
+        struct Asked: Decodable, Equatable, Sendable { let app, key: String }
+
+        /// A Goal's daily check: the goal, the model it is bound to, and what the last one found.
+        struct Following: Equatable, Sendable {
+            let goal, provider, model, timeZone: String
+            let available: Bool
+            let requests, seconds: Int?
+            let found: String?
+            let at: Date?
+        }
 
         struct Authorization: Decodable, Equatable, Sendable {
             let description: String
@@ -242,7 +280,67 @@ extension WorkspaceClient {
         guard answer.id == row.id, answer.state != "active", answer.state != "running" else { throw Issue.unconfirmed }
     }
 
-    nonisolated struct AgentWork: Sendable { let tasks: [ScheduledTask]; let followUps: [FollowUp] }
+    /// `warning`: the reminders couldn't be read; the scheduled tasks are there all the same.
+    nonisolated struct AgentWork: Sendable { let tasks: [ScheduledTask]; let followUps: [FollowUp]; var warning: (any Error)? }
+
+    nonisolated struct Sleep: Decodable, Equatable, Sendable {
+        enum Reason: String, Decodable { case lid, idle, user, battery }
+        let from, to: Date
+        let reason: Reason?
+
+        private enum Key: CodingKey { case from, to, reason }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: Key.self)
+            from = try TrackedGoal.date(values.decode(String.self, forKey: .from))
+            to = try TrackedGoal.date(values.decode(String.self, forKey: .to))
+            reason = try values.decodeIfPresent(Reason.self, forKey: .reason)
+        }
+    }
+
+    /// Decision 0080: whether the computer that runs the scheduled work keeps working by itself.
+    nonisolated struct Readiness: Decodable, Equatable, Sendable {
+        enum Kind: String, Decodable { case laptop, desktop }
+        enum Label: String, Decodable { case notChecked, pauses, wontRestart, alwaysOn }
+        enum Reason: String, Decodable { case battery, keepAwakeOff, keepAwakeNotHeld, lid, approval, loginItem, autoStart }
+        struct Check: Decodable, Equatable, Identifiable {
+            enum Name: String, Decodable { case login, power, awake, lid, away }
+            let id: Name
+            let ok: Bool
+            let approval: Bool?
+        }
+        let computer: String
+        let kind: Kind?
+        let label: Label
+        let reason: Reason?
+        let rows: [Check]
+        let keepAwake: Bool
+        let lastSleep: Sleep?
+    }
+
+    nonisolated func readiness() async throws -> Readiness { try await get("computer/readiness") }
+
+    /// What the agent did with the computer, latest first.
+    nonisolated struct ComputerActivity: Decodable, Sendable {
+        struct Work: Decodable, Sendable {
+            enum State: String, Decodable, Sendable { case working, paused, stopped }
+            let conversation: Int
+            let chat: String
+            let mainChat: Bool?
+            let state: State
+        }
+        struct Action: Decodable, Sendable {
+            struct App: Decodable, Sendable { let name: String }
+            let conversation: Int
+            let chat, at, action: String
+            let mainChat: Bool?
+            let app: App?
+        }
+        let name: String
+        let task: Work?
+        let actions: [Action]
+    }
+
+    nonisolated func computerActivity() async throws -> ComputerActivity { try await get("computer/agent") }
 
     nonisolated func goalTasks(_ original: TrackedGoal) async throws -> [ScheduledTask] {
         guard chatScope == original.scope else { throw Issue.replaced }
@@ -263,8 +361,21 @@ extension WorkspaceClient {
             let revision: Int?
         }
         struct Schedule: Decodable {
-            struct Link: Decodable { let id: String }
-            struct Wait: Decodable {}
+            struct Link: Decodable {
+                struct Model: Decodable { let provider, modelId: String }
+                let id: String
+                let model: Model?
+                let timeZone: String?
+            }
+            struct Wait: Decodable {
+                struct Unseen: Decodable { let why: String }
+                let blocked: String?
+                let unseen: Unseen?
+                let desktopCheck: ScheduledTask.AppCheck?
+                let asked: ScheduledTask.Asked?
+            }
+            struct Report: Decodable { let outcome, at: String }
+            struct Limits: Decodable { let requests, milliseconds: Int }
             struct Recurrence: Decodable {
                 let type: String
                 let timeZone: String?
@@ -298,11 +409,23 @@ extension WorkspaceClient {
             let runs: [ScheduledTask.Run]?
             let lastRunAt: Double?
             let lastOutcome: String?
+            let conversationId: Int?
             let authorization: ScheduledTask.Authorization?
             let phase: ScheduledTask.Phase?
             let endedAt, deadline: Double?
             let followThrough: Wait?
             let waitsForComputer: Bool?
+            let lastError: String?
+            let lastReport: Report?
+            let limits: Limits?
+            let modelAvailable: Bool?
+
+            var follows: ScheduledTask.Following? {
+                guard let goal, let model = goal.model, let zone = goal.timeZone else { return nil }
+                let report = state != "running" && lastOutcome == "succeeded" ? lastReport : nil
+                return .init(goal: goal.id, provider: model.provider, model: model.modelId, timeZone: zone, available: modelAvailable != false,
+                             requests: limits?.requests, seconds: limits.map { $0.milliseconds / 1_000 }, found: report?.outcome, at: report.flatMap { try? TrackedGoal.date($0.at) })
+            }
 
             /// A Host from before the phase says only the state.
             var standing: ScheduledTask.Phase {
@@ -317,20 +440,28 @@ extension WorkspaceClient {
         }
         struct Reminders: Decodable { let todos: [Reminder]; let warning: String? }
         struct Schedules: Decodable { let schedules: [Schedule]; let followUps: [FollowUp]? }
-        async let schedules: Schedules = get("schedules")
-        var tasks: [ScheduledTask] = []
-        if includeReminders {
+        func pending() async throws -> [ScheduledTask] {
             let reminders: Reminders = try await get("todos")
-            guard reminders.warning == nil, reminders.todos.count <= 500 else { throw Issue.incompatible }
+            if let warning = reminders.warning { throw ComputerAPI.Failure(status: 422, code: nil, message: warning, reach: nil) }
+            guard reminders.todos.count <= 500 else { throw Issue.incompatible }
             let rows = if let linked {
                 (linked.todoIds ?? []).compactMap { id in reminders.todos.first { $0.id == id } }
             } else { reminders.todos }
-            for row in rows where !row.completed && row.reminder == "pending" {
+            let tasks = try rows.filter { !$0.completed && $0.reminder == "pending" }.map { row in
                 guard let due = row.dueAt, let zone = row.timeZone, TimeZone(identifier: zone) != nil else { throw Issue.incompatible }
-                tasks.append(try ScheduledTask(id: row.id, name: row.title, state: "pending", reminder: true, group: .reminders,
-                                               when: TrackedGoal.date(due), timeZone: zone, summary: nil, history: [], revision: row.revision))
+                return try ScheduledTask(id: row.id, name: row.title, state: "pending", reminder: true, group: .reminders,
+                                         when: TrackedGoal.date(due), timeZone: zone, summary: nil, history: [], revision: row.revision)
             }
-            if linked == nil { tasks.sort { ($0.when ?? .distantFuture) < ($1.when ?? .distantFuture) } }
+            return linked == nil ? tasks.sorted { ($0.when ?? .distantFuture) < ($1.when ?? .distantFuture) } : tasks
+        }
+        async let schedules: Schedules = get("schedules")
+        var tasks: [ScheduledTask] = [], warning: (any Error)?
+        if includeReminders {
+            do { tasks = try await pending() }
+            catch {
+                if linked != nil || Task.isCancelled { throw error }
+                warning = error
+            }
         }
         let work = try await schedules
         guard work.schedules.count <= 100 else { throw Issue.incompatible }
@@ -350,13 +481,15 @@ extension WorkspaceClient {
             tasks.append(try ScheduledTask(id: row.id, name: row.name, state: row.state, reminder: false, group: row.group, when: next,
                                            timeZone: row.recurrence.timeZone, summary: row.recurrence.checked(), history: runs, authorization: row.authorization,
                                            phase: row.standing, endedAt: row.endedAt.map { Date(timeIntervalSince1970: $0 / 1000) },
-                                           until: row.deadline.map { Date(timeIntervalSince1970: $0 / 1000) }, waits: row.followThrough != nil, waitsForComputer: row.waitsForComputer == true, outcome: row.lastOutcome,
+                                           until: row.deadline.map { Date(timeIntervalSince1970: $0 / 1000) }, waits: row.followThrough != nil, waitsForComputer: row.waitsForComputer == true,
+                                           blocked: row.followThrough?.blocked ?? row.followThrough?.unseen?.why, asked: row.followThrough?.asked, outcome: row.lastOutcome, ran: row.lastRunAt != nil, lastChat: row.conversationId,
                                            changeable: row.goal == nil && row.space == nil && row.standing != .ended && row.state != "running",
-                                           prompt: row.goal == nil && row.space == nil ? row.prompt : nil, condition: row.condition))
+                                           prompt: row.prompt, condition: row.condition, failure: row.lastError,
+                                           fires: row.nextFireAt.map { Date(timeIntervalSince1970: $0 / 1000) }, check: row.followThrough?.desktopCheck, follows: row.follows))
         }
         guard Set(tasks.map(\.id)).count == tasks.count, tasks.allSatisfy({ UUID(uuidString: $0.id) != nil }) else { throw Issue.incompatible }
         let followUps = work.followUps ?? []
         guard followUps.count <= 100, followUps.allSatisfy({ UUID(uuidString: $0.id) != nil }) else { throw Issue.incompatible }
-        return AgentWork(tasks: tasks, followUps: followUps)
+        return AgentWork(tasks: tasks, followUps: followUps, warning: warning)
     }
 }

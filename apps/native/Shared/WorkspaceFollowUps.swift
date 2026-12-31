@@ -2,8 +2,8 @@ import SwiftUI
 
 extension WorkspaceClient.FollowUp {
     func standing(_ ui: WorkspaceStrings) -> String {
-        guard watching else { return ui("Ended \(ui.lately(endedAt ?? startedAt))") }
-        return lastLookAt.map { ui("Following · last looked \(ui.lately($0))") } ?? ui("Following")
+        guard watching else { return ui("Ended \(ui.brief(endedAt ?? startedAt))") }
+        return lastLookAt.map { ui("Following · last looked \(ui.brief($0))") } ?? ui("Following")
     }
 }
 
@@ -11,34 +11,18 @@ extension WorkspaceClient.FollowUp {
 struct WorkspaceFollowUps: View {
     @Environment(\.workspaceStrings) private var ui
     let rows: [WorkspaceClient.FollowUp]
-    let session: WorkspaceSession
-    let client: WorkspaceClient
-    let changed: () -> Void
-    @State private var selected: WorkspaceClient.FollowUp?
+    let open: (WorkspaceClient.FollowUp) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Divider().padding(.vertical, 8)
-            Text(ui("Quiet follow-ups")).font(.footnote.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 0) {
+            Theme.cardRule.frame(height: 1).padding(.top, 10).padding(.bottom, 12)
+            Text(ui("Quiet follow-ups")).pageText(13, 20, .semibold).accessibilityAddTraits(.isHeader)
             Text(ui("What your assistant decided to keep an eye on by itself. It only speaks up when you need to know."))
-                .font(.caption).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+                .pageText(12, 17).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
             ForEach(rows) { row in
-                Button { selected = row } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "eye").font(.system(size: 15)).foregroundStyle(Theme.secondaryText)
-                            .frame(width: 32, height: 32).background(Theme.surface, in: Circle()).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: row.name).font(.callout.weight(.medium)).foregroundStyle(row.watching ? Theme.text : Theme.secondaryText)
-                            Text(verbatim: row.standing(ui)).font(.footnote).foregroundStyle(Theme.secondaryText)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(6).frame(minHeight: 48).contentShape(Rectangle())
-                }
-                .buttonStyle(WorkspacePress()).multilineTextAlignment(.leading).accessibilityIdentifier("workspace.follow-up.\(row.id)")
+                WorkspaceTaskRow(icon: "eye", title: row.name, detail: row.standing(ui), id: "follow-up.\(row.id)", past: !row.watching) { open(row) }
             }
         }
-        .sheet(item: $selected) { WorkspaceFollowUpDetail(row: $0, session: session, client: client, changed: changed) }
     }
 }
 
@@ -46,13 +30,13 @@ extension WorkspaceClient.FollowUp.Look {
     /// What it came to, and what was seen or why nothing was.
     func words(_ ui: WorkspaceStrings) -> (label: String?, text: String) {
         let details = ui.seen(because: because, becauseZh: becauseZh, note: note)
-        guard let label = ui.look(result) else { return (nil, details ?? (outcome == "failed" ? ui("Failed") : ui("Nothing new."))) }
+        guard let label = ui.look(result) else { return (nil, details ?? (outcome == "failed" ? ui("Failed") : outcome == "cancelled" ? ui("Stopped") : ui("Nothing new."))) }
         return details.map { (label + (ui.code == "zh-Hans" ? "：" : ": "), $0) } ?? (label, "")
     }
     func time(_ ui: WorkspaceStrings) -> String {
-        let last = ui.lately(at)
+        let last = ui.brief(at)
         guard let times, times > 1 else { return last }
-        let first = since.map { ui.lately($0) } ?? last
+        let first = since.map { ui.brief($0) } ?? last
         return "\(ui("\(times) looks")) · \(first == last ? last : first + " – " + last)"
     }
 }
@@ -64,64 +48,89 @@ struct WorkspaceFollowUpDetail: View {
     let client: WorkspaceClient
     let changed: () -> Void
     @State private var working = false
-    @State private var failed = false
+    @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(row.watching ? ui("Following") : ui("Ended")).font(.callout.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 5)
-                    .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: RoundedRectangle(cornerRadius: 6))
-                Spacer()
-                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "follow-up-close", size: 44) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: row.name).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                        Text(verbatim: row.watching ? row.until.map { ui("Until \(ui.lately($0)) at the latest") } ?? row.standing(ui) : row.standing(ui))
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(ui("What it looks for")).font(.headline).accessibilityAddTraits(.isHeader)
-                        Text(verbatim: row.lookFor).font(.callout).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Text(ui("What it saw")).font(.headline).accessibilityAddTraits(.isHeader)
-                    if row.looks.isEmpty { Text(ui("It hasn’t looked yet.")).foregroundStyle(Theme.secondaryText) }
-                    ForEach(Array(row.looks.enumerated()), id: \.offset) { _, look in
-                        VStack(alignment: .leading, spacing: 2) {
-                            let words = look.words(ui)
-                            (Text(verbatim: words.label ?? "").fontWeight(.semibold) + Text(verbatim: words.text)).font(.callout).fixedSize(horizontal: false, vertical: true)
-                            if let heard = ui.heard(said: look.said, told: look.told, note: look.note, result: look.result) {
-                                Text(verbatim: heard).font(.callout).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
-                            }
-                            Text(verbatim: look.time(ui)).font(.caption).foregroundStyle(Theme.secondaryText)
-                        }.accessibilityElement(children: .combine)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if failed { Text(ui("Couldn’t confirm the change. Reopen the task to check.")).font(.callout) }
-            if row.watching {
-                Button { Task { await stop() } } label: {
-                    Text(ui("Stop following")).font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
-                        .background(Theme.surface, in: Capsule()).contentShape(Capsule())
+        PanelDialog {
+            VStack(alignment: .leading, spacing: 0) {
+                DialogState(text: row.watching ? ui("Following") : ui("Ended"))
+                Text(verbatim: row.name).pageText(16, 22, .semibold).fixedSize(horizontal: false, vertical: true).padding(.trailing, 36).padding(.top, 17)
+                    .accessibilityAddTraits(.isHeader)
+                Text(verbatim: row.watching ? row.until.map { ui("Until \(ui.brief($0)) at the latest") } ?? row.standing(ui) : row.standing(ui))
+                    .pageText(14, 20).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(ui("What it looks for")).pageText(15, 22.5, .semibold).accessibilityAddTraits(.isHeader)
+                    Text(verbatim: row.lookFor).pageText(14, 20).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(WorkspacePress()).disabled(working).accessibilityIdentifier("workspace.follow-up-stop")
+                .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Theme.surface, in: RoundedRectangle(cornerRadius: 18)).padding(.top, 16)
+                Text(ui("What it saw")).pageText(15, 22.5, .semibold).padding(.top, 16).padding(.bottom, 8).accessibilityAddTraits(.isHeader)
+                if row.looks.isEmpty { Text(ui("It hasn’t looked yet.")).pageText(12, 16).foregroundStyle(Theme.workspaceSecondary) }
+                VStack(alignment: .leading, spacing: 12) { ForEach(Array(row.looks.enumerated()), id: \.offset) { _, look in self.look(look) } }
+                if let problem {
+                    Text(verbatim: problem).pageText(14, 19).foregroundStyle(Theme.dialogProblem).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+                        .accessibilityIdentifier("workspace.follow-up-failed")
+                }
+                if row.watching || row.conversationId != nil {
+                    HStack(spacing: 8) {
+                        if row.watching {
+                            Button(ui("Stop following")) { Task { await stop() } }.buttonStyle(PageButtonStyle(wide: true)).accessibilityIdentifier("workspace.follow-up-stop")
+                        }
+                        if let chat = row.conversationId {
+                            Button(ui("Open chat")) { dismiss(); session.select(chat == session.index?.main ? .main : .side(chat)) }.buttonStyle(PageButtonStyle(wide: true))
+                                .accessibilityIdentifier("workspace.follow-up-chat")
+                        }
+                    }
+                    .padding(.top, 20).disabled(working)
+                }
+            }
+            .padding(EdgeInsets(top: 17, leading: 24, bottom: 24, trailing: 24))
+            .overlay(alignment: .topTrailing) {
+                PageIconButton(icon: "close", title: ui("Close"), id: "follow-up-close", side: 28, size: 18) { dismiss() }.keyboardShortcut(.cancelAction).padding(16)
             }
         }
-        .padding(20).background(Color.workspaceBackground)
-        #if os(macOS)
-        .frame(width: 420, height: 440)
-        #else
-        .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
         #endif
+    }
+
+    private func look(_ look: WorkspaceClient.FollowUp.Look) -> some View {
+        let words = look.words(ui)
+        return VStack(alignment: .leading, spacing: 2) {
+            (Text(verbatim: words.label ?? "").fontWeight(.semibold) + Text(verbatim: words.text)).pageText(14, 20)
+            if let heard = ui.heard(said: look.said, told: look.told, note: look.note, result: look.result) { Text(verbatim: heard).pageText(14, 20) }
+            Text(verbatim: look.time(ui)).pageText(12, 16)
+        }
+        .foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true).padding(.leading, 16)
+        .overlay(alignment: .leading) {
+            if look.result == "unknown" {
+                Dashes().fill(Theme.cardRule).frame(width: 2)
+            } else {
+                (look.result == "met" ? Theme.good : look.result == nil && look.outcome == "failed" ? Theme.bad : Theme.cardRule).frame(width: 2)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A dashed edge as the page draws one: it begins and ends with a shorter dash.
+    private struct Dashes: Shape {
+        func path(in rect: CGRect) -> Path {
+            let middle = max(0, Int(((rect.height - 14) / 12).rounded())), gap = (rect.height - 8 - 6 * CGFloat(middle)) / CGFloat(middle + 1)
+            var path = Path(), y = rect.minY
+            for dash in 0...middle + 1 {
+                let length: CGFloat = dash == 0 || dash > middle ? 4 : 6
+                path.addRect(CGRect(x: rect.minX, y: y, width: rect.width, height: length))
+                y += length + gap
+            }
+            return path
+        }
     }
 
     private func stop() async {
         guard !working else { return }
-        guard session.uses(client) else { failed = true; return }
+        guard session.uses(client) else { problem = ui("Couldn’t confirm the change. Reopen the task to check."); return }
         working = true
-        failed = false
+        problem = nil
         defer { working = false }
         do {
             try await client.stopFollowUp(row)
@@ -130,7 +139,7 @@ struct WorkspaceFollowUpDetail: View {
             dismiss()
         } catch {
             session.accessFailed(error, from: client)
-            failed = true
+            problem = ui.described(error)
         }
     }
 }
@@ -144,26 +153,77 @@ struct WorkspaceTaskCard: View {
     let read: Bool
     let session: WorkspaceSession
     let client: WorkspaceClient
-    @State private var shown: WorkspaceClient.ScheduledTask?
+    @State private var shown = false
 
     var body: some View {
-        Button { shown = task } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "clock").font(.system(size: 16)).foregroundStyle(Theme.secondaryText)
-                    .frame(width: 36, height: 36).background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: task?.name ?? created.name).font(.callout.weight(.semibold))
-                    Text(verbatim: task?.life(ui) ?? (read ? ui("This task was deleted.") : " ")).font(.footnote).foregroundStyle(Theme.secondaryText)
-                }
-                Spacer(minLength: 0)
-                if task != nil { Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Theme.secondaryText).accessibilityHidden(true) }
+        WorkspaceItemCard(glyph: "clock", title: task?.name ?? created.name, closed: task == nil && read, id: "task-card.\(created.id)") { shown = true } lines: {
+            Text(page: task?.standing(ui) ?? (read ? ui["scheduleUnavailable"] : " ")).pageText(13, 19.5).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
+            if let asked = task?.asked, task?.phase == .live {
+                Text(page: ui["followCardAsked", ["app": asked.app, "key": ui.key(asked.key)]]).pageText(13, 19.5).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
             }
-            .padding(12).frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
-            .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.outline) }
-            .contentShape(Rectangle())
+            if task != nil, let ready = session.readiness {
+                Text(page: ui.spaced(ui[ready.label == "pauses" ? "runsOnPauses" : "runsOn", ["computer": ready.computer]])).pageText(13, 19.5).foregroundStyle(Theme.faint).lineLimit(1)
+            }
+        } end: {
+            GlyphIcon("chevron", size: 14).foregroundStyle(Theme.faint)
         }
-        .buttonStyle(WorkspacePress()).multilineTextAlignment(.leading).disabled(task == nil)
-        .accessibilityIdentifier("workspace.task-card.\(created.id)")
-        .sheet(item: $shown) { item in WorkspaceTaskDetail(item: item, session: session, client: client) }
+        .task(id: session.hostRevision) { if session.readiness == nil { await session.readReadiness() } }
+        .sheet(isPresented: $shown) { WorkspaceScheduleSheet(id: created.id, name: task?.name ?? created.name, session: session, client: client) }
+    }
+}
+
+extension WorkspaceClient.ScheduledTask {
+    /// What its card in a chat says: what is in its way, how often it runs and when it ends, or how it ended.
+    func standing(_ ui: WorkspaceStrings) -> String {
+        if phase == .live, let blocked {
+            return switch blocked {
+            case "bridge": ui["followCardBridge"]
+            case "screen": ui["followCardScreen"]
+            case "accessibility": ui["followCardAccessibility"]
+            case "off": ui["followCardOff"]
+            case "locked": ui["followCardLocked"]
+            default: ui["followCardUnseen"]
+            }
+        }
+        if waits, state == "expired" { return ui["followCardExpired"] }
+        guard phase == .live else { return [ended(ui), phase == .paused ? rule(ui) : endedAt.map { ui.when($0) }].compactMap { $0 }.joined(separator: " · ") }
+        guard summary != nil else { return rule(ui) }
+        guard let until else { return ui["taskLifeOpen", ["every": rule(ui)]] }
+        return ui[waits ? "taskLifeWait" : "taskLifeUntil", ["every": rule(ui), "time": ui.moment(ahead: until)]]
+    }
+
+    private func rule(_ ui: WorkspaceStrings) -> String {
+        switch summary {
+        case nil: return ui.repeats("once", at: when)
+        case .interval(let seconds): return ui.repeats("interval", seconds: seconds)
+        case .wallTime(let time, let zone, let weekday):
+            let minutes = Int(time.timeIntervalSince1970) / 60
+            return ui.repeats(weekday == nil ? "daily" : "weekly", hour: minutes / 60, minute: minutes % 60, weekday: weekday, zone: zone.identifier)
+        }
+    }
+
+    private func ended(_ ui: WorkspaceStrings) -> String {
+        if phase == .paused { return ui[outcome == "failed" ? "taskPausedFailed" : "taskPaused"] }
+        if authorization?.revokedAt != nil || state == "completed" && outcome == "cancelled" { return ui["taskEndStopped"] }
+        if state == "completed" { return ui[outcome == "failed" ? "taskEndFailed" : "taskEndDone"] }
+        return ui[summary == nil && history.isEmpty ? "taskEndMissed" : "taskEndLate"]
+    }
+}
+
+extension WorkspaceStrings {
+    /// A key as the Mac's keyboard names it.
+    func key(_ name: String) -> String {
+        let ui = self
+        return name.components(separatedBy: "+").map { part in
+            switch part {
+            case "ControlOrMeta": "⌘"
+            case "Control": "⌃"
+            case "Alt": "⌥"
+            case "Shift": "⇧"
+            case "Enter": ui["followKeyReturn"]
+            case "Escape": "Esc"
+            default: part.count == 1 ? part.uppercased() : part
+            }
+        }.joined()
     }
 }

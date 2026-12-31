@@ -6,6 +6,7 @@ import SwiftUI
 struct SelectionJourney {
     @MainActor
     static func main() async {
+        Quiet.begin()
         do { try await journey() }
         catch {
             FileHandle.standardError.write(Data("Selection journey: \(error)\n".utf8))

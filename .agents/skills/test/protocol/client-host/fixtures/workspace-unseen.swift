@@ -7,6 +7,7 @@ import WebKit
 struct UnseenStart {
     @MainActor
     static func main() async throws {
+        Quiet.begin()
         struct Input: Decodable { let origin: URL; let cookie: String }
         let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
         let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true).resolvingSymlinksInPath(), app = NSApplication.shared

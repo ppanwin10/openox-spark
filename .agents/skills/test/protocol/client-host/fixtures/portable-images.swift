@@ -8,6 +8,7 @@ struct PortableImages {
 
     @MainActor
     static func main() async {
+        Quiet.begin()
         do { try await run() }
         catch {
             FileHandle.standardError.write(Data("Protected images: \(error)\n".utf8))

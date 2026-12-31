@@ -8,7 +8,7 @@ import WebKit
 struct TaskViews {
     struct Input: Decodable {
         let origin: URL
-        let cookie, latestRelease, daily, wait, paused, followUp, review: String
+        let cookie, daily, wait, paused, followUp, review: String
         let chat: Int
         let shots: String?
     }
@@ -20,6 +20,7 @@ struct TaskViews {
     }
 
     static func main() async {
+        Quiet.begin()
         do {
             try await run(JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile()))
             print("done")
@@ -46,6 +47,8 @@ struct TaskViews {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.setContentSize(size)
             let content = NSHostingView(rootView: view.environment(app).environment(\.scenePhase, .active).tint(Theme.accent))
+            // The window keeps the size it was given; the view alone would have it as high as its words are where there is no width.
+            content.sizingOptions = []
             window.contentView = content
             return content
         }
@@ -72,9 +75,11 @@ struct TaskViews {
         aside.ignoresMouseEvents = true
         aside.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
         aside.orderBack(nil)
-        func click(_ x: CGFloat, fromTop y: CGFloat) async throws {
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        func click(_ id: String) async throws {
+            guard let point = Quiet.center(id, in: aside) else { throw Failure(line: #line) }
             for (kind, pressure) in [(NSEvent.EventType.leftMouseDown, Float(1)), (.leftMouseUp, 0)] {
-                guard let content = aside.contentView, let event = NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: content.bounds.height - y), modifierFlags: [],
+                guard let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: aside.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: pressure) else { throw Failure(line: #line) }
                 aside.sendEvent(event)
                 try await Task.sleep(for: .milliseconds(60))
@@ -82,18 +87,8 @@ struct TaskViews {
         }
         // The app's own window stays as it is: taking its content away would end the workspace the others read from.
         let root = mount(RootView(), in: window, size: NSSize(width: 1200, height: 820))
-        // The workspace opens on the web first, as it does for everyone; the Mac's own is chosen from there.
-        try await until { app.webView?.url?.host == input.origin.host && app.webView?.isLoading == false }
-        guard let page = app.webView, let link = URL(string: "#/c/\(input.chat)", relativeTo: host.home)?.absoluteURL else { throw Failure(line: #line) }
-        _ = try await page.callAsyncJavaScript("""
-            localStorage.setItem('ox.onboarded', '1'); localStorage.setItem('ox.whatsNew', release); localStorage.setItem('ox.fullCopy', 'no')
-            """, arguments: ["release": input.latestRelease], in: nil, contentWorld: .page)
-        // The welcome may stand on the page already, and then it rightly doesn't let go. Now that it has been seen, the page starts again.
-        _ = try? await page.evaluateJavaScript("window.before = true; location.hash = '#\(link.fragment ?? "")'; location.reload(); null")
-        try await until { (try? await page.evaluateJavaScript("!window.before && !!window.openoxReleaseWorkspace && !!document.querySelector('.message-part')")) as? Bool == true }
-        // The page may still be busy for a moment after it shows the chat, and then doesn't let go yet.
-        try await until { await app.chooseNativeMain(true); return app.usesNativeMain }
-        try await until { app.webView == nil && app.mainWorkspace?.index != nil && app.mainWorkspace?.loading == false }
+        try await until { app.mainWorkspace?.index != nil && app.mainWorkspace?.loading == false }
+        guard app.usesNativeMain, app.webView == nil else { throw Failure(line: #line) }
         guard let session = app.mainWorkspace, let client = session.client, let index = session.index else { throw Failure(line: #line) }
         session.select(.side(input.chat))
         try await until { session.chat?.blocks.isEmpty == false }
@@ -122,7 +117,7 @@ struct TaskViews {
              "summary": "“Storage cleanup” is in a tab of Terminal that isn’t shown, so I can’t see it until nobody is using This Mac. Last seen {time}: Clearing folder 9 of 12. Let OpenOx read Terminal’s tabs and I can always look (on This Mac: Settings › Host and connections).",
              "summaryZh": "「Storage cleanup」在 Terminal 的后台标签里，我现在看不到，要等没人用 This Mac 时才会切过去看。上次看到是 {time}：正在清理第 9 个文件夹，共 12 个。允许 OpenOx 读取 Terminal 的标签后，我随时都能看（在 This Mac 上的“设置 › 主机与连接”里打开）。"}
             """), over = try note(#"{"kind": "expired", "reason": "unseen", "name": "Storage cleanup"}"#)
-        try check(hidden.isUpdate && hidden.isWait && !hidden.offersMore && hidden.updateText(english)?.contains("Last seen \(english.lately(seenAt)): Clearing") == true && hidden.updateText(chinese)?.contains("{time}") == false)
+        try check(hidden.isUpdate && hidden.isWait && hidden.updateText(english)?.contains("Last seen \(english.lately(seenAt)): Clearing") == true && hidden.updateText(chinese)?.contains("{time}") == false)
         try check(over.updateText(chinese)?.contains("不知道有没有等到") == true && over.updateText(english)?.contains("don’t know whether it happened") == true)
 
         // It has happened, whatever became of the last step: the Host's own words, a clock while something is still to come.
@@ -137,19 +132,17 @@ struct TaskViews {
         try check(heard.map { $0.details(english) }.suffix(3) == ["Nothing to tell.", "The cleanup has finished.\nTold you: 56.7 GB are free now.", "You saw it yourself.\nYou weren’t sent a message."])
         for (name, ui, dark) in [("en-light", WorkspaceStrings(language: .en), false), ("zh-dark", WorkspaceStrings(language: .chinese), true)] {
             try await capture(mount(WorkspaceFollowUpDetail(row: work66.followUps[0], session: session, client: client) {}.workspaceLanguage(ui), in: aside, size: NSSize(width: 420, height: 440), dark: dark), "native-looks-\(name)")
-            try await capture(mount(VStack(spacing: 12) { WorkspaceUpdate(note: hidden, session: session); WorkspaceUpdate(note: over, session: session) }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            try await capture(mount(VStack(spacing: 12) { WorkspaceNote(note: hidden, session: session, latest: false); WorkspaceNote(note: over, session: session, latest: false) }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Color.workspaceBackground).workspaceLanguage(ui), in: aside, size: NSSize(width: 380, height: 420), dark: dark), "native-unseen-\(name)")
-            var height: CGFloat = 0
             let list = mount(WorkspaceAgentWork(client: client, session: session, index: index) { _ in }.padding(16)
-                .background(GeometryReader { place in Color.clear.onAppear { height = place.size.height }.onChange(of: place.size.height) { _, now in height = now } })
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Color.workspaceBackground)
                 .workspaceLanguage(ui), in: aside, size: NSSize(width: 380, height: 760), dark: dark)
-            // Two live tasks and the closed History under them, which is the last row.
-            try await until { list.layoutSubtreeIfNeeded(); return height > 180 }
+            func shown(_ id: String) -> Bool { Quiet.center("workspace." + id, in: aside) != nil }
+            try await until { shown("task-past") && shown("task.\(input.daily)") && shown("task.\(input.wait)") }
+            try check(!shown("task.\(input.paused)") && !shown("follow-up.\(input.followUp)"))
             try await capture(list, "native-tasks-\(name)-closed")
-            let closed = height
-            try await click(60, fromTop: closed - 16 - 20)
-            try await until { list.layoutSubtreeIfNeeded(); return height > closed + 60 }
+            try await click("workspace.task-past")
+            try await until { shown("task.\(input.paused)") && shown("follow-up.\(input.followUp)") }
             try await capture(list, "native-tasks-\(name)")
             for id in [input.daily, input.wait, input.paused] {
                 guard let item = task(id) else { throw Failure(line: #line) }

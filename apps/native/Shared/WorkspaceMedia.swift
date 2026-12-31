@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import UniformTypeIdentifiers
 
 nonisolated struct WorkspaceMedia: Sendable {
@@ -136,5 +137,96 @@ extension WorkspaceClient {
         let result = try await WorkspaceMedia(path: path, data: bytes)
         try await verifyAccessScope(permissions: false)
         return result
+    }
+}
+
+/// The bytes of a file as a player asks for them.
+nonisolated final class WorkspaceFileParts: NSObject, AVAssetResourceLoaderDelegate, Sendable {
+    private struct State {
+        var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+        var total: Int64?
+        var problem: (any Error)?
+    }
+    private static let step = 1 << 20
+    let client: WorkspaceClient
+    let path: String
+    let search: UUID?
+    let asset: AVURLAsset
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+    /// Why nothing came, when the Host is the reason.
+    var problem: (any Error)? { state.withLock { $0.problem } }
+
+    init(path: String, client: WorkspaceClient, search: UUID?) {
+        self.path = path
+        self.client = client
+        self.search = search
+        let ext = (path as NSString).pathExtension.lowercased()
+        asset = AVURLAsset(url: URL(string: "workspace-file://play/\(UUID().uuidString).\(ext)")!,
+                           options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
+        super.init()
+        asset.resourceLoader.setDelegate(self, queue: DispatchQueue(label: "workspace.file.play"))
+    }
+
+    var mime: String { UTType(filenameExtension: (path as NSString).pathExtension.lowercased())?.preferredMIMEType ?? "application/octet-stream" }
+
+    func whole() async throws -> Int64 {
+        if let total = state.withLock({ $0.total }) { return total }
+        do {
+            let total = try await client.filePart(path, from: 0, count: 2, search: search).total
+            state.withLock { $0.total = total }
+            return total
+        } catch {
+            state.withLock { $0.problem = error }
+            throw error
+        }
+    }
+
+    func part(from start: Int64, to end: Int64) async throws -> Data {
+        do { return try await client.filePart(path, from: start, count: Int(min(Int64(Self.step), end - start)), search: search).data }
+        catch {
+            if !Task.isCancelled { state.withLock { $0.problem = error } }
+            throw error
+        }
+    }
+
+    func stop() {
+        asset.cancelLoading()
+        let tasks = state.withLock { state in defer { state.tasks = [:] }; return Array(state.tasks.values) }
+        for task in tasks { task.cancel() }
+    }
+
+    func resourceLoader(_ loader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        let id = ObjectIdentifier(request)
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let total = try await whole()
+                if let info = request.contentInformationRequest {
+                    info.contentType = UTType(filenameExtension: (path as NSString).pathExtension.lowercased())?.identifier
+                    info.contentLength = total
+                    info.isByteRangeAccessSupported = true
+                }
+                if let bytes = request.dataRequest {
+                    let end = bytes.requestsAllDataToEndOfResource ? total : min(total, bytes.requestedOffset + Int64(bytes.requestedLength))
+                    var place = bytes.currentOffset
+                    while place < end, !request.isCancelled {
+                        try Task.checkCancellation()
+                        let part = try await part(from: place, to: end)
+                        guard !part.isEmpty else { throw URLError(.badServerResponse) }
+                        bytes.respond(with: part)
+                        place += Int64(part.count)
+                    }
+                }
+                request.finishLoading()
+            } catch { if !request.isCancelled { request.finishLoading(with: error) } }
+            _ = state.withLock { $0.tasks.removeValue(forKey: id) }
+        }
+        state.withLock { $0.tasks[id] = task }
+        return true
+    }
+
+    func resourceLoader(_ loader: AVAssetResourceLoader, didCancel request: AVAssetResourceLoadingRequest) {
+        state.withLock { $0.tasks.removeValue(forKey: ObjectIdentifier(request)) }?.cancel()
     }
 }

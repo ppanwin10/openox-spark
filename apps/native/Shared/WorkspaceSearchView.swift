@@ -10,8 +10,12 @@ struct WorkspaceSearchView: View {
     @Environment(\.workspaceStrings) private var ui
     private typealias Hit = WorkspaceClient.Search.Hit
     private struct FileResult: Identifiable {
-        let id, path: String
+        let hit: Hit
+        let path: String
         let original: WorkspaceClient.Target
+        var id: String { hit.id }
+        /// A picture, a recording or a video shows itself instead of its text.
+        var shows: Bool { WorkspaceFile.isMedia(path) || WorkspaceFile.isPicture(path) }
     }
 
     let client: WorkspaceClient
@@ -19,7 +23,6 @@ struct WorkspaceSearchView: View {
     let close: () -> Void
     @Environment(\.colorScheme) private var scheme
     @ScaledMetric(relativeTo: .body) private var fieldSize: CGFloat = 17
-    @ScaledMetric(relativeTo: .caption) private var labelSize: CGFloat = 13
     @FocusState private var focused: Bool
     #if os(iOS)
     @State private var composing = false
@@ -61,13 +64,21 @@ struct WorkspaceSearchView: View {
                 .shadow(color: .black.opacity(0.16), radius: 8, y: 6)
                 .shadow(color: .black.opacity(0.12), radius: 16, y: 8)
                 .accessibilityElement(children: .contain).accessibilityIdentifier("workspace.search-dialog")
+                .accessibilityHidden(file != nil)
+                if let file, !file.shows {
+                    WorkspaceSearchDocument(client: client, session: session, hit: file.hit, path: file.path, original: file.original, close: dismiss) {
+                        self.file = nil
+                        start(query)
+                        focused = true
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, dismiss)
         .onKeyPress(.escape) {
-            guard file == nil, !marked else { return .ignored }
+            guard file?.shows != true, !marked else { return .ignored }
             dismiss()
             return .handled
         }
@@ -84,23 +95,20 @@ struct WorkspaceSearchView: View {
         #endif
         .onDisappear { cancel() }
         .onChange(of: session.searchRevision) { _, _ in sourcesChanged() }
-        .sheet(item: $file, onDismiss: { if problem == nil { dismiss() } }) { result in
-            if WorkspaceFile.isMedia(result.path) || WorkspaceFile.isPicture(result.path) {
-                WorkspaceDocumentView(file: WorkspaceFile(path: result.path, source: .search(result.id)), session: session)
-            } else {
-                WorkspaceSearchDocument(client: client, session: session, id: result.id, path: result.path, original: result.original)
-            }
+        .sheet(item: Binding(get: { file?.shows == true ? file : nil }, set: { file = $0 }), onDismiss: { if problem == nil { dismiss() } }) { result in
+            WorkspaceDocumentView(file: WorkspaceFile(path: result.path, source: .search(result.id)), session: session)
         }
     }
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image("NavSearch").foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
+            // The field takes a little of the icon's room, and more once the button to clear it is there.
+            GlyphIcon("search", size: query.isEmpty ? 20.5 : 18.5).foregroundStyle(Theme.workspaceSecondary)
             TextField(ui("Search"), text: Binding(get: { query }, set: { text in
                 if text != query && file == nil { start(text, delayed: true) }
             }),
-                      prompt: Text(ui("Search")).foregroundStyle(Theme.workspaceSecondary))
-                .font(.system(size: fieldSize)).textFieldStyle(.plain)
+                      prompt: Text(ui("Search")).foregroundStyle(Theme.hint))
+                .font(.system(size: fieldSize)).foregroundStyle(Theme.workspaceSecondary).textFieldStyle(.plain)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 #endif
@@ -115,20 +123,25 @@ struct WorkspaceSearchView: View {
                 .onKeyPress(.upArrow) { move(-1) }
             if !query.isEmpty {
                 Button { start(""); focused = true } label: {
-                    TabGlyph(key: "close").stroke(style: .navigation(18)).frame(width: 18, height: 18)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                    GlyphIcon("close", size: 18).foregroundStyle(Theme.text)
+                        #if os(iOS)
+                        .frame(width: 44, height: 44)
+                        #else
+                        .frame(width: 32, height: 44)
+                        #endif
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress())
                 .accessibilityLabel(ui("Clear search")).accessibilityIdentifier("workspace.search-clear")
             }
         }
-        .padding(.leading, 24).padding(.trailing, query.isEmpty ? 18 : 12)
-        .frame(minHeight: max(70, fieldSize + 20))
-        .overlay(alignment: .bottom) { Theme.outline.frame(height: 1) }
+        .padding(.leading, 24).padding(.trailing, 18)
+        .frame(minHeight: max(69, fieldSize + 20)).padding(.bottom, 1)
+        .overlay(alignment: .bottom) { Theme.cardRule.frame(height: 1) }
         .overlay {
             if focused {
                 UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 12, bottomTrailingRadius: 12, topTrailingRadius: 24)
-                    .strokeBorder(Theme.workspaceAccent, lineWidth: 2).padding(1).allowsHitTesting(false)
+                    .strokeBorder(Theme.link, lineWidth: 2).padding(1).allowsHitTesting(false)
             }
         }
     }
@@ -139,29 +152,25 @@ struct WorkspaceSearchView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: 0).id("search-start")
                     if let problem {
-                        Text(verbatim: problem).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12).padding(.vertical, 10)
-                            .foregroundStyle(Color(light: 0xA32822, dark: 0xFF918A)).accessibilityIdentifier("workspace.search-error")
-                        Button(ui("Try Again")) { start(query); focused = true }
-                            .accessibilityIdentifier("workspace.search-retry").padding(.leading, 12).padding(.bottom, 6)
+                        note(problem, id: "search-error", color: Theme.dialogProblem)
+                        Button(ui("Try again")) { start(query); focused = true }.buttonStyle(PageButtonStyle(inset: 16))
+                            .padding(.horizontal, 12).padding(.vertical, 4).accessibilityIdentifier("workspace.search-retry")
                     }
                     if problem == nil || !items.isEmpty {
-                        Text(recents ? ui("Recents") : ui("Results"))
-                            .font(.system(size: labelSize)).frame(minHeight: 23).accessibilityAddTraits(.isHeader)
-                            .accessibilityIdentifier(recents ? "workspace.search-recents" : "workspace.search-results")
+                        Text(recents ? ui("Recents") : ui("Results")).pageText(13, 23).foregroundStyle(Theme.workspaceSecondary)
+                            .accessibilityAddTraits(.isHeader).accessibilityIdentifier(recents ? "workspace.search-recents" : "workspace.search-results")
                     }
                     ForEach(items) { hit in
                         SearchRow(hit: hit, selected: selected == hit.id) { open(hit) }
                             .disabled(busy)
                     }
                     if busy {
-                        ProgressView(ui("Searching…")).controlSize(.small)
-                            .padding(12).accessibilityIdentifier("workspace.search-loading")
+                        HStack(spacing: 6) { PanelSpinner(); Text(ui("Searching…")).pageText(12, 18).foregroundStyle(Theme.workspaceSecondary) }
+                            .padding(.horizontal, 12).padding(.vertical, 10).accessibilityElement(children: .combine).accessibilityIdentifier("workspace.search-loading")
                     } else if let page, problem == nil {
                         summary(page)
                     }
                 }
-                .font(.system(size: labelSize)).foregroundStyle(Theme.workspaceSecondary)
-                .buttonStyle(SearchButtonStyle())
                 .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -179,26 +188,29 @@ struct WorkspaceSearchView: View {
     @ViewBuilder private func summary(_ page: WorkspaceClient.Search) -> some View {
         if page.complete && items.isEmpty {
             Text(recents ? ui("No recent chats or public files") : ui("No matches in visible chats and public files"))
-                .padding(12).accessibilityIdentifier("workspace.search-empty")
+                .pageText(14, 21).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
+                .padding(12).padding(.vertical, 14).accessibilityIdentifier("workspace.search-empty")
         }
         if !page.coverage.issues.isEmpty {
-            let reasons = page.coverage.issues.map { "\($0.label(ui)): \($0.count.formatted())." }
-            Text(verbatim: ([ui("Partial search.")] + reasons).joined(separator: " "))
-                .font(.system(size: labelSize * 12 / 13)).frame(minHeight: 18)
-                .padding(.horizontal, 12).padding(.top, 10).accessibilityIdentifier("workspace.search-partial")
+            let reasons = page.coverage.issues.map { "\($0.label(ui)): \($0.count)." }
+            note(([ui("Partial search.")] + reasons).joined(separator: " "), id: "search-partial")
         }
         if let cursor = page.nextCursor, let active {
             Button(recents ? ui("More recents") : ui("Continue search")) {
                 guard !busy, self.active == active, self.page?.nextCursor == cursor else { return }
                 load(active, cursor: cursor)
             }
-            .padding(.top, 4).accessibilityIdentifier("workspace.more-search")
+            .buttonStyle(PageButtonStyle(inset: 16)).padding(.horizontal, 12).padding(.vertical, 4).accessibilityIdentifier("workspace.more-search")
         }
         if !page.complete {
-            Text(ui("\(page.coverage.sources) sources checked. This is not a complete search."))
-                .font(.system(size: labelSize * 12 / 13)).frame(minHeight: 18)
-                .padding(.horizontal, 12).padding(.top, 10).accessibilityIdentifier("workspace.search-progress")
+            note(ui("\(page.coverage.sources) sources checked. This is not a complete search."), id: "search-progress")
         }
+    }
+
+    private func note(_ text: String, id: String, color: Color = Theme.workspaceSecondary) -> some View {
+        Text(verbatim: text).pageText(12, 18).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, id == "search-error" ? 10 : 0).padding(.bottom, id == "search-partial" && page?.nextCursor != nil ? 10 : 0)
+            .accessibilityIdentifier("workspace.\(id)")
     }
 
     private var marked: Bool {
@@ -228,7 +240,8 @@ struct WorkspaceSearchView: View {
     }
 
     private func sourcesChanged() {
-        guard active != nil else { return }
+        // A file that is open reads itself again.
+        guard active != nil, file?.shows != false else { return }
         cancel()
         problem = ui("Sources changed. Search again to see current results.")
         file = nil
@@ -285,7 +298,7 @@ struct WorkspaceSearchView: View {
                 pending = nil
                 if let path = target.path, target.kind == "file" {
                     focused = false
-                    file = FileResult(id: hit.id, path: path, original: target)
+                    file = FileResult(hit: hit, path: path, original: target)
                 } else if let chat = target.conversationId {
                     guard (session.index?.main == chat) == (hit.source?.mainChat == true) else { throw WorkspaceClient.Issue.incompatible }
                     let next: WorkspaceSession.Selection = chat == session.index?.main ? .main : .side(chat)
@@ -321,15 +334,6 @@ struct WorkspaceSearchView: View {
     }
 }
 
-private struct SearchButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.callout.weight(.medium)).foregroundStyle(Theme.text)
-            .padding(.horizontal, 16).frame(minHeight: 44)
-            .background(Theme.surface, in: Capsule()).contentShape(Capsule())
-            .opacity(configuration.isPressed ? 0.62 : 1)
-    }
-}
-
 private extension WorkspaceClient.Search.Coverage.Problem {
     func label(_ ui: WorkspaceStrings) -> String {
         switch code {
@@ -348,8 +352,6 @@ private struct SearchRow: View {
     let selected: Bool
     let choose: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .callout) private var titleSize: CGFloat = 14
-    @ScaledMetric(relativeTo: .caption) private var detailSize: CGFloat = 12
     @State private var hovered = false
 
     private var title: String {
@@ -374,18 +376,14 @@ private struct SearchRow: View {
     var body: some View {
         Button(action: choose) {
             HStack(spacing: 8) {
-                TabGlyph(key: hit.kind == "file" ? "file" : "chat").stroke(style: .navigation(16))
-                    .frame(width: 16, height: 16).frame(width: 32, height: 32)
-                    .foregroundStyle(Theme.text).background(Theme.surface, in: Circle()).accessibilityHidden(true)
+                GlyphIcon(hit.kind == "file" ? "file" : "chat", size: 16).foregroundStyle(Theme.text)
+                    .frame(width: 32, height: 32).background(Theme.surface, in: Circle())
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: title).font(.system(size: titleSize, weight: .medium)).foregroundStyle(Theme.text)
-                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1).frame(minHeight: 20)
-                    if let path = hit.source?.path {
-                        Text(verbatim: path).lineLimit(typeSize.isAccessibilitySize ? 3 : 1).truncationMode(.middle).frame(minHeight: 17)
-                    }
-                    if let detail { detail.lineLimit(typeSize.isAccessibilitySize ? 4 : 2).frame(minHeight: 17) }
+                    Text(verbatim: title).pageText(14, 20, .medium).foregroundStyle(Theme.text).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    if let path = hit.source?.path { Text(verbatim: path).pageText(12, 17).lineLimit(typeSize.isAccessibilitySize ? 3 : 1) }
+                    if let detail { detail.pageText(12, 17).lineLimit(typeSize.isAccessibilitySize ? 4 : 2) }
                 }
-                .font(.system(size: detailSize)).foregroundStyle(Theme.workspaceSecondary).multilineTextAlignment(.leading)
+                .foregroundStyle(Theme.workspaceSecondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(6).frame(minHeight: 48).contentShape(Rectangle())
@@ -580,56 +578,123 @@ private struct WorkspaceSearchDocument: View {
     @Environment(\.workspaceStrings) private var ui
     let client: WorkspaceClient
     let session: WorkspaceSession
-    let id: String
+    let hit: WorkspaceClient.Search.Hit
     let path: String
     let original: WorkspaceClient.Target
-    @Environment(\.dismiss) private var dismiss
-    @ScaledMetric(relativeTo: .headline) private var titleSize: CGFloat = 15
+    let close: () -> Void
+    let searchAgain: () -> Void
+    private struct Failure { let text: String; let stale: Bool }
+    @State private var latest: WorkspaceClient.Target?
+    @State private var failure: Failure?
+    @State private var reading = false
+    @State private var retry = 0
+
+    private var name: String { (path as NSString).lastPathComponent }
+    private var target: WorkspaceClient.Target { latest ?? original }
+    #if os(macOS)
+    private let windowButtons: CGFloat = 78
+    #else
+    private let windowButtons: CGFloat = 0
+    #endif
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                SearchFileAction(title: ui("Close"), glyph: "close", id: "search-file-close") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Text(verbatim: (path as NSString).lastPathComponent).font(.system(size: titleSize, weight: .semibold))
-                    .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center).frame(maxWidth: .infinity)
-                WorkspaceSearchDownload(client: client, session: session, id: id, name: (path as NSString).lastPathComponent)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                SearchFileAction(title: ui("Close"), glyph: "close", id: "search-file-close", action: close).keyboardShortcut(.cancelAction)
+                    .padding(.leading, windowButtons)
+                Spacer(minLength: 0)
+                WorkspaceSearchDownload(client: client, session: session, id: hit.id, name: name)
             }
-            .padding(.horizontal, 12)
-            if let text = original.text {
-                Text(ui("Original file text · read-only")).font(.callout).foregroundStyle(Theme.workspaceSecondary)
-                    .padding(.horizontal, 20)
-                OriginalText(text: text, match: original.range)
-                    .background(Color(light: 0xF8F8F8, dark: 0x1C1C1E))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.outline, lineWidth: 1).allowsHitTesting(false) }
-                    .searchOutline(original.range != nil)
-                    .padding(.horizontal, 20)
-            } else {
-                Text(ui("Text preview is unavailable for this format or size. The original file is retained."))
-                    .padding(.horizontal, 20).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay { Text(verbatim: name).pageText(15, 20, .semibold).lineLimit(1).truncationMode(.middle).padding(.horizontal, windowButtons + 56).help(path) }
+            .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 20)
+            Group {
+                if let failure {
+                    Text(verbatim: failure.text).pageText(14, 21).foregroundStyle(Theme.dialogProblem).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("workspace.search-file-problem")
+                    Button(failure.stale ? ui("Search again") : ui("Try again")) { if failure.stale { searchAgain() } else { retry += 1 } }.buttonStyle(PageButtonStyle(inset: 16))
+                        .padding(.top, 8).accessibilityIdentifier("workspace.search-file-retry")
+                } else if reading {
+                    Text(ui("Searching…")).pageText(12, 18).foregroundStyle(Theme.workspaceSecondary)
+                } else {
+                    Text(ui("Original file text · read-only")).pageText(15, 21).foregroundStyle(Theme.workspaceSecondary)
+                    if let text = target.text {
+                        let marked = target.range != nil
+                        OriginalText(text: text, match: target.range).id(text)
+                            .background(Color(light: 0xF8F8F8, dark: 0x1C1C1E)).clipShape(RoundedRectangle(cornerRadius: marked ? 5 : 12))
+                            .overlay { RoundedRectangle(cornerRadius: marked ? 5 : 12).strokeBorder(Color(light: 0xE6E6E6, dark: 0x343435)).allowsHitTesting(false) }
+                            .searchOutline(marked).frame(maxWidth: 760).frame(maxWidth: .infinity)
+                    } else {
+                        Text(ui("Text preview is unavailable for this format or size. The original file is retained.")).pageText(15, 21).foregroundStyle(Theme.workspaceSecondary)
+                            .padding(.top, 15).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.search-file-unsupported")
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+        .padding(.bottom, 20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color.workspaceBackground.ignoresSafeArea())
+        .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal).accessibilityIdentifier("workspace.search-file")
+        .task(id: "\(session.searchRevision)-\(retry)") { await read() }
+    }
+
+    /// What is open follows its file; the first text came with the result.
+    private func read() async {
+        guard revision != session.searchRevision || retry > 0 else { return }
+        reading = true
+        failure = nil
+        defer { reading = false }
+        do {
+            try await Task.sleep(for: .milliseconds(80))
+            let next = try await client.searchTarget(hit)
+            guard !Task.isCancelled, session.uses(client) else { return }
+            guard next.kind == "file", next.path == path else { throw WorkspaceClient.Issue.incompatible }
+            latest = next
+        } catch {
+            guard !Task.isCancelled else { return }
+            session.accessFailed(error, from: client)
+            let status = (error as? ComputerAPI.Failure)?.status
+            failure = switch status {
+            case 409: Failure(text: ui("Sources changed. Search again to see current results."), stale: true)
+            case 404: Failure(text: ui("This search result is no longer available. Search again to read the current source."), stale: true)
+            default: Failure(text: ui.unread(error), stale: false)
             }
         }
-        .padding(.top, 8).padding(.bottom, 20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color.workspaceBackground)
-        #if os(macOS)
-        .frame(width: 608, height: 484)
-        #endif
+    }
+    @State private var revision: Int
+
+    init(client: WorkspaceClient, session: WorkspaceSession, hit: WorkspaceClient.Search.Hit, path: String, original: WorkspaceClient.Target,
+         close: @escaping () -> Void, searchAgain: @escaping () -> Void) {
+        self.client = client
+        self.session = session
+        self.hit = hit
+        self.path = path
+        self.original = original
+        self.close = close
+        self.searchAgain = searchAgain
+        _revision = State(initialValue: session.searchRevision)
     }
 }
 
 private struct OriginalText {
+    /// 13 points on lines of 20: what lifts the letters is taken off the line again.
+    static let lines: [NSAttributedString.Key: Any] = {
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = 22
+        style.maximumLineHeight = 22
+        return [.paragraphStyle: style, .baselineOffset: 2]
+    }()
     let text: String
     let match: WorkspaceClient.Search.Match?
     private var range: NSRange? { match?.range(in: text).map { NSRange($0, in: text) } }
+    /// The end of the last line doesn't begin another.
+    private var shown: String { text.last?.isNewline == true ? String(text.dropLast()) : text }
 
     private func fittedSize(_ proposal: ProposedViewSize, content: NSAttributedString) -> CGSize? {
         guard let width = proposal.width, let height = proposal.height, width > 32, height > 0,
               width.isFinite, height.isFinite, content.length <= 8192 else { return nil }
-        let bounds = content.boundingRect(with: CGSize(width: width - 32, height: height),
+        let bounds = content.boundingRect(with: CGSize(width: width - 34, height: height),
                                           options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        return CGSize(width: width, height: min(height, max(54, ceil(bounds.height) + 36)))
+        return CGSize(width: width, height: min(height, max(54, ceil(bounds.height) + 34)))
     }
 }
 
@@ -643,10 +708,10 @@ extension OriginalText: UIViewRepresentable {
         view.isEditable = false
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
-        view.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        view.textContainerInset = UIEdgeInsets(top: 17, left: 17, bottom: 17, right: 17)
         view.textContainer.lineFragmentPadding = 0
         view.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
-        view.text = text
+        view.text = shown
         if let range {
             view.textStorage.addAttributes([.backgroundColor: UIColor(Theme.searchMark), .foregroundColor: UIColor(Theme.searchInk)], range: range)
             DispatchQueue.main.async { view.scrollRangeToVisible(range) }
@@ -668,10 +733,11 @@ extension OriginalText: NSViewRepresentable {
         view.isEditable = false
         scroll.drawsBackground = false
         view.drawsBackground = false
-        view.textContainerInset = NSSize(width: 16, height: 16)
+        view.textContainerInset = NSSize(width: 17, height: 17)
         view.textContainer?.lineFragmentPadding = 0
         view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        view.string = text
+        view.string = shown
+        view.textStorage?.addAttributes(Self.lines, range: NSRange(location: 0, length: view.textStorage?.length ?? 0))
         if let range {
             view.textStorage?.addAttributes([.backgroundColor: NSColor(Theme.searchMark), .foregroundColor: NSColor(Theme.searchInk)], range: range)
             DispatchQueue.main.async { view.scrollRangeToVisible(range) }

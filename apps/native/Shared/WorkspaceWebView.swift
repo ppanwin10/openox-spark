@@ -96,6 +96,13 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     var renewed: (URL) -> Void = { _ in }
     private let start: NavigationRequest?
     private let isPopup: Bool
+    #if os(macOS)
+    /// Decision 0313: this is the page inside the app's own window; what it says is for that window alone.
+    weak var inside: WorkspaceInside?
+    private var within: Bool { inside != nil }
+    #else
+    private let within = false
+    #endif
     private var handled: UUID?
     private weak var webView: WKWebView?
     weak var paint: WorkspacePaint?
@@ -133,14 +140,18 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = true
         #endif
-        configuration.userContentController.addUserScript(WKUserScript(source: bridgeScript(leave: Self.offersLeave(host), opening: opening),
-                                                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        #if os(macOS)
+        let bridge = inside?.script(handler: Self.bridgeName, version: Self.version) ?? bridgeScript(leave: Self.offersLeave(host), opening: opening)
+        #else
+        let bridge = bridgeScript(leave: Self.offersLeave(host), opening: opening)
+        #endif
+        configuration.userContentController.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         #if os(iOS)
         // Decision 0085: an away chat's page is on the app's scheme too.
         if host.kind == .thisIPhone || host.kind == .away { configuration.setURLSchemeHandler(PhoneScheme.shared, forURLScheme: PhoneCore.scheme) }
         let view = WKWebView(frame: .zero, configuration: configuration)
         #else
-        let view = AppModel.nativeHostSwitch ? HostShortcutWebView(frame: .zero, configuration: configuration)
+        let view = AppModel.nativeHostSwitch && !within ? HostShortcutWebView(frame: .zero, configuration: configuration)
             : WKWebView(frame: .zero, configuration: configuration)
         #endif
         #if DEBUG && os(macOS)
@@ -184,6 +195,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         if !isPopup {
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
             view.configuration.userContentController.add(WeakScriptHandler(self), name: Self.bridgeName)
+        }
+        if !isPopup, !within {
             let probe = NativeProbe(host: host, offersSignOut: offersSignOut)
             self.probe = probe
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
@@ -242,7 +255,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #endif
         webView = view
         // Decision 0085: the away chat shows over its computer's workspace, which stays the app's page.
-        if !isPopup, host.kind != .away { model.webView = view }
+        if !isPopup, !within, host.kind != .away { model.webView = view }
         #if os(iOS)
         if host.kind == .away { AwayCenter.shared.coverPage = .init(view) }
         #endif
@@ -268,7 +281,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             cancelSpeech = nil
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.speechName, contentWorld: .page)
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeKept.handlerName, contentWorld: .page)
-            if let viewer = model.keptViewer, viewer.hostID == host.id { viewer.close(.closed) }
+            if !within, let viewer = model.keptViewer, viewer.hostID == host.id { viewer.close(.closed) }
         }
         #if os(iOS)
         view.configuration.userContentController.removeScriptMessageHandler(forName: NativeFiles.handlerName, contentWorld: .page)
@@ -350,7 +363,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
 
     // A page that leaves or reloads takes its full-screen control with it, and on a Mac its request not to zoom.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        guard !isPopup else { return }
+        guard !isPopup, !within else { return }
         paint?.replaced(webView)
         model.fullControl = false; model.edgeToEdge = false
         #if os(iOS)
@@ -372,7 +385,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { navigationFailed(navigation, error) }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard !isPopup, !offline, host.kind != .thisIPhone, let url = webView.url, owns(url) else { return }
+        guard !isPopup, !within, !offline, host.kind != .thisIPhone, let url = webView.url, owns(url) else { return }
         // Decision 0105 (1c): not for the saved page itself; the check that runs alongside it brings it up to date once the Host answers.
         if opening, navigation === savedNavigation { return }
         // Decision 0081: after a live load, the Host's one-file page is kept up to date for opening without it.
@@ -410,6 +423,9 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         cancelSpeech?()
+        #if os(macOS)
+        if let inside { inside.lost(); return }
+        #endif
         if paint != nil, !isPopup { lost(webView); return }
         Log.workspace.error("web content process ended host=\(self.host.address, privacy: .public); reloading")
         // A reload asks the Host for its page (as the saved page's does, decision 0105 1c); while offline, the saved page opens again.
@@ -545,6 +561,9 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, owns(message.frameInfo.securityOrigin),
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
+        #if os(macOS)
+        if let inside { inside.receive(action, body); return }
+        #endif
         if action == "hosts" { model.sheet = .hosts }
         if action == "native-preview", !isPopup, !offline || AppModel.nativeSavedChat && host.kind == .remote, model.webView === message.webView,
            model.previewHost?.id == host.id, model.webView?.microphoneCaptureState == WKMediaCaptureState.none {
@@ -689,7 +708,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
           const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(Self.bridgeName);
           if (!handler) return;
           const shell = Object.freeze({ platform: "\(platform)", version: "\(Self.version)", opening: \(opening), showHosts() { handler.postMessage({ action: "hosts" }); },
-            \(AppModel.nativeWorkspace ? "previewWorkspace() { handler.postMessage({ action: 'native-preview' }); }," : "")
+            \(AppModel.nativeWorkspace && !AppModel.nativeOnly ? "previewWorkspace() { handler.postMessage({ action: 'native-preview' }); }," : "")
             \(AppModel.nativeWorkspaceLanguage && !isPopup && (host.kind == .remote || host.kind == .thisMac) ? "workspaceLanguage: true," : "")
             \(AppModel.nativeHostSwitch && !isPopup && (host.kind == .remote || host.kind == .thisMac) ? "hostSwitch: true," : "")
             \(offersSignOut ? "signOutReady() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage('sign-out-ready'); }," : "")

@@ -9,6 +9,21 @@ enum Quiet {
 
     static func sheet(on window: NSWindow) -> NSWindow? { kept[ObjectIdentifier(window)]?.sheet }
 
+    static func center(_ id: String, in window: NSWindow) -> CGPoint? {
+        guard let content = window.contentView else { return nil }
+        content.layoutSubtreeIfNeeded()
+        func value(_ node: NSObject, _ key: String) -> Any? { node.responds(to: NSSelectorFromString(key)) ? node.value(forKey: key) : nil }
+        var nodes: [Any] = [content]
+        while let node = nodes.popLast() as? NSObject {
+            if value(node, "accessibilityIdentifier") as? String == id, let frame = value(node, "accessibilityFrame") as? NSRect, !frame.isEmpty {
+                let box = window.convertFromScreen(frame)
+                return CGPoint(x: box.midX, y: box.midY)
+            }
+            nodes.append(contentsOf: value(node, "accessibilityChildren") as? [Any] ?? [])
+        }
+        return nil
+    }
+
     private static func replace(_ type: AnyClass, _ name: String, _ block: Any) {
         guard let method = class_getInstanceMethod(type, NSSelectorFromString(name)) else { fatalError("no \(name)") }
         method_setImplementation(method, imp_implementationWithBlock(block))

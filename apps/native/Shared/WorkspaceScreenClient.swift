@@ -93,7 +93,8 @@ nonisolated struct WorkspaceScreenClient: Sendable {
         }
     }
 
-    enum Event: Sendable { case status(Status), frame(Frame), handBack, end }
+    enum Ending: String, Decodable, Sendable { case stopped, off, revoked, bridge }
+    enum Event: Sendable { case status(Status), frame(Frame), handBack, end(Ending?) }
 
     struct Point: Encodable, Equatable, Sendable {
         let x, y: Double
@@ -228,7 +229,9 @@ nonisolated struct WorkspaceScreenClient: Sendable {
                 event = .status(state)
             case "frame": event = .frame(try Frame(data))
             case "control": event = .handBack
-            case "end": event = .end
+            case "end":
+                struct End: Decodable { let reason: Ending? }
+                event = .end(try? JSONDecoder().decode(End.self, from: data).reason)
             default: return true
             }
             try Task.checkCancellation()

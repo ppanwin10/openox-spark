@@ -8,8 +8,8 @@ import WebKit
 struct StepsAndQuotes {
     struct Input: Decodable {
         let origin: URL
-        let cookie, latestRelease: String
-        let first, chat: Int
+        let cookie: String
+        let chat: Int
         let shots: String?
     }
     struct Facts: Encodable {
@@ -22,6 +22,7 @@ struct StepsAndQuotes {
     struct Failure: Error { let line: Int }
 
     static func main() async {
+        Quiet.begin()
         do {
             let facts = try await run(JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile()))
             print(String(decoding: try JSONEncoder().encode(facts), as: UTF8.self))
@@ -47,6 +48,8 @@ struct StepsAndQuotes {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.setContentSize(size)
             let content = NSHostingView(rootView: view.environment(app).environment(\.scenePhase, .active).tint(Theme.accent))
+            // The window keeps the size it was given; the view alone would have it as high as its words are where there is no width.
+            content.sizingOptions = []
             window.contentView = content
             return content
         }
@@ -82,16 +85,8 @@ struct StepsAndQuotes {
             }
         }
         _ = mount(RootView(), in: window, size: NSSize(width: 1100, height: 900))
-        try await until { app.webView?.url?.host == input.origin.host && app.webView?.isLoading == false }
-        guard let page = app.webView, let link = URL(string: "#/c/\(input.first)", relativeTo: host.home)?.absoluteURL else { throw Failure(line: #line) }
-        _ = try await page.callAsyncJavaScript("""
-            localStorage.setItem('ox.onboarded', '1'); localStorage.setItem('ox.whatsNew', release); localStorage.setItem('ox.fullCopy', 'no')
-            """, arguments: ["release": input.latestRelease], in: nil, contentWorld: .page)
-        // The welcome may stand on the page already, and then it rightly doesn't let go. Now that it has been seen, the page starts again.
-        _ = try? await page.evaluateJavaScript("window.before = true; location.hash = '#\(link.fragment ?? "")'; location.reload(); null")
-        try await until { (try? await page.evaluateJavaScript("!window.before && !!window.openoxReleaseWorkspace && !!document.querySelector('.message-part')")) as? Bool == true }
-        try await until { await app.chooseNativeMain(true); return app.usesNativeMain }
-        try await until { app.webView == nil && app.mainWorkspace?.index != nil && app.mainWorkspace?.loading == false }
+        try await until { app.mainWorkspace?.index != nil && app.mainWorkspace?.loading == false }
+        guard app.usesNativeMain, app.webView == nil else { throw Failure(line: #line) }
         guard let session = app.mainWorkspace else { throw Failure(line: #line) }
         session.select(.side(input.chat))
         try await until { session.chat?.summary.id == input.chat && session.chat?.busy == false }

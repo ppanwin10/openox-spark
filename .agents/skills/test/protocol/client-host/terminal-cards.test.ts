@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { fixture, latestRelease, shot, shots, type Fixture } from "./fixtures/model-browser";
+import { fixture, shot, shots, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, textOf, useModel, view, type Model } from "./fixtures/held-model";
 import { ask, lastUser, macApp, parsed, say, sinceUser, turn, words, type Step } from "./fixtures/agent-turns";
 import { finish, looks, run, start } from "./fixtures/looks";
@@ -980,13 +980,11 @@ test.if(process.platform === "darwin")("TRC-11, HLT-15 the Mac's own card, which
     const app = await macWorkspaceCaller(work, "workspace-card");
     process.env.OX_TEST_HEALTH_WORTH = "1000";
     await fixture(async f => {
-      const model = await useModel(f), first = await newChat(f), chat = await newChat(f), mac = await shell(f), line = "rm -rf ~/work/logs/Game-abc";
+      const model = await useModel(f), chat = await newChat(f), mac = await shell(f), line = "rm -rf ~/work/logs/Game-abc";
       await f.host.profile.mainConversation({ createWith: f.host.defaultModel()! });
-      await f.json(`/api/conversations/${first}/messages`, "POST", { text: "Hello" });
-      expect((await f.until(() => view(f, first), value => !value.busy)).busy).toBe(false);
       await writeFile(join(work, "launch.json"), JSON.stringify({ dataDirectory: join(work, "data"), port: Number(new URL(f.origin).port), name: "This Mac", environment: {} }));
       const run = Bun.spawn([app, "-OpenOxAutomation", "YES", "-EphemeralWorkspace", "YES", "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO"],
-        { cwd: work, stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.mac, latestRelease, first, chat, command: line, shots })]), stdout: "pipe", stderr: "inherit", timeout: 150_000 });
+        { cwd: work, stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.mac, chat, command: line, shots })]), stdout: "pipe", stderr: "inherit", timeout: 150_000 });
       const said = new Response(run.stdout).text();
       expect(await Promise.race([run.exited, (async () => { while (!existsSync(join(work, "ready"))) await Bun.sleep(100); return "ready"; })()])).toBe("ready");
       // The view's own answer lets the line run, so nothing is left to answer here.

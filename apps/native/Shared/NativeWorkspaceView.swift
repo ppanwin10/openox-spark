@@ -16,7 +16,7 @@ extension View {
 
 struct NativeWorkspaceView: View {
     @Environment(\.workspaceStrings) private var ui
-    var main: (session: WorkspaceSession, returnToFull: () -> Void)?
+    var main: (session: WorkspaceSession, returnToFull: (() -> Void)?)?
     #if os(iOS)
     let systemScheme: ColorScheme
     #endif
@@ -59,7 +59,6 @@ private struct WorkspaceScreen: View {
     }
 
     @Bindable var session: WorkspaceSession
-    @State private var goalHandoff: WorkspaceClient.TrackedGoal?
     var returnToFull: (() -> Void)?
     @State private var sheet: Sheet?
     @State private var searching = false
@@ -72,6 +71,7 @@ private struct WorkspaceScreen: View {
     @State private var keyboardVisible = false
     #else
     @State private var railHelp: WorkspaceRailHelp?
+    @State private var welcoming = false
     @State private var railHint: String?
     #endif
     @State private var drawerOpen = false
@@ -79,6 +79,7 @@ private struct WorkspaceScreen: View {
     @State private var hideList = false
     /// As high as the header has been: a status that comes and goes under the name moves no message.
     @State private var headerRoom: CGFloat = 92
+    @State private var headerHeight: CGFloat = 92
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -93,24 +94,34 @@ private struct WorkspaceScreen: View {
                     let library = session.librarySection
                     #if os(macOS)
                     let desktop = index.richPages && index.desktopShell && geometry.size.width >= 768
+                    let bench = desktop ? session.workbench : nil
                     let rule = Theme.desktopRule.frame(width: 1).allowsHitTesting(false)
-                    let column = desktop && session.page == nil
+                    let column = desktop && session.page == nil && bench == nil
                     let reviewingSide = session.sideEditor?.modal == false
                     let showList = geometry.size.width >= 1024 && (!hideList || column && reviewingSide)
-                    let libraryColumn = desktop && library != nil && geometry.size.width >= 1024
-                    let libraryLayout: WorkspaceLibraryView.Layout = libraryColumn ? (showList ? .sidebar : .collapsed) :
+                    let libraryColumn = desktop && bench == nil && library != nil && geometry.size.width >= 1024
+                    let libraryLayout: WorkspaceLibraryView.Layout = bench != nil ? .workbench : libraryColumn ? (showList ? .sidebar : .collapsed) :
                         (desktop ? .compactDesktop : .compact)
-                    let canOverlay = desktop && (!column || geometry.size.width < 1024) && (!libraryColumn || reviewingSide)
+                    let canOverlay = desktop && bench == nil && (!column || geometry.size.width < 1024) && (!libraryColumn || reviewingSide)
                     let overlaid = canOverlay && (drawerOpen || reviewingSide)
-                    let commandsCovered = searching || session.settingsPresented || sheet != nil || selecting != nil || railHelp != nil || reviewingSide || AppModel.shared.sheet != nil
-                    let showPanel = panel && geometry.size.width >= 1080
+                    let commandsCovered = searching || session.settingsPresented || session.skillsPresented || sheet != nil || selecting != nil || railHelp != nil || reviewingSide || session.coding.panel != nil || AppModel.shared.sheet != nil || !session.viewed.isEmpty
+                    let showPanel = panel && bench == nil && geometry.size.width >= 1080
                     #else
+                    let bench: WorkspaceClient.Page? = nil
                     let showList = false
                     let showPanel = false
                     let libraryLayout = WorkspaceLibraryView.Layout.compact
                     #endif
                     HStack(spacing: 0) {
                         #if os(macOS)
+                        if bench != nil {
+                            WorkspaceChat(session: session, narrow: true, top: 64, desktop: desktop, beside: true, covered: commandsCovered,
+                                          chooseModel: chooseModel, pressed: $pressed, selecting: $selecting)
+                                .overlay(alignment: .topLeading) { WorkspaceWindowHandle().frame(width: 290, height: 40) }
+                                .overlay(alignment: .topTrailing) { WorkspaceWorkbenchClose(session: session).padding(.top, 10).padding(.trailing, 15) }
+                                .overlay(alignment: .trailing) { rule }
+                                .frame(width: 364)
+                        } else {
                         WorkspaceRail(session: session, client: client, index: index, desktop: desktop, hint: $railHint,
                                       available: { !searching && !drawerOpen && sheet == nil && railHelp == nil && selecting == nil },
                                       agent: { openRailAgent(width: geometry.size.width) },
@@ -129,24 +140,55 @@ private struct WorkspaceScreen: View {
                                 .frame(width: 238)
                             Divider()
                         }
+                        }
                         #endif
                         // Decision 0305: over a chat the header floats, and takes nothing from the messages.
-                        let floats = session.page == nil && index.richPages
+                        let floats = session.page == nil && index.richPages && bench == nil
+                        #if os(macOS)
+                        // A page scrolls up under its button, to the top of the window; the Library below its own header.
+                        let over = desktop && session.page != nil && library == nil
+                        let under = desktop && !floats && library != nil
+                        #else
+                        let under = false
+                        #endif
                         VStack(spacing: 0) {
-                            if !floats && library != nil {
+                            if under {
+                                EmptyView()
+                            } else if bench != nil {
+                                chatHeader(index, width: geometry.size.width, list: false, panel: false, library: true, alone: true).padding(.top, -2).frame(height: 92, alignment: .top)
+                            } else if !floats && library != nil {
                                 chatHeader(index, width: geometry.size.width, list: showList, panel: showPanel, library: true)
                             } else if !floats {
+                                #if os(macOS)
+                                if desktop && !over { chatHeader(index, width: geometry.size.width, list: showList, panel: showPanel, library: true) }
+                                else if !desktop { header(index, width: geometry.size.width) }
+                                #else
                                 header(index, width: geometry.size.width)
+                                #endif
                             }
-                            if let page = session.page {
-                                WorkspaceCollectionView(page: page, client: client, session: session, index: index, libraryLayout: libraryLayout)
-                                    .id(page)
+                            if let page = session.page ?? bench {
+                                WorkspaceCollectionView(page: page, client: client, session: session, index: index, libraryLayout: libraryLayout) {
+                                    #if os(macOS)
+                                    openRailAgent(width: geometry.size.width)
+                                    #else
+                                    sheet = .agent
+                                    #endif
+                                }
+                                .id(page).environment(\.pageRoom, under ? bench == nil ? 52 : 92 : 0)
+                                #if os(macOS)
+                                .safeAreaInset(edge: .top, spacing: 0) {
+                                    if over { chatHeader(index, width: geometry.size.width, list: showList, panel: showPanel, library: true, over: true) }
+                                }
+                                #endif
+                                .overlay(alignment: .bottom) {
+                                    if !drawerOpen { WorkspaceGoneNote(session: session).padding(.bottom, 12) }
+                                }
                             } else {
                                 #if os(iOS)
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, top: floats ? headerRoom : 0, covered: searching || session.settingsPresented || sheet != nil || selecting != nil || drawerOpen,
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, top: floats ? headerRoom : 0, below: floats ? headerHeight - (session.chat?.presence(in: index, ui: ui) == nil ? 12 : 0) : 0, window: geometry.size.width, covered: searching || session.settingsPresented || session.skillsPresented || sheet != nil || selecting != nil || drawerOpen,
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting, plus: $plus)
                                 #else
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, top: floats ? headerRoom : 0, desktop: desktop,
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, top: floats ? headerRoom : 0, below: floats ? headerHeight - (session.chat?.presence(in: index, ui: ui) == nil ? 12 : 0) : 0, window: geometry.size.width, desktop: desktop,
                                               covered: commandsCovered || overlaid,
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting)
                                 #endif
@@ -160,8 +202,8 @@ private struct WorkspaceScreen: View {
                         }
                         .overlay(alignment: .top) {
                             if floats {
-                                chatHeader(index, width: geometry.size.width, list: showList, panel: showPanel)
-                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerRoom = max(headerRoom, $0) }
+                                chatHeader(index, width: geometry.size.width, list: showList, panel: showPanel, alone: session.workbench != nil)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerRoom = max(headerRoom, $0); headerHeight = $0 }
                                     #if os(iOS)
                                     .background(alignment: .top) {
                                         LinearGradient(stops: [.init(color: .workspaceBackground, location: 0), .init(color: .workspaceBackground.opacity(0.85), location: 0.75),
@@ -169,11 +211,17 @@ private struct WorkspaceScreen: View {
                                             .frame(height: 10).ignoresSafeArea(edges: .top).allowsHitTesting(false)
                                     }
                                     #endif
+                                    .overlay(alignment: .topTrailing) {
+                                        if session.workbench != nil { WorkspaceWorkbenchClose(session: session, ringed: true).padding(.top, 10).padding(.trailing, 14) }
+                                    }
+                            } else if under {
+                                chatHeader(index, width: geometry.size.width, list: bench == nil && showList, panel: bench == nil && showPanel, library: true, alone: bench != nil)
+                                    .padding(.top, bench == nil ? 0 : -2)
                             }
                         }
                         .onChange(of: textSize) { _, _ in headerRoom = 92 }
                         #if os(macOS)
-                        if showPanel && session.page == nil {
+                        if showPanel && session.page == nil && bench == nil {
                             if !desktop { Divider() }
                             WorkspaceAgentPanel(client: client, index: index, session: session, docked: true) { panel = false }
                                 .frame(width: 359)
@@ -195,9 +243,12 @@ private struct WorkspaceScreen: View {
                         railHint = nil
                         return .handled
                     }
-                    .sheet(item: $railHelp) { item in WorkspaceRailHelpView(item: item) }
+                    .sheet(item: $railHelp) { item in WorkspaceRailHelpView(item: item, accent: session.palette) }
+                    .task { welcoming = WorkspaceWelcome.due(index) }
+                    .sheet(isPresented: $welcoming) { WorkspaceWelcome(computer: session.host.name, accent: session.palette) { welcoming = false } }
                     #endif
                     .workspaceHints(reduced: reduced)
+                    .modifier(WorkspaceCodingPanel(session: session))
                     #if os(iOS)
                     .modifier(WorkspaceDrawerLayer(session: session, index: index, width: geometry.size.width, open: $drawerOpen,
                                                    available: !searching && sheet == nil && selecting == nil && plus == nil && pressed == nil,
@@ -216,6 +267,11 @@ private struct WorkspaceScreen: View {
                     .sensoryFeedback(.impact(weight: .medium), trigger: pressed?.id) { _, next in next != nil }
                     .onChange(of: geometry.size.width) { _, _ in pressed = nil }
                     .onChange(of: scenePhase) { _, next in if next != .active { plus = nil; pressed = nil } }
+                    #endif
+                    #if os(macOS)
+                    .disabled(session.insidePath != nil && session.inside.ready)
+                    .overlay { if session.insidePath != nil { WorkspaceInsideView(session: session) } }
+                    .onChange(of: session.wantsSearch) { _, _ in openSearch() }
                     #endif
                     .disabled(searching)
                     .allowsHitTesting(!searching)
@@ -241,7 +297,7 @@ private struct WorkspaceScreen: View {
                             WorkspaceAgentPanel(client: client, index: index, session: session) { sheet = nil }
                                 .workspaceHints(reduced: reduced)
                                 #if os(macOS)
-                                .frame(width: 380, height: 500)
+                                .frame(width: 359, height: max(320, min(720, geometry.size.height - 48)))
                                 #endif
                         } else {
                             WorkspaceChatList(session: session, index: index, modal: true) { request in
@@ -264,7 +320,9 @@ private struct WorkspaceScreen: View {
                                 .transition(reduced ? .identity : .opacity.animation(.easeOut(duration: 0.16)))
                         }
                     }
+                    .workspaceFiles(session: session, reduced: reduced)
                     #else
+                    .workspaceFiles(session: session, reduced: reduced)
                     .sheet(isPresented: $session.settingsPresented) {
                         WorkspaceSettingsView(client: client, session: session, index: index)
                             .presentationDragIndicator(.visible)
@@ -275,6 +333,9 @@ private struct WorkspaceScreen: View {
                     .onChange(of: index.settingsSections.isEmpty) { _, unavailable in
                         if unavailable { session.settingsPresented = false }
                     }
+                    .skillsSheet(isPresented: $session.skillsPresented, client: client, session: session)
+                    .environment(\.dialogRoom, min(720, geometry.size.height - 48))
+                    .environment(\.workspaceHeight, geometry.size.height)
                 }
             } else if let problem = session.problem {
                 ContentUnavailableView {
@@ -282,17 +343,21 @@ private struct WorkspaceScreen: View {
                 } description: {
                     Text(verbatim: problem)
                 } actions: {
-                    if !session.expired {
-                        Button { session.reload += 1 } label: {
-                            Text(ui("Try Again")).fontWeight(.medium)
+                    if !session.expired || AppModel.nativeOnly {
+                        // Signed out or replaced, the window starts again: on this Mac it signs in by itself.
+                        Button { if session.expired { AppModel.shared.reload() } else { session.reload += 1 } } label: {
+                            Text(session.expired && !session.replaced && AppModel.nativeOnly ? ui("Sign in again") : ui("Try Again")).fontWeight(.medium)
                                 .padding(.horizontal, 16).frame(minHeight: Theme.buttonHeight)
                                 .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule()).contentShape(Rectangle())
                         }
                         .buttonStyle(WorkspacePress()).disabled(session.loading).accessibilityIdentifier("workspace.retry")
                     }
+                    #if os(macOS)
+                    if session.replaced, returnToFull != nil { WorkspaceReopen(session: session) }
+                    #endif
                     if let returnToFull {
                         Button(ui("Open full workspace"), action: returnToFull).accessibilityIdentifier("workspace.full")
-                    } else {
+                    } else if !AppModel.nativeOnly {
                         Button { dismiss() } label: {
                             Text(ui("Done")).frame(minWidth: 64, minHeight: Theme.buttonHeight).contentShape(Rectangle())
                         }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.done")
@@ -303,7 +368,7 @@ private struct WorkspaceScreen: View {
                     .overlay(alignment: .topTrailing) {
                         if let returnToFull {
                             WorkspaceAction(title: ui("Open full workspace"), icon: "arrow.up.forward", id: "full", action: returnToFull).padding(12)
-                        } else {
+                        } else if !AppModel.nativeOnly {
                             WorkspaceAction(title: ui("Done"), icon: "xmark", id: "done") { dismiss() }.padding(12)
                         }
                     }
@@ -351,20 +416,11 @@ private struct WorkspaceScreen: View {
         .sheet(item: $session.generationDecision) { decision in
             WorkspaceGenerationDecision(session: session, decision: decision)
         }
-        .sheet(item: $session.goalReview, onDismiss: {
-            if let goal = goalHandoff {
-                goalHandoff = nil
-                if let client = session.client, session.uses(client), client.chatScope == goal.scope, session.page == .goals {
-                    session.openFull(goal.path)
-                }
-            }
-        }) { review in
-            WorkspaceGoalSheet(review: review, session: session) { goalHandoff = $0; session.goalReview = nil }
-        }
+        .sheet(item: $session.goalReview) { review in WorkspaceGoalSheet(review: review, session: session) }
         .task(id: session.reload) { await session.connect() }
-        .onDisappear { session.settingsPresented = false; session.returnToLatest() }
+        .onDisappear { session.settingsPresented = false; session.skillsPresented = false; session.returnToLatest() }
         .onChange(of: session.offline || session.index == nil) { _, unavailable in
-            if unavailable { drawerOpen = false; searching = false; session.settingsPresented = false }
+            if unavailable { drawerOpen = false; searching = false; session.settingsPresented = false; session.skillsPresented = false }
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
@@ -447,7 +503,7 @@ private struct WorkspaceScreen: View {
 
     #if os(macOS)
     private func openRailAgent(width: CGFloat) {
-        guard session.page != nil, !session.railBlocked else { return }
+        guard session.away, !session.railBlocked else { return }
         session.select(.main)
         if width >= 1080 { panel = true }
         else { sheet = .agent }
@@ -500,8 +556,10 @@ private struct WorkspaceScreen: View {
                     .accessibilityIdentifier("workspace.choose-model")
             }
             WorkspaceRefresh(session: session)
-            Button(ui("Open full workspace")) { session.openFull(session.page?.path ?? session.fullPath) }
-                .accessibilityIdentifier("workspace.full")
+            if !AppModel.nativeOnly {
+                Button(ui("Open full workspace")) { session.openFull(session.page?.path ?? session.fullPath) }
+                    .accessibilityIdentifier("workspace.full")
+            }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 18)).frame(width: Theme.buttonHeight, height: Theme.buttonHeight).contentShape(Circle())
         }
@@ -515,8 +573,8 @@ private struct WorkspaceScreen: View {
         .accessibilityLabel(ui("More")).accessibilityIdentifier("workspace.menu")
     }
 
-    private func chatHeader(_ index: WorkspaceClient.Index, width: CGFloat, list: Bool, panel: Bool, library: Bool = false) -> some View {
-        WorkspaceChatHeader(session: session, index: index, width: width, listVisible: list, panelVisible: panel, floats: !library,
+    private func chatHeader(_ index: WorkspaceClient.Index, width: CGFloat, list: Bool, panel: Bool, library: Bool = false, over: Bool = false, alone: Bool = false) -> some View {
+        WorkspaceChatHeader(session: session, index: index, width: width, listVisible: list, panelVisible: panel, floats: !library || over, alone: alone,
                             chats: { openChats(width: width) },
                             agent: {
                                 if library { session.select(.main) }
@@ -524,8 +582,6 @@ private struct WorkspaceScreen: View {
                             }, talk: { sheet = .talk }) {
             #if os(iOS)
             WorkspaceAction(title: ui("Done"), icon: "xmark", id: "done", size: 44) { dismiss() }
-            #else
-            menu(index).background(library ? .clear : Theme.surface, in: Circle())
             #endif
         }
     }
@@ -700,11 +756,12 @@ struct WorkspaceChatList: View {
                     }
                     .buttonStyle(WorkspacePress()).onHover { hover("search", $0) }
                     .accessibilityIdentifier("workspace.list-search")
-                    if AppModel.nativeHostSwitch {
+                    if AppModel.shared.offersHosts {
                         WorkspaceHostPicker(session: session, close: drawer.close)
                     }
                 }
                 .padding(.bottom, 10)
+                WorkspaceWhereLine(session: session, close: drawer.close)
                 row(.main, ui("Main chat"), id: "main", summary: index.chats.first { $0.id == index.main })
                 HStack(spacing: 4) {
                     Text(ui("Side chats")).font(.system(size: rowSize + 1, weight: .medium))
@@ -818,7 +875,7 @@ struct WorkspaceChatList: View {
             let title = chat.title.isEmpty ? ui("New chat") : chat.title
             if let review = chat.sideActions, review.id == chat.id, chat.visible, chat.mainChat != true, !chat.busy {
                 WorkspaceSideRow(chat: chat, title: title, session: session, modal: modal,
-                                 button: row(.side(chat.id), title, id: "side.\(chat.id)", summary: chat, menu: true),
+                                 button: row(.side(chat.id), title, id: "side.\(chat.id)", summary: chat),
                                  desktop: drawer != nil && !modal)
                     .id(review.revision)
                     .listRowInsets(drawer == nil ? EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8) : EdgeInsets())
@@ -827,11 +884,11 @@ struct WorkspaceChatList: View {
     }
 
     private func row(_ target: WorkspaceSession.Selection, _ label: String, id: String,
-                     summary: WorkspaceClient.Summary? = nil, menu: Bool = false) -> some View {
+                     summary: WorkspaceClient.Summary? = nil) -> some View {
         let current = target == session.selection && (drawer == nil || session.page == nil)
         return Button { choose(target) } label: {
-            HStack(spacing: 8) {
-                if drawer == nil && summary?.favorite == true { Image(systemName: "pin.fill").font(.caption) }
+            HStack(spacing: 0) {
+                if drawer == nil && summary?.favorite == true { Image(systemName: "pin.fill").font(.caption).padding(.trailing, 8) }
                 Text(verbatim: label).lineLimit(typeSize.isAccessibilitySize && (summary?.sideActions != nil || drawer != nil) ? 3 : 1)
                     #if os(macOS)
                     .font(.system(size: drawer == nil ? 14 : rowSize))
@@ -839,21 +896,24 @@ struct WorkspaceChatList: View {
                     .font(drawer == nil ? .body : .callout.weight(.medium))
                     #endif
                 Spacer(minLength: 0)
-                if summary?.busy == true { ProgressView().controlSize(.small) }
+                if summary?.busy == true { ProgressView().controlSize(.small).padding(.leading, 8) }
+                if summary?.review == true {
+                    Text(ui("Review")).pageText(11, 16, .medium).foregroundStyle(Color(light: 0x9A5B00, dark: 0xFFB340)).padding(.horizontal, 7).padding(.vertical, 1)
+                        .background(Color(light: 0xFFEFD6, dark: 0x3F2C0B), in: Capsule()).fixedSize().padding(.leading, 6).accessibilityIdentifier("workspace.chat-review.\(summary?.id ?? 0)")
+                }
                 if drawer != nil && summary?.favorite == true {
-                    Image("NavPin").foregroundStyle(Theme.workspaceSecondary).accessibilityLabel(ui("Pinned"))
+                    GlyphIcon("pin", size: 14).foregroundStyle(Theme.workspaceSecondary).padding(.leading, 6).accessibilityLabel(ui("Pinned"))
                 }
                 if let chat = target == .main ? index.main : summary?.id, let count = session.updateCounts?[chat] {
-                    WorkspaceUnreadCount(count: count)
+                    WorkspaceUnreadCount(count: count).padding(.leading, 8)
                 } else if summary?.unread == true && (drawer != nil || summary?.busy != true) {
-                    let diameter: CGFloat = drawer == nil ? 7 : 8
-                    Circle().fill(drawer == nil ? Theme.accent : Theme.workspaceAccent)
-                        .frame(width: diameter, height: diameter).accessibilityLabel(ui("Unread"))
+                    Circle().fill(session.palette.fill).frame(width: 8, height: 8).padding(.leading, 8).accessibilityLabel(ui("Unread"))
                 }
             }
             #if os(macOS)
             .padding(.leading, drawer == nil ? 12 : 10)
-            .padding(.trailing, drawer == nil ? 12 : menu ? 44 : 10)
+            // Each chat keeps the room of its menu, also while it has none.
+            .padding(.trailing, drawer == nil ? 12 : target != .main && summary != nil ? 44 : 10)
             .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
             .contentShape(Rectangle())
             .background(drawer == nil ? (current ? Theme.surface : .clear) :
@@ -884,8 +944,13 @@ private struct WorkspaceChat: View {
     let narrow: Bool
     /// How much of the top a header floats over: the messages run behind it, and begin clear of it.
     let top: CGFloat
+    /// Where that header ends just now.
+    var below: CGFloat = 0
+    var window: CGFloat = 0
     #if os(macOS)
     let desktop: Bool
+    /// Beside a page, in the column a Space is made in: the message box floats, on one line.
+    var beside = false
     @ScaledMetric(relativeTo: .body) private var messageSize: CGFloat = 15
     @State private var addHovered = false
     @State private var voiceHovered = false
@@ -898,10 +963,18 @@ private struct WorkspaceChat: View {
     @Binding var pressed: WorkspacePressedMessage?
     @Binding var selecting: WorkspacePressedMessage?
     @Environment(\.scenePhase) private var phase
+    /// The end stays in view while more comes in, until the person scrolls up from it.
     @State private var following = true
+    private final class Place {
+        var minY: CGFloat = 0, height: CGFloat = 0
+        /// A card that has just come is still being laid out until then; afterwards the reader's own place in it counts.
+        var settled = ContinuousClock.now
+    }
+    @State private var place = Place()
+    /// Far enough from the end for a button that leads there.
+    @State private var far = false
     @State private var voice: WorkspaceVoiceMode?
     @State private var choosingVoice = false
-    @State private var voiceSettings = false
     @State private var spoken = WorkspaceDictation(dictation: Dictation(engines: .apple))
     private var hears: Bool { WorkspaceRecognition.offered && session.index?.localSpeech == true }
     @State private var fileTarget: WorkspaceSession.Destination?
@@ -929,7 +1002,6 @@ private struct WorkspaceChat: View {
     @FocusState private var editing: Bool
     @State private var resumeEditing: WorkspaceSession.Destination?
     @State private var focusAfterReturn: Int?
-    @State private var reviewWaiting = false
     @State private var reviewingText = false
     @State private var services = WorkspaceServiceMenu()
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -938,27 +1010,27 @@ private struct WorkspaceChat: View {
         #if os(iOS)
         if plus != nil || mediaPicker != nil { return true }
         #else
-        if choosingFiles { return true }
+        if choosingFiles || session.insidePath != nil { return true }
         #endif
         return covered || reviewingText || pressed != nil || session.branchReview != nil || session.rerunReview != nil || update != nil || file != nil || invokedSkill != nil || choosingChatFile ||
-            voice != nil || choosingVoice || voiceSettings || reviewWaiting
+            voice != nil || choosingVoice
     }
 
     private var reviewingDiscussion: Bool {
-        if case .discussion = session.selection { return true }
+        if case .discussion = session.selection { return session.workbench == nil }
         return false
     }
 
     private var composerTask: WorkspaceClient.Chat? {
         guard matchedBox, session.delivery == nil, session.messageEdit == nil, session.pendingRerun == nil,
               session.outbox == nil, let chat = session.chat, chat.summary.id == session.chatID,
-              chat.busy, chat.pendingPrompt == nil, chat.runStartedAt != nil else { return nil }
+              chat.busy else { return nil }
         return chat
     }
 
     private var inlineQueue: Bool {
         #if os(macOS)
-        desktop && session.index?.focusedComposer != true && typeSize < .xxLarge && session.chat?.steerable == true && session.chat?.queued?.count != 5 &&
+        desktop && session.index?.focusedComposer != true && typeSize < .xxLarge && session.chat?.steerable == true &&
             session.delivery == nil && session.outbox == nil
         #else
         false
@@ -967,50 +1039,69 @@ private struct WorkspaceChat: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let problem = session.chatProblem {
-                ContentUnavailableView {
-                    Label(ui("Couldn’t open chat"), systemImage: "exclamationmark.bubble")
-                } description: { Text(ui(problem)) } actions: {
-                    if let source = session.sourceWindow {
-                        WorkspaceSourceBar(reply: source.isReply, latest: leaveSource)
-                    } else {
-                        Button(ui("Try Again")) { session.select(session.selection) }.accessibilityIdentifier("workspace.retry-chat")
-                    }
-                }
-            } else if let chat = session.chat {
-                if let source = session.sourceWindow {
-                    WorkspaceSourceBar(reply: source.isReply, latest: leaveSource).padding(.top, top)
-                }
-                GeometryReader { viewport in
-                    if let match = session.sourceWindow, session.sourceTranscript == nil {
-                        WorkspaceSourceHistory(original: match)
-                    } else {
-                        transcript(chat, height: viewport.size.height, top: session.sourceWindow == nil ? top : 0)
-                    }
-                }
-                .id(chat.summary.id)
-            } else if session.chatID != nil {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ViewThatFits(in: .vertical) {
-                    if reviewingDiscussion {
-                        VStack(spacing: 8) {
-                            Text(ui("Review draft")).font(.callout).foregroundStyle(Theme.secondaryText)
-                            Text(verbatim: session.title).font(.title2.weight(.medium)).lineLimit(3)
+            VStack(spacing: 0) {
+                if let problem = session.chatProblem {
+                    ContentUnavailableView {
+                        Label(ui("Couldn’t open chat"), systemImage: "exclamationmark.bubble")
+                    } description: { Text(ui(problem)) } actions: {
+                        if let source = session.sourceWindow {
+                            WorkspaceSourceBar(reply: source.isReply, latest: leaveSource)
+                        } else {
+                            Button(ui("Try Again")) { session.select(session.selection) }.accessibilityIdentifier("workspace.retry-chat")
                         }
-                        .multilineTextAlignment(.center).padding(.horizontal, 20)
-                    } else if matchedBox {
-                        Text(ui("Start a conversation"))
-                            .font(.title2.weight(.semibold)).multilineTextAlignment(.center)
-                            .padding(.horizontal, 20).accessibilityIdentifier("workspace.new-title")
-                    } else {
-                        Text(ui("How can I help?")).font(.title2.weight(.medium))
                     }
-                    Color.clear.frame(height: 0)
+                } else if let chat = session.chat {
+                    if let source = session.sourceWindow {
+                        WorkspaceSourceBar(reply: source.isReply, latest: leaveSource).padding(.top, top)
+                    }
+                    GeometryReader { viewport in
+                        if let match = session.sourceWindow, session.sourceTranscript == nil {
+                            WorkspaceSourceHistory(original: match)
+                        } else {
+                            transcript(chat, height: viewport.size.height, top: session.sourceWindow == nil ? top : 0)
+                        }
+                    }
+                    .id(chat.summary.id)
+                    .modifier(WorkspaceCodingRoom(session: session, chat: chat, top: session.sourceWindow == nil ? top : 0))
+                } else if session.chatID != nil, let unsent = session.unsent {
+                    // The first message of a chat, before there is anything of it to read.
+                    VStack(spacing: 20) {
+                        WorkspaceUnsentMessage(session: session, text: unsent.text, files: unsent.files, delivery: unsent.delivery)
+                        if unsent.delivery == nil { WorkspaceWorkingDots(language: nil) }
+                    }
+                    .frame(maxWidth: session.index?.richPages == true ? 700 : 768).padding(.horizontal, 16).padding(.bottom, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                } else if session.chatID != nil {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ViewThatFits(in: .vertical) {
+                        if reviewingDiscussion {
+                            VStack(spacing: 8) {
+                                Text(ui("Review draft")).font(.callout).foregroundStyle(Theme.secondaryText)
+                                Text(verbatim: session.title).font(.title2.weight(.medium)).lineLimit(3)
+                            }
+                            .multilineTextAlignment(.center).padding(.horizontal, 20)
+                        } else if matchedBox {
+                            #if os(macOS)
+                            if beside {
+                                Text.pageTitle(ui("Start a conversation"), size: 22, spacing: 0).pageText(22, 28, .semibold).multilineTextAlignment(.center)
+                                    .padding(.horizontal, 20).padding(.bottom, 2).accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspace.new-title")
+                            } else { startTitle }
+                            #else
+                            startTitle
+                            #endif
+                        } else {
+                            Text(ui("How can I help?")).font(.title2.weight(.medium))
+                        }
+                        Color.clear.frame(height: 0)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .overlay { WorkspaceToasts(session: session, top: below + 8, bottom: 0, window: window) }
             composer.layoutPriority(1)
+                .overlay(alignment: .top) {
+                    WorkspaceGoneNote(session: session, visible: !chatCovered).alignmentGuide(.top) { $0[.bottom] + 8 }
+                }
                 #if os(iOS)
                 .contentShape(Rectangle())
                 .disabled(mediaPicker != nil)
@@ -1032,21 +1123,11 @@ private struct WorkspaceChat: View {
         .sheet(item: $voice) { mode in
             WorkspaceVoiceView(mode: mode, session: session)
         }
-        .sheet(isPresented: $voiceSettings) {
-            if let client = session.client { WorkspaceVoiceSettings(client: client, session: session) }
-        }
         .sheet(isPresented: $reviewingText) { WorkspaceRerunText(session: session) }
-        .sheet(item: $file) { file in
-            WorkspaceDocumentView(file: file, session: session)
-        }
+        .modifier(WorkspaceChatOpenings(file: $file, session: session, covered: chatCovered) { editing = true })
         .sheet(item: $invokedSkill) { item in
             if let client = session.client {
-                WorkspaceItemView(item: item, client: client, session: session, spaceDetails: false, fromChat: true) {
-                    session.reload += 1
-                }
-                #if os(iOS)
-                .presentationBackground(Color.workspaceBackground)
-                #endif
+                WorkspaceSkillDetails(name: item.id, client: client, session: session) { invokedSkill = nil }
             }
         }
         #if os(iOS)
@@ -1098,6 +1179,12 @@ private struct WorkspaceChat: View {
             }
         }
         .onChange(of: session.quote) { _, quote in if quote != nil && !chatCovered { editing = true } }
+        .onChange(of: session.wantsWriting) { _, _ in if !chatCovered { editing = true } }
+        .onChange(of: session.chatID) { _, _ in session.shownCard = nil }
+        .modifier(WorkspaceCardShelf(session: session))
+        #if os(macOS)
+        .modifier(DroppedFiles(session: session, covered: chatCovered, editing: editing) { urls, place in upload = Task { await session.attach(urls, to: place) } })
+        #endif
         .onChange(of: session.sourceWindow?.isReply) { _, active in if active == true { editing = false } }
         .onChange(of: session.chat?.summary.id) { _, id in
             invokedSkill = nil
@@ -1140,13 +1227,14 @@ private struct WorkspaceChat: View {
         if let client = session.client {
             WorkspaceUpdateView(original: item, client: client, session: session, latest: {
                 session.chatUpdates?.cards.first { $0.id == item.id }
-            }, fromChat: true) { _ in session.openFull(session.fullPath) }
+            }, fromChat: true) { _ in }
         }
     }
 
-    @ViewBuilder private func transcriptStack<Rows: View>(compact: Bool, @ViewBuilder rows: () -> Rows) -> some View {
-        if compact { VStack(spacing: 16, content: rows) }
-        else { LazyVStack(spacing: 16, content: rows) }
+    /// The Host sends the latest part of a chat, short enough to be laid out whole: a lazy stack guesses the heights above and can't keep to the end while pictures come in.
+    @ViewBuilder private func transcriptStack<Rows: View>(whole: Bool, @ViewBuilder rows: () -> Rows) -> some View {
+        if whole { VStack(spacing: 0, content: rows) }
+        else { LazyVStack(spacing: 0, content: rows) }
     }
 
     private func transcript(_ chat: WorkspaceClient.Chat, height: CGFloat, top: CGFloat) -> some View {
@@ -1159,39 +1247,70 @@ private struct WorkspaceChat: View {
             #endif
             let requests = session.sourceTranscript?.requests ?? chat.requests
             let quoted = session.quoted?.source
-            let compact = requests.count <= 4 && requests.allSatisfy { $0.body.count <= 1 } && session.chatUpdates?.cards.isEmpty != false
-            let readPrompt = session.sourceWindow == nil && chat.decision?.scopedPermission == true ? chat.pendingPrompt?.id : nil
+            let whole = requests.reduce(0) { $0 + $1.body.count } <= 600
+            // A card that waits is read from its top where it doesn't fit; the person's own work on a page goes on below it.
+            let readPrompt = session.sourceWindow == nil && chat.pendingPrompt?.handedOff != true ? chat.pendingPrompt.flatMap { waits in chat.blocks.contains { $0.kind.promptId == waits.id } ? waits.id : nil } : nil
+            let toEnd = { if let readPrompt { reader.scrollTo("read." + readPrompt, anchor: .top) } else { reader.scrollTo("end", anchor: .bottom) } }
             ScrollView {
-                transcriptStack(compact: compact) {
+                transcriptStack(whole: whole) {
                     ForEach(requests) { request in
-                        let replyText = session.index?.richPages == true ? request.replyText : ""
-                        if let header = request.header { row(header, in: chat) }
-                        if session.index?.lists(request) ?? request.recorded || request.recorded && opened.contains(request.id) {
-                            WorkspaceActivity(request: request, shown: request.holds(remark: quoted) ? quoted : nil, told: session.index?.clearStatus == true) { opened.remove(request.id) }
-                                .id("activity." + request.id)
-                        }
-                        ForEach(request.standing) { line in WorkspaceStandingLine(line: line, chat: chat, session: session) }
-                        if let client = session.client {
-                            ForEach(request.tasks) { created in
-                                WorkspaceTaskCard(created: created, task: chatTasks?.first { $0.id == created.id }, read: chatTasks != nil, session: session, client: client)
+                        let replyText = session.index?.richPages == true ? request.replyText : "", latest = request.id == requests.last?.id
+                        Group {
+                            if let header = request.header { row(header, in: chat) }
+                            if !(latest && chat.busy), request.worked, session.index?.lists(request) ?? request.recorded || request.recorded && opened.contains(request.id) {
+                                WorkspaceActivity(request: request, shown: request.holds(remark: quoted) ? quoted : nil, told: session.index?.clearStatus == true,
+                                                  open: { openFile($0, in: chat.summary.id) }) { opened.remove(request.id) }
+                                    .id("activity." + request.id)
                             }
                         }
-                        ForEach(request.body) { block in
-                            row(block, in: chat, replyText: replyText, latest: request.id == requests.last?.id)
+                        .padding(.bottom, 20)
+                        ForEach(Array(request.rows.enumerated()), id: \.element.id) { index, item in
+                            Group {
+                                switch item {
+                                case .block(let block): row(block, in: chat, replyText: replyText, latest: latest, asked: request.header)
+                                case .allowed(let line): WorkspaceStandingLine(line: line, chat: chat, session: session)
+                                case .tasks(let tasks):
+                                    if let client = session.client {
+                                        ForEach(tasks) { created in
+                                            WorkspaceTaskCard(created: created, task: chatTasks?.first { $0.id == created.id }, read: chatTasks != nil, session: session, client: client)
+                                        }
+                                    }
+                                }
+                            }
+                            // The parts of one reply stand a little closer than separate messages.
+                            .padding(.bottom, index + 1 < request.rows.count && item.speaks && request.rows[index + 1].speaks ? 16 : 20)
                         }
                     }
                     if session.sourceWindow == nil {
-                        footer(chat)
-                        ForEach(session.chatUpdates?.cards ?? []) { item in
-                            WorkspaceChatUpdate(item: item) { update = item }
+                        Group {
+                            footer(chat)
+                            ForEach(session.chatUpdates?.cards ?? []) { item in
+                                WorkspaceChatUpdate(item: item) { update = item }
+                            }
                         }
+                        .padding(.bottom, 20)
                     }
                     Color.clear.frame(height: 1).id("end")
-                        .onAppear { following = true }.onDisappear { following = false }
                 }
-                .frame(maxWidth: session.index?.richPages == true ? 700 : 768).padding(.horizontal, 16).padding(.top, 12)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView(axis: .vertical)) } action: { frame in
+                    guard session.sourceWindow == nil else { return }
+                    let grew = frame.height != place.height, up = frame.minY > place.minY + 0.5
+                    place.minY = frame.minY
+                    place.height = frame.height
+                    // A little above the end still counts as being there. More below, or a picture that came in above, doesn't push it away; a reader further up stays where they are.
+                    if grew, following {
+                        // What a press opened moves nothing.
+                        if CardFolding.holds(following: following) { following = frame.maxY - height <= 61 } else if readPrompt == nil || .now < place.settled { toEnd() }
+                    }
+                    else if frame.maxY - height <= 61 { if !following { following = true } }
+                    else if up, following { following = false }
+                    if far != (frame.maxY - height > 173) { far.toggle() }
+                }
+                .environment(\.namedFiles, NamedFiles(session: session, folder: "conversations/\(chat.summary.id)", open: { openFile($0, in: chat.summary.id) }, visit: { session.navigate($0) }))
+                .frame(maxWidth: session.index?.richPages == true ? 700 : 768).padding(.horizontal, 16).padding(.top, 6)
                 #if os(macOS)
-                .padding(.bottom, 12)
+                // The last message ends 8 points above the message box's own room.
+                .padding(.bottom, -13)
                 #else
                 .onGeometryChange(for: CGFloat?.self) { proxy in
                     let content = proxy.size.height.rounded(.up) + top
@@ -1204,13 +1323,27 @@ private struct WorkspaceChat: View {
                 .frame(maxWidth: .infinity, minHeight: max(0, viewport - top), alignment: .bottom)
             }
             .contentMargins(.top, top, for: .scrollContent)
-            .defaultScrollAnchor(readPrompt == nil ? .bottom : .top)
+            .listAnchor(readPrompt == nil ? .bottom : .top, stays: CardFolding.holds(following: following))
             #if os(iOS)
             .frame(height: viewport)
             .frame(height: height, alignment: .bottom)
             #endif
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("workspace.transcript")
+            .overlay(alignment: .bottom) {
+                if far, session.sourceWindow == nil {
+                    Button {
+                        following = true
+                        withAnimation(.easeOut(duration: 0.25)) { reader.scrollTo("end", anchor: .bottom) }
+                    } label: {
+                        GlyphIcon("down", size: 18).foregroundStyle(Theme.text).frame(width: 40, height: 40).background(Theme.raised, in: Circle())
+                            .overlay { Circle().strokeBorder(Theme.cardRule).allowsHitTesting(false) }.shadow(color: .black.opacity(0.1), radius: 8, y: 4).contentShape(Circle())
+                    }
+                    .buttonStyle(WorkspacePress()).help(ui("Jump to the latest")).accessibilityLabel(ui("Jump to the latest")).accessibilityIdentifier("workspace.latest")
+                    .padding(.bottom, 4).transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: far)
             .backgroundPreferenceValue(WorkspaceChatBounds.self) { frames in
                 if AppModel.nativeChatUpdates {
                     WorkspaceChatReadObserver(session: session, frames: frames, covered: chatCovered)
@@ -1242,23 +1375,25 @@ private struct WorkspaceChat: View {
             }
             .onChange(of: readPrompt, initial: true) { old, next in
                 if let next {
-                    following = false
-                    reader.scrollTo(next, anchor: .top)
+                    following = true
+                    place.settled = .now + .seconds(1)
+                    reader.scrollTo("read." + next, anchor: .top)
                 } else if old != nil && session.sourceWindow == nil {
                     following = true
                     reader.scrollTo("end", anchor: .bottom)
                 }
             }
             .onChange(of: typeSize) { _, _ in
-                if let readPrompt { reader.scrollTo(readPrompt, anchor: .top) }
+                if let readPrompt { reader.scrollTo("read." + readPrompt, anchor: .top) }
             }
             .task(id: chat.summary.unread && !chat.busy && phase == .active && !chatCovered && session.sourceWindow == nil) {
                 if phase == .active && chat.summary.unread && !chat.busy && !chatCovered && session.sourceWindow == nil {
                     await session.markRead(chat.summary.id)
                 }
             }
-            .onChange(of: chat.blocks.last) { _, _ in if following && session.sourceWindow == nil { reader.scrollTo("end", anchor: .bottom) } }
-            .onChange(of: chat.queued) { _, _ in if following && session.sourceWindow == nil { reader.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: chat.blocks.last) { _, _ in if following && session.sourceWindow == nil { toEnd() } }
+            .onChange(of: chat.queued) { _, _ in if following && session.sourceWindow == nil { toEnd() } }
+            .onChange(of: session.unsent != nil) { _, sent in if sent && session.sourceWindow == nil { following = true; toEnd() } }
             .task(id: "\(requests.flatMap(\.tasks).map(\.id).joined(separator: ","))-\(session.taskRevision)-\(session.reload)") {
                 guard requests.contains(where: { !$0.tasks.isEmpty }), let client = session.client else { chatTasks = nil; return }
                 if let current = try? await client.scheduledTasks(includeReminders: false), !Task.isCancelled, session.uses(client) { chatTasks = current }
@@ -1266,29 +1401,44 @@ private struct WorkspaceChat: View {
         }
     }
 
-    private func failure(_ issue: WorkspaceClient.ModelIssue, detail: String?, id: String, chat: WorkspaceClient.Chat, latest: Bool) -> some View {
-        let changed = latest && chat.modelChanged == true
-        return WorkspaceModelFailure(issue: issue, detail: detail, id: id, current: latest && !chat.busy,
-                                     changed: changed, enabled: session.canChooseModel) { action in
-            guard let client = session.client, session.uses(client), session.canChooseModel, session.chatID == chat.summary.id else { return }
-            switch action {
-            case .choose: chooseModel(true)
-            case .newChat: session.select(.new)
-            case .settings: session.openFull("settings/models")
-            case .full: session.openFull(session.fullPath)
-            }
+    private func failure(_ message: String, issue: String?, id: String, chat: WorkspaceClient.Chat, latest: Bool, asked: WorkspaceClient.Block? = nil) -> some View {
+        let recovery: WorkspaceRunFailure.Recovery = !latest || chat.busy ? .past : chat.modelChanged == true ? .changed : .current
+        let entry = recovery == .current && !["model_policy", "model_access", "model_credits", "model_context", "provider_auth", "model_missing"].contains(issue) ? asked?.kind.entry : nil
+        return WorkspaceRunFailure(message: message, issue: issue, recovery: recovery, id: id, session: session, model: chat.summary.model,
+                                   retry: entry.map { entry in { Task { await session.retryReply(entry, in: chat.summary.id) } } }) {
+            guard session.canChooseModel, session.chatID == chat.summary.id else { return }
+            chooseModel(true)
         }
-        .padding(.leading, 14)
-        .overlay(alignment: .leading) { Rectangle().fill(changed ? Theme.outline : Theme.danger).frame(width: 2) }
+    }
+
+    private func openSkill(_ name: String, in chat: Int) {
+        guard let client = session.client, session.uses(client), !chatCovered, session.page == nil, session.chatID == chat else {
+            session.notice = WorkspaceClient.Issue.replaced.resource
+            return
+        }
+        invokedSkill = .init(id: name, title: "/\(name)", body: "", path: nil)
+    }
+
+    private func addFiles() {
+        #if os(iOS)
+        fileTarget = session.destination
+        plus = .menu
+        #else
+        pickFiles(photos: false)
+        #endif
     }
 
     @ViewBuilder private func row(_ block: WorkspaceClient.Block, in chat: WorkspaceClient.Chat,
-                                  replyText: String = "", latest: Bool = false) -> some View {
-        if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
-            Label(ui("Schedule: \(schedule)"), systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
-        } else if let generation = block.generation {
-            WorkspaceGenerationLabel(kind: generation)
-                .searchOutline(session.sourceWindow?.matches(block) == true).id(block.id)
+                                  replyText: String = "", latest: Bool = false, asked: WorkspaceClient.Block? = nil) -> some View {
+        let item = block.kind.items?.first
+        if let schedule = block.kind.schedule { WorkspaceScheduleBubble(name: schedule, id: block.id).id(block.id) }
+        else if let note = block.note, note.kind == "scheduled" { WorkspaceTrigger(text: ui["transcriptSchedule", ["name": note.name ?? ""]], id: block.id).id(block.id) }
+        else if let generation = block.generation {
+            let words = ui[generation == "feed" ? "feedUpdateRequested" : "ideasRequested"]
+            Group {
+                if let asked = block.kind.text, !asked.isEmpty { WorkspaceGenerationBubble(title: words, text: asked, id: block.id, accent: session.palette) { session.copyMessage(asked) } } else { WorkspaceTrigger(text: words, id: block.id) }
+            }
+            .searchOutline(session.sourceWindow?.matches(block) == true).id(block.id)
         }
         let richSender = session.index?.richPages == true && block.fromPerson
         let grouped = richSender && (block.kind.skill != nil || block.kind.files?.isEmpty == false || block.kind.quote != nil)
@@ -1330,55 +1480,43 @@ private struct WorkspaceChat: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-        if let note = block.note, note.isUpdate {
-            WorkspaceUpdate(note: note, session: session).id(block.id)
+        if let failed = block.failure {
+            if failed.message == "Stopped." {
+                let words = WorkspaceClient.Block.Kind.language(chat.language).map(WorkspaceStrings.init(language:)) ?? ui
+                Text(verbatim: words["stopped"]).pageText(17, 27).foregroundStyle(Theme.runDanger).modifier(FailureLine()).id(block.id).accessibilityIdentifier("workspace.stopped.\(block.id)")
+            } else { failure(failed.message, issue: block.kind.modelIssue, id: block.id, chat: chat, latest: latest, asked: asked).id(block.id) }
+        } else if let note = block.note, note.isUpdate {
+            WorkspaceNote(note: note, session: session, latest: chat.blocks.last { !$0.alone && $0.note?.kind != "finished" }?.id == block.id && !chat.busy).id(block.id)
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
-        } else if let issue = block.modelFailure {
-            failure(issue, detail: block.kind.items?.first?.text, id: block.id, chat: chat, latest: latest).id(block.id)
         } else if !grouped, let message = block.message(ui), !message.isEmpty {
             bubble(message, block: block, chat: chat, replyText: replyText).id(block.id)
         }
-        if let told = block.toldSkills {
-            WorkspaceSkillLine(told: told) { name in
-                guard let client = session.client, session.uses(client), !chatCovered, session.page == nil, session.chatID == chat.summary.id else {
-                    session.notice = WorkspaceClient.Issue.replaced.resource
-                    return
-                }
-                invokedSkill = .init(id: name, title: "/\(name)", body: "", path: nil)
-            }
-            .padding(.top, block.message(ui) == nil ? 0 : -14)
+        if block.fromPerson, block.kind.steer == true {
+            Text(ui("Read by agent")).pageText(13, 18).foregroundStyle(Theme.workspaceSecondary).frame(maxWidth: .infinity, alignment: .trailing).padding(.top, -10)
+                .accessibilityIdentifier("workspace.steer-received.\(block.id)")
         }
-        if let learned = block.learned {
-            let quiet = session.index?.clearStatus == true
-            HStack(spacing: quiet ? 6 : 10) {
-                Image(systemName: quiet ? "sparkle" : "wrench.and.screwdriver").imageScale(quiet ? .small : .medium)
-                Text(verbatim: learned.words(ui, quiet: quiet)).fontWeight(quiet ? .regular : .medium).lineLimit(2)
-                if learned.undone { Text(ui("Undone")) }
-                else {
-                    Button { Task { await session.undoSkill(learned.entry, in: chat.summary.id) } } label: {
-                        Text(ui("Undo")).fontWeight(.semibold)
-                            .padding(.horizontal, 14).frame(minHeight: 36)
-                            .background(Theme.surface, in: Capsule())
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspacePress())
-                    .disabled(session.sending)
-                    .accessibilityIdentifier("workspace.undo-skill.\(learned.entry)")
-                }
-            }
-            .font(quiet ? .footnote : .callout).foregroundStyle(quiet ? Theme.workspaceSecondary : Theme.text)
-            .padding(.horizontal, quiet ? 0 : 14).frame(maxWidth: quiet ? .infinity : nil, minHeight: Theme.buttonHeight, alignment: .leading)
-        } else if let note = block.note, note.kind == "settings", let path = note.settingsPath, session.index?.chatSettings == true {
-            Button { session.openFull(path) } label: {
-                Label([ui("Settings"), note.domain ?? note.provider].compactMap { $0 }.joined(separator: " · "), systemImage: "gearshape")
-                    .padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight).background(Theme.surface, in: Capsule())
-            }
-            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.chat-settings")
-        } else if block.kind.type == "confirm" {
-            if block.kind.promptId == nil, let prompt = block.kind.prompt {
-                WorkspaceDecisionReceipt(block: block, prompt: prompt)
-            }
-        } else if block.needsFullView { fullButton }
+        if block.kind.type == "toolStopped" {
+            // Said in the language of the request.
+            let words = (block.kind.spoken ?? WorkspaceClient.Block.Kind.language(chat.language)).map(WorkspaceStrings.init(language:)) ?? ui
+            Text(page: words["operationStopped"]).pageText(17, 27).foregroundStyle(Theme.workspaceSecondary).padding(.vertical, 17).frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("workspace.stopped.\(block.id)")
+        }
+        if block.message(ui)?.isEmpty != false, let told = told(block, chat: chat) { told }
+        if let learned = block.learned { WorkspaceSkillNote(learned: learned, chat: chat.summary.id, session: session) { openSkill($0, in: chat.summary.id) } }
+        else if let note = block.note, note.kind == "settings" { WorkspaceSettingsLink(note: note, session: session) }
+        else if let card = block.review { if session.index?.coding.reviews == true { WorkspaceReviewCard(card: card, chat: chat.summary.id, session: session).id(block.id) } }
+        else if let page = item?.page { WorkspacePageItem(page: page, session: session) }
+        else if let card = item?.phoneCard { WorkspacePhoneCard(card: card, chat: chat.summary.id, session: session, addFiles: addFiles) }
+        else if let card = item?.combineCard { WorkspaceCombineCard(card: card, session: session) }
+        else if let path = item?.downloadedText { WorkspaceDownloadedText(path: path, chat: chat.summary.id, session: session) { openFile($0, in: chat.summary.id) } }
+        else if block.kind.type == "confirm" {
+            if let prompt = chat.pendingPrompt, block.kind.promptId == prompt.id {
+                WorkspaceDecisionCard(session: session, chat: chat, prompt: prompt, block: block).id(prompt.id)
+                    // Where the list stops for a card that is taller than the room there is: a little of what is above it stays in sight.
+                    .background(alignment: .top) { Color.clear.frame(height: 12).id("read." + prompt.id).offset(y: -12) }
+                    .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
+            } else { WorkspaceAnsweredChoice(kind: block.kind) }
+        }
     }
 
     private func openFile(_ path: String, in id: Int) {
@@ -1388,63 +1526,47 @@ private struct WorkspaceChat: View {
             return
         }
         if WorkspaceFile.supports(path) { file = WorkspaceFile(path: path) }
-        else { session.openFull(WorkspaceClient.filePath(path)) }
+        else { Task { await session.keep(path) } }
     }
 
     @ViewBuilder private func footer(_ chat: WorkspaceClient.Chat) -> some View {
-        if let prompt = chat.pendingPrompt, let decision = chat.decision {
-            WorkspaceDecisionCard(session: session, chat: chat, prompt: prompt, block: decision)
-                .id(prompt.id)
-                .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == decision.id ? [.result: $0] : [:] }
-        }
-        ForEach(chat.queued ?? []) { item in
-            WorkspaceWaitingMessage(session: session, item: item, chatID: chat.summary.id)
-        }
-        if chat.busy && chat.pendingPrompt == nil {
-            HStack {
-                ProgressView().controlSize(.small)
-                if session.index?.clearStatus != true || session.index?.richPages != true {
-                    Text(ui("Working…")).font(.callout)
-                }
-                Spacer()
-                if chat.runStartedAt == nil { fullButton }
-                else if composerTask == nil {
-                    Button { Task { await session.respond(to: chat) } } label: {
-                        Text(ui("Stop")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspacePress()).disabled(session.sending).accessibilityIdentifier("workspace.stop")
-                }
-            }
-        }
-        if let error = chat.footerError {
-            if let issue = WorkspaceClient.ModelIssue(code: chat.modelIssue) {
-                failure(issue, detail: error, id: "reply", chat: chat, latest: true)
-            } else { Text(verbatim: error).font(.callout).textSelection(.enabled) }
-        }
-        ForEach(chat.background ?? []) { card in
-            WorkspaceBesideCard(session: session, chat: chat, card: card) { fullButton }
-                .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == card.id ? [.result: $0] : [:] }
+        if let unsent = session.unsent { WorkspaceUnsentMessage(session: session, text: unsent.text, files: unsent.files, delivery: unsent.delivery) }
+        ForEach(chat.queued?.filter { $0.held != true || $0.manual == true } ?? []) { item in
+            WorkspaceWaitingMessage(session: session, item: item, chatID: chat.summary.id) { openFile($0, in: chat.summary.id) }
         }
         if session.index?.richPages == true, chat.messageActions?.limited == true {
-            Text(ui("Some message actions are unavailable due to size or reference limits."))
-                .font(.footnote).foregroundStyle(Theme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(page: ui["mrActionsLimited"]).pageText(13, 18).foregroundStyle(Theme.workspaceSecondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.vertical, 13).frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("workspace.message-actions-limited")
+        }
+        if session.unsent.map({ $0.delivery == nil }) == true && chat.queued?.isEmpty != false || chat.busy && !chat.writing, chat.pendingPrompt == nil || chat.pendingPrompt?.handedOff == true {
+            WorkspaceWorkingDots(language: chat.language)
+        }
+        if let error = chat.error, !chat.busy, !chat.lastTurnFailed {
+            failure(error, issue: chat.modelIssue, id: "reply", chat: chat, latest: true)
+        }
+        ForEach(chat.background ?? []) { card in
+            WorkspaceBesideCard(session: session, chat: chat, card: card)
+                .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == card.id ? [.result: $0] : [:] }
         }
     }
 
     @ViewBuilder private func bubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat, replyText: String) -> some View {
-        let rich = session.index?.richPages == true
-        let item = rich ? chat.pressedMessage(for: block, replyText: replyText) : nil
-        let answer = AppModel.nativeRichContent ? block.answer : nil
-        let ordinary = block.fromPerson || item != nil && answer == nil && !WorkspaceText.containsLink(message)
-        if rich && ordinary {
-            WorkspaceMessageRow(session: session, block: block, message: message, item: item,
-                                pressed: $pressed, selecting: $selecting)
-        } else {
-            standardBubble(message, block: block, chat: chat, item: item, answer: answer, replyText: replyText)
-        }
+        let replyText = block.alone ? message : replyText
+        if let progress = block.kind.items?.first, progress.progress != nil {
+            // On its way: not a message yet, so nothing can be done with it.
+            if session.index?.clearStatus == true {
+                WorkspaceReply(text: message, block: block, chat: chat, session: session, item: nil, pressed: $pressed, selecting: $selecting).containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in max(0, min(602, width - 32)) }
+                    .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("workspace.message.\(block.id)")
+            } else { WorkspaceProgressLine(text: message, id: block.id) }
+        } else { WorkspaceMessageRow(session: session, block: block, chat: chat, message: message,
+                            item: session.index?.richPages == true ? chat.pressedMessage(for: block, replyText: replyText) : nil,
+                            pressed: $pressed, selecting: $selecting, told: told(block, chat: chat)) }
+    }
+
+    private func told(_ block: WorkspaceClient.Block, chat: WorkspaceClient.Chat) -> AnyView? {
+        if let item = block.kind.items?.first, let task = item.opens { return AnyView(WorkspaceOpenTask(chat: task, name: item.beside?.name ?? "", session: session).padding(.top, 10)) }
+        return block.toldSkills.map { told in AnyView(WorkspaceSkillLine(told: told) { openSkill($0, in: chat.summary.id) }.padding(.bottom, -4)) }
     }
 
     @ViewBuilder private func sentQuote(_ block: WorkspaceClient.Block) -> some View {
@@ -1454,195 +1576,99 @@ private struct WorkspaceChat: View {
         }
     }
 
-    private func standardBubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat,
-                                item: WorkspacePressedMessage?, answer: WorkspaceAnswer?, replyText: String) -> some View {
-        let target = item?.target ?? chat.target(for: block)
-        let direct = item?.mine == false && session.index?.nativeLinkPress == true &&
-            session.client?.matchesAccessHost(session.host) == true && (answer != nil || block.answer == nil)
-        var prose = direct ? item : nil
-        prose?.requiresLinkPress = true
-        let selected = session.sourceWindow?.matches(block) == true
-        let background = answer == nil ? Color(light: 0xF4F4F5, dark: 0x1F1F20) : Color(light: 0xE9EAEB, dark: 0x1F1F20)
-        let alignment: Alignment = block.fromPerson ? .trailing : .leading
-        let layout = direct && answer != nil ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) :
-            AnyLayout(HStackLayout(alignment: .bottom, spacing: 4))
-        return layout {
-            if block.fromPerson {
-                WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
-            }
-            Group {
-                if let answer {
-                    WorkspaceAnswerView(answer: answer, block: block, chat: chat, session: session,
-                                        item: prose, pressed: $pressed, selecting: $selecting)
-                        .accessibilityElement(children: .contain)
-                } else if let prose {
-                    WorkspaceReplyProse(session: session, item: prose, highlight: selected ? session.sourceWindow?.match : nil,
-                                        pressed: $pressed, selecting: $selecting)
-                } else {
-                    WorkspaceText(text: message, markdown: !block.fromPerson, highlight: selected ? session.sourceWindow?.match : nil).textSelection(.enabled)
-                }
-            }
-                #if os(macOS)
-                .font(.system(size: 16)).lineSpacing(3)
-                #else
-                .font(.body).lineSpacing(2)
-                #endif
-                .foregroundStyle(block.fromPerson ? Color.white : Theme.text)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, direct ? 0 : 11).padding(.horizontal, direct ? 0 : 15)
-                .background(direct ? .clear : block.fromPerson ? Color(light: 0x1568C9, dark: 0x1568C9) : background,
-                            in: RoundedRectangle(cornerRadius: 21, style: .continuous))
-                .searchOutline(selected || session.marks(block))
-                .accessibilityIdentifier("workspace.message.\(block.id)")
-                .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
-            if !block.fromPerson {
-                WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target,
-                                     replyText: replyText, item: prose ?? item, select: answer == nil ? { selecting = item } : nil)
-            }
-        }
-        .frame(maxWidth: 660, alignment: alignment)
-        .frame(maxWidth: .infinity, alignment: alignment)
-    }
-
-    private var fullButton: some View {
-        Button(ui("Open full workspace")) { session.openFull(session.fullPath) }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("workspace.open-chat")
-    }
-
-    private var sendInFullWorkspace: some View {
-        Button { session.openFull(session.fullPath) } label: {
-            VStack(spacing: 2) {
-                Text(ui("Open full workspace to send")).font(.callout.weight(.medium))
-                if session.hasDraft {
-                    Text(ui("Your draft stays here.")).font(.footnote).foregroundStyle(Theme.secondaryText)
-                }
-            }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: Theme.buttonHeight)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18)).contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspacePress())
-        .accessibilityIdentifier("workspace.send-in-full")
-    }
-
+    /// A model that is gone or can't answer now: why, and what helps. The draft stays.
     @ViewBuilder private var sendGuidance: some View {
-        if session.index?.canSend == false {
-            sendInFullWorkspace
-        } else if session.index?.modelChoice == true {
-            Text(ui("Check the model and account in the chat menu before sending.")).font(.callout)
-        } else {
-            Text(ui("Check the model and account in the full workspace before sending.")).font(.callout)
-            fullButton
+        if let trouble = session.modelTrouble {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(page: trouble.text).pageText(13, 18).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.model-trouble")
+                HStack(spacing: 14) {
+                    guide(ui["errOpenModels"], "model-recovery") { session.navigate("settings/models" + (trouble.connection.map { "?connection=" + ComputerAPI.segment($0) } ?? "")) }
+                    if trouble.choices { guide(ui[session.route == nil ? "modelChoose" : "modelChooseAnother"], "model-recovery-choose") { chooseModel(false) } }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.top, 12).accessibilityElement(children: .contain)
+        } else if session.delivery == nil && !session.routeReady && !session.sending && !session.offline && session.chat?.busy != true &&
+                    (session.chatID == nil || session.chat != nil) && session.settings.state?.misses(session.route) != true {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: [session.route.map { ui("Unavailable · \($0.provider)") }, ui("Choose a connection before sending. Your draft stays here.")].compactMap { $0 }.joined(separator: ". "))
+                    .pageText(13, 18).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                Button { session.navigate("settings/models") } label: { Text(ui("Open model settings")).pageText(13, 18).underline().foregroundStyle(Theme.link).contentShape(Rectangle()) }
+                    .buttonStyle(WorkspacePress()).fixedSize().accessibilityIdentifier("workspace.model-recovery")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.top, 12).accessibilityElement(children: .contain)
         }
     }
 
-    @ViewBuilder private var missingReceipt: some View {
-        if let request = session.retryRequest {
-            let layout = narrow || typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
-            layout {
-                Text(ui("No confirmation yet."))
-                    .foregroundStyle(Theme.secondaryText)
-                    .accessibilityIdentifier("workspace.no-receipt")
-                Button { Task { await session.submit(retry: request) } } label: {
-                    Text(ui("Retry original")).fontWeight(.medium)
-                        .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 44)
-                        .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
-                }
-                .buttonStyle(WorkspacePress())
-                .accessibilityIdentifier("workspace.retry-original")
-            }
-            .font(.callout).multilineTextAlignment(.center)
-        } else if !session.sending {
-            Text(ui("No confirmation yet. Checking won’t resend your message."))
-                .font(.callout).multilineTextAlignment(.center)
-                .accessibilityIdentifier("workspace.no-receipt")
-        }
+    private func guide(_ title: String, _ id: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(page: title).pageText(13, 18).underline().foregroundStyle(Theme.link) }
+            .buttonStyle(WorkspacePress()).fixedSize().reach(7).accessibilityIdentifier("workspace.\(id)")
+    }
+
+    private var startTitle: some View {
+        Text(ui("Start a conversation"))
+            .font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+            .padding(.horizontal, 20).accessibilityIdentifier("workspace.new-title")
     }
 
     private var composer: some View {
         let target = session.messageEdit == nil ? session.chat?.queueTarget : nil
-        return VStack(spacing: 8) {
-            if case let .refused(review, message) = session.feedback, review.id == session.chatID {
-                WorkspaceRerunWarning(message: ui(message)) { reload in
-                    session.dismissRefusal(review, reload: reload)
+        return VStack(spacing: 0) {
+            Group {
+                if case let .refused(review, message) = session.feedback, review.id == session.chatID {
+                    WorkspaceRerunWarning(message: ui(message)) { reload in
+                        session.dismissRefusal(review, reload: reload)
+                    }
+                    .disabled(chatCovered || session.sending)
                 }
-                .disabled(chatCovered || session.sending)
-            } else if let notice = session.notice, session.delivery != nil {
-                Text(ui(notice)).font(.callout).textSelection(.enabled)
-                    .multilineTextAlignment(.center)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("workspace.composer-notice")
-            } else if let notice = session.notice {
-                Text(ui(notice)).font(.callout).textSelection(.enabled)
-            }
-            if let trouble = spoken.trouble {
-                let why = WorkspaceRecognition.explain(trouble, ui)
-                HStack(spacing: 12) {
-                    Text(verbatim: why.text).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.dictation-note")
-                    if let speech = why.settings {
-                        Button { SpeechSettings.open(speech) } label: {
-                            Text(ui("Open Settings")).fontWeight(.medium).lineLimit(1).fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+                if let trouble = spoken.trouble {
+                    let why = WorkspaceRecognition.explain(trouble, ui)
+                    HStack(spacing: 12) {
+                        Text(verbatim: why.text).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.dictation-note")
+                        if let speech = why.settings {
+                            Button { SpeechSettings.open(speech) } label: {
+                                Text(ui("Open Settings")).fontWeight(.medium).lineLimit(1).fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(WorkspacePress()).foregroundStyle(Theme.workspaceAccent).accessibilityIdentifier("workspace.dictation-settings")
                         }
-                        .buttonStyle(WorkspacePress()).foregroundStyle(Theme.workspaceAccent).accessibilityIdentifier("workspace.dictation-settings")
                     }
+                    .font(.callout)
                 }
-                .font(.callout)
-            }
-            if session.recoveryText != nil && !session.sending {
-                HStack(spacing: 18) {
-                    if let pending = session.pendingRerun {
-                        Button { Task { await session.rerun(pending) } } label: {
-                            Text(ui("Check now")).frame(minHeight: 44).contentShape(Rectangle())
-                        }.accessibilityIdentifier("workspace.rerun-check")
+                if session.recoveryText != nil && !session.sending {
+                    HStack(spacing: 18) {
+                        if let pending = session.pendingRerun {
+                            Button { Task { await session.rerun(pending) } } label: {
+                                Text(ui("Check now")).frame(minHeight: 44).contentShape(Rectangle())
+                            }.accessibilityIdentifier("workspace.rerun-check")
+                        }
+                        Button { reviewingText = true } label: {
+                            Text(ui("Review draft")).frame(minHeight: 44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("workspace.rerun-review")
                     }
-                    Button { reviewingText = true } label: {
-                        Text(ui("Review draft")).frame(minHeight: 44).contentShape(Rectangle())
-                    }.accessibilityIdentifier("workspace.rerun-review")
+                    .font(.callout.weight(.medium)).buttonStyle(WorkspacePress())
                 }
-                .font(.callout.weight(.medium)).buttonStyle(WorkspacePress())
+                if let problem = session.readProblem { WorkspaceChatReadProblem(session: session, problem: problem) }
+                if session.reader.source != nil { WorkspaceReadingBar(session: session) }
+                if let state = session.outbox {
+                    WorkspaceOutboxStatus(session: session, state: state)
+                } else if let target, session.delivery == nil, !inlineQueue {
+                    WorkspaceQueueOptions(session: session, target: target)
+                        .disabled(chatCovered)
+                }
             }
-            if let problem = session.readProblem { WorkspaceChatReadProblem(session: session, problem: problem) }
-            if session.reader.source != nil { WorkspaceReadingBar(session: session) }
-            if let state = session.outbox {
-                WorkspaceOutboxStatus(session: session, state: state)
-            } else if case .retry = session.delivery {
-                missingReceipt.dynamicTypeSize(...DynamicTypeSize.xxxLarge).fixedSize(horizontal: false, vertical: true)
-            } else if case .checkQueue = session.delivery {
-                Button(ui("Review draft")) { reviewWaiting = true }
-                    .accessibilityIdentifier("workspace.review-waiting")
-                    .confirmationDialog(ui("This message may already have been read. Check this chat before sending again."),
-                                        isPresented: $reviewWaiting, titleVisibility: .visible) {
-                        Button(ui("Review draft")) { session.reviewUnconfirmedQueue() }
-                        Button(ui("Cancel"), role: .cancel) {}
-                    }
-            } else if session.chat?.pendingPrompt != nil && session.chat?.decision == nil {
-                Text(ui("This chat needs your attention.")).font(.callout)
-                fullButton
-            } else if session.chat?.queued?.count == 5 {
-                Text(ui("Five messages are waiting. Cancel one or wait for the task to catch up.")).font(.callout)
-            } else if let target, session.delivery == nil, !inlineQueue {
-                WorkspaceQueueOptions(session: session, target: target)
-                    .disabled(chatCovered)
-            } else if session.delivery == nil && !session.routeReady && (session.chatID == nil || session.chat != nil) {
-                sendGuidance
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .padding(.bottom, 8)
             if session.messageEdit != nil || session.offersServices || !session.stagedServices.isEmpty && session.chatID == nil ||
                 session.index?.richPages == true && session.index?.focusedComposer != true && !session.chatFiles.isEmpty {
                 WorkspaceServiceBar(menu: services, session: session, editing: $editing, covered: chatCovered,
                                     choosingFile: $choosingChatFile, openFile: openFile)
             }
-            WorkspaceDraftAccessories(session: session) { upload?.cancel() }
+            WorkspaceDraftAccessories(session: session) { upload?.cancel() }.padding(.bottom, 8)
             messageBox(target: target, review: reviewingDiscussion || session.hasMainRequest)
         }
         #if os(iOS)
         .frame(maxWidth: 768).padding(.horizontal, 10).padding(.bottom, 8)
         .padding(.top, session.index?.richPages == true && session.chat != nil ? 0 : 8)
         #else
-        .frame(maxWidth: 768).padding(.horizontal, 16)
+        .frame(maxWidth: 768).padding(.horizontal, beside ? 10 : 16).padding(.trailing, beside ? 1 : 0)
         .padding(.top, desktop ? 8 : 12).padding(.bottom, desktop ? 16 : 12)
         #endif
     }
@@ -1669,25 +1695,26 @@ private struct WorkspaceChat: View {
     }
 
     private func messageBox(target: String?, review: Bool) -> some View {
-        let disabled = chatCovered || session.sending || session.delivery != nil || session.pendingRerun != nil || (session.chatID != nil && session.chat == nil)
-        let tools = session.delivery == nil && session.messageEdit == nil && session.pendingRerun == nil
+        let waits = !session.typesAhead && (session.sending || session.delivery != nil)
+        let disabled = chatCovered || waits || session.pendingRerun != nil || (session.chatID != nil && session.chat == nil)
+        let tools = session.messageEdit == nil && session.pendingRerun == nil, busy = session.sending || session.delivery != nil
         #if os(iOS)
         let card = review || typeSize >= .xxLarge || expandedDraft == session.selection
         let layout = card ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: 4))
         let actionSpacing: CGFloat = 8
         let send = composerTask != nil || session.sending || session.delivery != nil || !session.files.isEmpty || session.text.contains { !$0.isWhitespace }
         #else
-        let stacked = narrow || review || typeSize >= .xxLarge
-        let actionSpacing: CGFloat = desktop ? 4 : 8
+        let stacked = narrow && !beside || review || typeSize >= .xxLarge
+        let actionSpacing: CGFloat = beside ? 6 : desktop ? 4 : 8
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
-            AnyLayout(HStackLayout(alignment: desktop ? .center : .bottom, spacing: actionSpacing))
+            AnyLayout(HStackLayout(alignment: desktop ? .center : .bottom, spacing: beside ? 2 : actionSpacing))
         #endif
         let row = layout {
             #if os(iOS)
             phoneEditor(card: card).disabled(disabled)
             #else
             if desktop && !stacked {
-                if spoken.active { spokenCancel } else if tools { attachmentAction }
+                if spoken.active { spokenCancel } else if tools { attachmentAction.allowsHitTesting(!busy) }
             }
             macEditor(target: target, review: review).disabled(disabled)
             #endif
@@ -1700,9 +1727,9 @@ private struct WorkspaceChat: View {
                     spokenDone
                 } else {
                     #if os(macOS)
-                    if tools && (!desktop || stacked) { attachmentAction }
+                    if tools && (!desktop || stacked) { attachmentAction.allowsHitTesting(!busy) }
                     #endif
-                    if session.index?.voiceInput == true && tools { voiceMenu }
+                    if session.index?.voiceInput == true && tools { voiceMenu.allowsHitTesting(!busy) }
                     #if os(iOS)
                     if send { primaryAction(target).transition(.scale(scale: 0.4).combined(with: .opacity)) }
                     #else
@@ -1728,8 +1755,9 @@ private struct WorkspaceChat: View {
         }
         #if os(iOS)
         return VStack(spacing: 0) {
+            sendGuidance
             replyPreview.padding(.leading, 9).padding(.trailing, 8)
-            row.overlay(alignment: .bottomLeading) { if spoken.active { spokenCancel } else if tools { attachmentAction } }
+            row.overlay(alignment: .bottomLeading) { if spoken.active { spokenCancel } else if tools { attachmentAction.allowsHitTesting(!busy) } }
                 .padding(.leading, 4).padding(.trailing, 8)
         }
         .background {
@@ -1741,14 +1769,20 @@ private struct WorkspaceChat: View {
         #else
         let shape = RoundedRectangle(cornerRadius: desktop ? 29 : 28, style: desktop ? .circular : .continuous)
         return VStack(spacing: 0) {
+            sendGuidance
             replyPreview
-            row.frame(minHeight: desktop ? 58 : nil)
+            row.frame(minHeight: beside ? 49 : desktop ? 58 : nil)
             if let target, inlineQueue {
                 WorkspaceQueueOptions(session: session, target: target, inline: true).disabled(chatCovered)
             }
         }
-        .padding(.horizontal, desktop ? 12 : 6).padding(.vertical, desktop && !stacked ? 0 : 6)
-        .background(Color(light: desktop ? 0xF1F1F1 : 0xF2F2F3, dark: 0x323232), in: shape)
+        .padding(.horizontal, beside ? 11.5 : desktop ? 12 : 6).padding(.trailing, beside ? 1 : 0).padding(.vertical, desktop && !stacked ? 0 : 6)
+        .background {
+            if beside {
+                shape.fill(Color(light: 0xFFFFFF, dark: 0x2C2C30).opacity(0.92)).shadow(color: .black.opacity(0.1), radius: 12, y: 6)
+                    .overlay { shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5) }
+            } else { shape.fill(Color(light: desktop ? 0xF1F1F1 : 0xF2F2F3, dark: 0x323232)) }
+        }
         .overlay {
             if editing && !desktop { shape.stroke(Theme.accent.opacity(0.6), lineWidth: 1).allowsHitTesting(false) }
         }
@@ -1765,9 +1799,9 @@ private struct WorkspaceChat: View {
             .font(desktop ? .system(size: messageSize, weight: .light) : .body)
             .lineSpacing(desktop ? 4 : 0)
             .focused($editing)
-            .padding(.leading, desktop ? 4 : 13)
-            .padding(.top, desktop ? 13 : 8).padding(.bottom, desktop ? 13 : 12)
-            .padding(.trailing, desktop ? 4 : review ? 13 : 0)
+            .padding(.leading, beside ? 9 : desktop ? 4 : 13)
+            .padding(.top, beside ? 11 : desktop ? 13 : 8).padding(.bottom, beside ? 11 : desktop ? 13 : 12)
+            .padding(.trailing, beside ? 0 : desktop ? 4 : review ? 13 : 0)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
             .onTapGesture { editing = true }
@@ -1841,7 +1875,7 @@ private struct WorkspaceChat: View {
     #endif
 
     @ViewBuilder private func primaryAction(_ target: String?) -> some View {
-        let enabled = session.canSend
+        let enabled = session.canSend && session.delivery == nil
         if let task = composerTask, !session.sending, !enabled {
             Button {
                 Task { await session.respond(to: task) }
@@ -1863,7 +1897,7 @@ private struct WorkspaceChat: View {
         #if os(iOS)
         let size: CGFloat = 36
         #else
-        let size: CGFloat = 32
+        let size: CGFloat = beside ? 36 : 32
         #endif
         return mark()
             .frame(width: size, height: size)
@@ -1876,20 +1910,16 @@ private struct WorkspaceChat: View {
     }
 
     private func sendAction(_ target: String?, enabled: Bool) -> some View {
-        let label = session.delivery != nil ? ui("Check delivery") :
-            target == nil ? ui("Send") : ui("Send to task")
+        let label = target == nil ? ui("Send") : ui("Send to task")
         return Button {
             #if os(iOS)
             editing = false
             #endif
             Task { await session.submit(target: target) }
         } label: {
-            if session.sending { ProgressView().controlSize(.small).frame(width: 44, height: 44) }
-            else if session.delivery != nil {
-                Text(verbatim: label).font(.callout.weight(.medium)).padding(.horizontal, 14)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .frame(minHeight: 44).background(Color.workspaceBackground, in: Capsule()).contentShape(Rectangle())
-            } else if matchedBox {
+            if session.sending, matchedBox { disc(stop: true) }
+            else if session.sending { ProgressView().controlSize(.small).frame(width: 44, height: 44) }
+            else if matchedBox {
                 #if os(macOS)
                 disc(stop: false).compositingGroup().opacity(enabled ? 1 : 0.5)
                 #else
@@ -2003,7 +2033,12 @@ private struct WorkspaceChat: View {
         let place = session.selection, chat = session.chatID, known = spoken.engine
         let edited = session.messageEdit != nil, model = session.route
         spoken.start(.init(read: { session.draft(at: place, edited: edited) }, write: { session.setDraft($0, at: place, edited: edited, model: model) }),
-                     engine: { if let known { known } else { try await client.voiceEngine(in: chat) } }, open: WorkspaceDictation.microphone)
+                     engine: {
+                         let chosen = if let known { known } else { try await client.voiceEngine(in: chat) }
+                         // Without the system's own recognition only a service can hear.
+                         return hears || WorkspaceDictation.services.contains(chosen) ? chosen : "none"
+                     }, open: WorkspaceDictation.microphone,
+                     send: { try await client.transcribe(WorkspaceMicrophone.compressed($0), engine: $1, in: chat) })
     }
 
     #if os(macOS)
@@ -2057,23 +2092,27 @@ private struct WorkspaceChat: View {
             .pickerStyle(.inline)
         }
         if offersTalk { Button(ui("Talk"), systemImage: "bubble.left") { voice = .talk }.accessibilityIdentifier("workspace.talk") }
-        Button(ui("More languages and settings"), systemImage: "gearshape") { voiceSettings = true }.accessibilityIdentifier("workspace.voice-settings")
+        Button(ui("More languages and settings"), systemImage: "gearshape") { session.openFull("settings/voiceinput") }.accessibilityIdentifier("workspace.voice-settings")
     }
 
     private var offersTalk: Bool {
-        session.index?.talk == true && session.stagedServices.isEmpty && !session.needsServiceCheck &&
-            (!matchedBox || session.chat?.pendingPrompt == nil && (session.chatID != nil || session.index?.localSpeech == true))
+        session.index?.talk == true && WorkspaceRecognition.enabled && session.index?.localSpeech == true && session.stagedServices.isEmpty && !session.needsServiceCheck &&
+            (!matchedBox || session.chat?.pendingPrompt == nil)
     }
 
     /// Held down, or with the other mouse button, it offers the languages.
     private var microphone: some View {
         let mark = Group {
+            #if os(macOS)
+            if beside { GlyphIcon("mic", size: 20) } else if matchedBox { Image("ChatMic") } else { Image(systemName: "mic").font(.system(size: 18)) }
+            #else
             if matchedBox { Image("ChatMic") } else { Image(systemName: "mic").font(.system(size: 18)) }
+            #endif
         }
         .foregroundStyle(Theme.text)
         #if os(macOS)
         return Button(action: speak) {
-            mark.frame(width: 36, height: 36).background(voiceHovered ? Color.primary.opacity(0.06) : .clear, in: Circle()).contentShape(Rectangle())
+            mark.frame(width: beside ? 44 : 36, height: beside ? 44 : 36).background(voiceHovered ? Color.primary.opacity(0.06) : .clear, in: Circle()).contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress()).contextMenu { spokenChoices }.onHover { voiceHovered = $0 }.help(ui("Speech to text"))
         #else
@@ -2146,14 +2185,14 @@ private struct WorkspaceChat: View {
 
     @ViewBuilder private var voiceChoices: some View {
         voiceChoice(ui("Speech to text"), matchedBox ? "pencil" : "text.cursor", "dictation",
-                    hint: ui("Add words to your draft.")) { voice = .dictation }
+                    hint: ui("Add words to your draft."), action: speak)
         if offersTalk {
             voiceChoice(ui("Talk"), matchedBox ? "bubble.left" : "waveform", "talk",
                         hint: session.chat?.busy == true ? ui("Review a change to the current task.") :
                             ui("Review and send an instruction.")) { voice = .talk }
         }
         if matchedBox { Divider() }
-        voiceChoice(ui("Voice settings"), "gearshape", "voice-settings") { voiceSettings = true }
+        voiceChoice(ui("Voice settings"), "gearshape", "voice-settings") { session.openFull("settings/voiceinput") }
     }
 
     private func voiceChoice(_ label: String, _ symbol: String, _ id: String, hint: String? = nil, action: @escaping () -> Void) -> some View {
@@ -2181,3 +2220,23 @@ private struct WorkspaceChat: View {
         .accessibilityIdentifier("workspace.\(id)")
     }
 }
+
+#if os(macOS)
+/// After a reset: what the workspace holds now, in a new session.
+private struct WorkspaceReopen: View {
+    let session: WorkspaceSession
+    @Environment(\.workspaceStrings) private var ui
+    var body: some View {
+        Button {
+            AppModel.shared.prepareMainWorkspace(for: session.host)
+            // The screen stays the same Host's: only a changed count makes it connect again.
+            AppModel.shared.mainWorkspace?.reload = session.reload + 1
+        } label: {
+            Text(ui("Reopen")).fontWeight(.medium)
+                .padding(.horizontal, 16).frame(minHeight: Theme.buttonHeight)
+                .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule()).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.reopen")
+    }
+}
+#endif

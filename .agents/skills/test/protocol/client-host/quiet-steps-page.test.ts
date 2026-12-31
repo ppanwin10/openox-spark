@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fixture, latestRelease, shots, type Fixture, type OpenOptions } from "./fixtures/model-browser";
+import { fixture, shots, type Fixture, type OpenOptions } from "./fixtures/model-browser";
 import { macWorkspaceCaller } from "./fixtures/workspace-caller";
 import { newChat, view } from "./fixtures/held-model";
 import { ask, call, remarks, said, script, useTeller, type Teller } from "./fixtures/telling";
@@ -196,7 +196,7 @@ test.if(process.platform === "darwin")("QS-27, QR-07 the app's own views, on the
     const app = await macWorkspaceCaller(work, "workspace-steps");
     await fixture(async f => {
       await showSteps(f);
-      const teller = await useTeller(f), first = (await ask(f, teller, "Hello", [["Hello!"]])).id, aside = "Nothing new in the first part; moving on.";
+      const teller = await useTeller(f), aside = "Nothing new in the first part; moving on.";
       await f.host.profile.mainConversation({ createWith: f.host.defaultModel()! });
       const { id, shown } = await ask(f, teller, "把文件整理成一份清单", work0());
       // Its steps are more than fit on the screen, with a remark near the top.
@@ -211,7 +211,7 @@ test.if(process.platform === "darwin")("QS-27, QR-07 the app's own views, on the
       await answer("这句是什么？", kept); await answer("放哪了？", answered);
       await writeFile(join(work, "launch.json"), JSON.stringify({ dataDirectory: join(work, "data"), port: Number(new URL(f.origin).port), name: "This Mac", environment: {} }));
       const run = Bun.spawn([app, "-OpenOxAutomation", "YES", "-EphemeralWorkspace", "YES", "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO"],
-        { cwd: work, stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.mac, latestRelease, first, chat: id, shots })]), stdout: "pipe", stderr: "inherit", timeout: 120_000 });
+        { cwd: work, stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.mac, chat: id, shots })]), stdout: "pipe", stderr: "inherit", timeout: 120_000 });
       const said = await new Response(run.stdout).text();
       expect(await run.exited).toBe(0);
       const facts = JSON.parse(said.trim().split("\n").at(-1)!);

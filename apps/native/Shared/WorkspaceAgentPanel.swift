@@ -37,9 +37,12 @@ struct WorkspaceAgentPanel: View {
     @State private var retry = 0
     @State private var editing: WorkspaceClient.PanelItem?
     @State private var editingAgent: WorkspaceClient.AgentProfile?
+    @State private var editingPicture = false
+    @State private var opening: WorkspaceClient.PanelItem?
+    @State private var unopened: String?
     @State private var showingSkills = false
+    @State private var listingSkills = false
     @State private var skills = SkillsPreview.loading
-    @State private var skillsRetry = 0
     @State private var approval: WorkspaceClient.ApprovalRecord?
     @State private var update: WorkspaceClient.AgentUpdate?
     @State private var openingChat: WorkspaceClient.AgentUpdate?
@@ -49,25 +52,21 @@ struct WorkspaceAgentPanel: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .subheadline) private var sectionSize: CGFloat = 14
-    @ScaledMetric(relativeTo: .footnote) private var noteSize: CGFloat = 13
+    @State private var workReady = false
 
     private enum Page {
         case loading
         case activity(WorkspaceClient.ActivityInbox)
         case identity([WorkspaceClient.PanelItem])
-        case error(LocalizedStringResource)
+        case error(String)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             #if os(macOS)
-            ZStack(alignment: .topTrailing) {
-                hero.padding(.horizontal, 16).padding(.top, 70)
-                    .frame(maxWidth: .infinity, minHeight: 302, alignment: .top)
-                closeButton.padding(12)
-            }
-            .background { WorkspaceWindowHandle() }
+            hero.padding(.top, 70).frame(maxWidth: .infinity, minHeight: 302, maxHeight: 302, alignment: .top)
+                .overlay(alignment: .topTrailing) { closeButton.padding(8) }
+                .background { WorkspaceWindowHandle() }
             #else
             HStack {
                 if let agent = session.index?.agentProfile { editPortrait(agent) }
@@ -76,20 +75,18 @@ struct WorkspaceAgentPanel: View {
             }
             .padding(.horizontal, 12)
             #endif
-            tabs.padding(.horizontal, 16)
+            tabs.padding(.horizontal, 16).padding(.bottom, 12)
                 .animation(reduced ? nil : .smooth(duration: 0.27), value: selected)
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 0) {
                     if session.index?.portraitMissing == true {
-                        Text(ui("The original portrait is missing.")).font(.callout)
+                        PanelNote(text: ui("The original portrait is missing."))
                     } else if let problem = session.portraitProblem {
-                        Text(ui(problem)).font(.callout)
-                        Button(ui("Try Again")) { Task { await session.loadPortrait(using: client) } }
-                            .accessibilityIdentifier("workspace.retry-portrait")
+                        PanelProblem(text: ui(problem), id: "portrait") { Task { await session.loadPortrait(using: client) } }.padding(.bottom, 12)
                     }
-                    if selected == .activity {
-                        WorkspaceAgentWork(client: client, session: session, index: index) { path in
-                            open(.full(path))
+                    if selected == .activity, !failed {
+                        WorkspaceAgentWork(client: client, session: session, index: index, open: { open(.full($0)) }, waiting: waiting, ready: { workReady = true }) {
+                            page = .error(ui.unread($0))
                         }
                         .disabled(openingChat != nil)
                     }
@@ -105,47 +102,34 @@ struct WorkspaceAgentPanel: View {
                         content
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 16).padding(.bottom, 20)
             }
             .id(selected)
         }
+        .padding(.leading, docked ? 1 : 0)
         .background(Color.workspaceBackground)
         #if os(iOS)
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.85), .large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
         #endif
-        .sheet(item: $editing) { entry in
-            if index.polishedIdentity {
-                WorkspaceIdentityDocument(item: entry, client: client, session: session) { retry += 1 }
-            } else {
-                WorkspaceRecordEditor(.identity(entry), client: client, session: session) { retry += 1 }
-            }
-        }
+        .sheet(item: $editing, onDismiss: { retry += 1 }) { WorkspaceIdentityDocument(item: $0, client: client, session: session) {} }
         .sheet(item: $editingAgent) { agent in
-            WorkspaceAgentEditor(agent: agent, client: client, session: session)
+            WorkspaceAgentEditor(agent: agent, picture: editingPicture, client: client, session: session)
         }
-        .sheet(isPresented: $showingSkills, onDismiss: { retry += 1 }) {
-            Group {
-                if index.nativeSkillSheet && client.matchesAccessHost(session.host) {
-                    WorkspaceSkillsView(client: client, session: session) { showingSkills = false }
-                        #if os(macOS)
-                        .frame(minWidth: 420, idealWidth: 520, maxWidth: 520, minHeight: 380, idealHeight: 720, maxHeight: 720)
-                        #endif
-                } else {
-                    VStack(spacing: 12) {
-                        HStack {
-                            Text(ui("Skills")).font(.headline)
-                            Spacer()
-                            WorkspaceAction(title: ui("Close"), icon: "xmark", id: "close-skills", size: 44) { showingSkills = false }
-                        }.padding(.horizontal, 16).padding(.top, 8)
-                        WorkspaceCollectionView(page: .skills, client: client, session: session, index: index, identitySheet: true)
-                    }
-                    #if os(macOS)
-                    .frame(width: 500, height: 540)
-                    #endif
-                }
+        .skillsSheet(isPresented: $showingSkills, client: client, session: session) { retry += 1 }
+        .sheet(isPresented: $listingSkills, onDismiss: { retry += 1 }) {
+            VStack(spacing: 12) {
+                HStack {
+                    Text(ui("Skills")).font(.headline)
+                    Spacer()
+                    WorkspaceAction(title: ui("Close"), icon: "xmark", id: "close-skills", size: 44) { listingSkills = false }
+                }.padding(.horizontal, 16).padding(.top, 8)
+                WorkspaceCollectionView(page: .skills, client: client, session: session, index: index, identitySheet: true)
             }
+            #if os(macOS)
+            .frame(width: 500, height: 540)
+            #endif
         }
         .sheet(item: $approval, onDismiss: finishUpdate) { record in
             WorkspaceApprovalDetail(record: record, client: client, session: session) { source = .chat($0) }
@@ -159,6 +143,9 @@ struct WorkspaceAgentPanel: View {
         .task(id: openingChat) {
             if let openingChat { await follow(openingChat) }
         }
+        .task(id: opening?.id) {
+            if let opening { await read(opening) }
+        }
         .onChange(of: phase) { _, next in if next != .active { openingChat = nil } }
         .onChange(of: session.selection) { _, _ in openingChat = nil }
         .onChange(of: session.page) { _, _ in openingChat = nil }
@@ -167,63 +154,56 @@ struct WorkspaceAgentPanel: View {
         }
         .task(id: "\(selected.rawValue)-\(retry)-\(session.reload)-\(session.panelRevision)") {
             let current = selected
-            if current != .activity { page = .loading }
+            if failed { page = .loading; workReady = false }
             do {
                 let result: Page
                 switch current {
                 case .activity: result = .activity(try await client.inboxEntries(includingCount: index.polishedIdentity))
-                case .identity: result = .identity(try await client.identityEntries())
+                case .identity:
+                    async let preview = readSkills()
+                    result = .identity(try await client.identityEntries())
+                    skills = await preview
                 case .approvals, .browsers: return
                 }
                 guard !Task.isCancelled, selected == current, session.uses(client) else { return }
                 page = result
             } catch {
                 guard !Task.isCancelled, selected == current, session.uses(client) else { return }
-                if current == .activity, index.polishedIdentity,
-                   error as? WorkspaceClient.Issue == .incompatible || error is DecodingError {
-                    page = .error("Couldn’t load activity updates.")
-                } else {
-                    page = .error(WorkspaceStrings.failure(error))
-                }
+                page = .error(ui.unread(error))
                 session.accessFailed(error, from: client)
             }
         }
     }
 
+    private var failed: Bool { if case .error = page { true } else { false } }
+    private var waiting: Bool { if case .activity = page { false } else { true } }
+
     private var closeButton: some View {
-        WorkspaceAction(title: ui("Close"), icon: "xmark", id: "close-agent", glyph: 14, action: close)
+        PageIconButton(icon: "close", title: ui("Close"), id: "close-agent", side: 44, color: Theme.workspaceSecondary, action: close)
     }
 
     private func editPortrait(_ agent: WorkspaceClient.AgentProfile) -> some View {
-        WorkspaceAction(title: ui("Edit portrait"), icon: "pencil", id: "edit-portrait",
-                        selected: !index.polishedIdentity, glyph: 16) { editingAgent = agent }
-            .background {
-                if index.polishedIdentity { Circle().fill(Theme.surface).frame(width: 36, height: 36) }
-            }
+        PageIconButton(icon: "pencil", title: ui("Edit Agent identity"), id: "edit-portrait", side: 34, size: 18) { editingPicture = true; editingAgent = agent }
+            .background(Theme.surface, in: Circle())
     }
 
     #if os(macOS)
     private var hero: some View {
-        let polished = index.desktopShell && index.polishedIdentity
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             AgentPortrait(image: session.portrait, size: 128)
                 .overlay(alignment: .bottomTrailing) {
                     if let agent = session.index?.agentProfile {
-                        editPortrait(agent).background(Color.workspaceBackground, in: Circle())
+                        editPortrait(agent).padding(3).background(Color.workspaceBackground, in: Circle()).offset(x: 3, y: 3)
                     }
                 }
-            Text(verbatim: session.index?.agentName ?? index.agentName)
-                .font(.system(size: polished ? 21 : 18, weight: .medium)).multilineTextAlignment(.center)
-                .frame(minHeight: polished ? 26 : nil)
-                .padding(.top, polished ? 10 : 12).accessibilityIdentifier("workspace.agent-name")
+            Text(verbatim: session.index?.agentName ?? index.agentName).pageText(21, 26, .medium).lineLimit(1).truncationMode(.tail)
+                .padding(.horizontal, 16).padding(.top, 10).accessibilityIdentifier("workspace.agent-name")
             HStack(spacing: 5) {
-                Image(systemName: "bolt.circle.fill").font(.system(size: 14))
-                    .foregroundStyle(.green).accessibilityHidden(true)
-                Text(session.chat?.busy == true ? ui("Working…") : ui("Connected"))
-                    .font(.system(size: 16)).foregroundStyle(Theme.secondaryText)
+                GlyphIcon("spark", size: 10).foregroundStyle(Color(red: 24 / 255, green: 24 / 255, blue: 24 / 255)).frame(width: 14, height: 14)
+                    .background(Color(red: 0, green: 181 / 255, blue: 40 / 255), in: Circle())
+                Text(ui("Connected")).pageText(16, 22).foregroundStyle(Theme.workspaceSecondary)
             }
-            .frame(minHeight: polished ? 22 : nil)
-            .padding(.top, polished ? 0 : 2)
+            .accessibilityElement(children: .combine).accessibilityIdentifier("workspace.agent-connection")
         }
     }
     #endif
@@ -234,12 +214,13 @@ struct WorkspaceAgentPanel: View {
         if let source { open(source) }
     }
 
+    /// Leaves the panel for a page or a chat of the workspace.
     private func open(_ source: WorkspaceClient.UpdateSource) {
         guard phase == .active, session.uses(client), !session.sending else { return }
         close()
         switch source {
-        case .chat(let id): session.select(id == session.index?.main ? .main : .side(id))
-        case .full(let path): session.openFull(path)
+        case .chat(let id): session.navigate("c/\(id)")
+        case .full(let path): session.navigate(path)
         }
     }
 
@@ -271,7 +252,10 @@ struct WorkspaceAgentPanel: View {
         guard tab != selected, availableTabs.contains(tab) else { return }
         openingChat = nil
         unavailableChat = nil
+        opening = nil
+        unopened = nil
         page = .loading
+        workReady = false
         visibleUpdates = 30
         if index.polishedIdentity || reduced { selected = tab }
         else { withAnimation(.smooth(duration: 0.27)) { selected = tab } }
@@ -315,7 +299,7 @@ struct WorkspaceAgentPanel: View {
                 } label: {
                     tabIcon(tab)
                         .accessibilityHidden(true)
-                        .foregroundStyle(active || hovered == tab ? Theme.text : Theme.secondaryText)
+                        .foregroundStyle(active || hovered == tab ? Theme.text : Theme.workspaceSecondary)
                         .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
                         .contentShape(Rectangle())
                         .background {
@@ -348,162 +332,120 @@ struct WorkspaceAgentPanel: View {
 
     @ViewBuilder private var content: some View {
         switch page {
-        case .loading: ProgressView().padding(24)
-        case .error(let message):
-            Text(ui(message)).font(.callout)
-            Button { retry += 1 } label: {
-                Text(ui("Try Again")).fontWeight(.medium)
-                    .padding(.horizontal, 20).frame(minHeight: 50)
-                    .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
-            }
-            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.retry-panel")
-        case .identity(let entries):
-            identity(entries)
-        case .activity(let inbox):
-            let entries = inbox.entries
-            let polished = index.polishedIdentity
-            VStack(alignment: .leading, spacing: 12) {
-                let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
-                layout {
-                    Text(ui("Updates")).font(polished ? .system(size: sectionSize) : .body.weight(.medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspace.section.updates")
-                    if let count = inbox.unreadCount, polished || !entries.isEmpty {
-                        Text(polished ? ui("Unread notifications: \(count.formatted())") : ui("Unread updates: \(count.formatted())"))
-                            .font(polished ? .system(size: noteSize) : .footnote)
-                            .foregroundStyle(polished ? Theme.workspaceSecondary : Theme.secondaryText)
-                            .accessibilityIdentifier("workspace.updates-count")
-                    }
-                }
-                .frame(minHeight: polished ? 36 : nil)
-                if entries.isEmpty {
-                    Text(ui("No activity updates yet."))
-                        .font(polished ? .system(size: noteSize) : .callout)
-                        .foregroundStyle(polished ? Theme.workspaceSecondary : Theme.secondaryText)
-                        .accessibilityIdentifier("workspace.updates-empty")
-                }
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(entries.prefix(visibleUpdates)) { entry in
-                        if let item = entry.update {
-                            WorkspaceUpdateRow(item: item, sourceTitle: entry.sourceTitle.map { ui($0) }, opening: openingChat?.id == item.id,
-                                               sending: session.sending, openChat: entry.linkedChat == nil ? nil : {
-                                unavailableChat = nil
-                                openingChat = item
-                            }) {
-                                unavailableChat = nil
-                                update = item
-                            }
-                            .disabled(openingChat != nil)
-                            if unavailableChat == item.id {
-                                Text(ui("Original chat unavailable")).font(.callout)
-                                    .padding(.bottom, 8).accessibilityIdentifier("workspace.update-unavailable.\(item.id)")
-                            }
-                        } else { row(entry).padding(.vertical, 8) }
-                        Divider()
-                    }
-                    if entries.count > visibleUpdates {
-                        Button { visibleUpdates += 30 } label: {
-                            Text(ui("Load more"))
-                                .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
-                        }
-                        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.updates-more")
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        case .loading: if selected != .activity { PanelWaiting() }
+        case .error(let message): PanelProblem(text: message, id: "panel") { retry += 1 }
+        case .identity(let entries): identity(entries)
+        case .activity(let inbox): if workReady { updates(inbox) }
         }
     }
 
-    private func row(_ entry: WorkspaceClient.PanelItem) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "tray").font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .frame(width: 40, height: 40)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(ui(entry.title)).font(.body.weight(.medium))
-                    .accessibilityIdentifier("workspace.panel.\(entry.id)")
-                Text(verbatim: entry.detail).font(.callout).foregroundStyle(Theme.secondaryText)
-            }.textSelection(.enabled)
+    @ViewBuilder private func updates(_ inbox: WorkspaceClient.ActivityInbox) -> some View {
+        let entries = inbox.entries, layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            PanelHeading(title: ui("Updates"), id: "section.updates")
+            if let count = inbox.unreadCount {
+                Text(ui("Unread notifications: \(count)")).pageText(13, 18).foregroundStyle(Theme.workspaceSecondary).fixedSize()
+                    .accessibilityIdentifier("workspace.updates-count")
+            }
+        }
+        if entries.isEmpty { PanelNote(text: ui("No activity updates yet."), id: "updates-empty") }
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(entries.prefix(visibleUpdates)) { entry in
+                if let item = entry.update {
+                    WorkspaceUpdateRow(item: item, sourceTitle: entry.sourceTitle.map { ui($0) }, opening: openingChat?.id == item.id, sending: session.sending,
+                                       accent: session.palette.fill, openChat: entry.linkedChat == nil ? nil : {
+                        unavailableChat = nil
+                        openingChat = item
+                    }) {
+                        unavailableChat = nil
+                        update = item
+                    }
+                    .disabled(openingChat != nil)
+                    if unavailableChat == item.id {
+                        Text(ui("Original chat unavailable")).pageText(12, 18).foregroundStyle(Theme.problem)
+                            .padding(.bottom, 8).accessibilityIdentifier("workspace.update-unavailable.\(item.id)")
+                    }
+                } else {
+                    PanelRow(icon: "activity", title: ui(entry.title), id: "panel.\(entry.id)", details: [entry.detail], open: {}) { EmptyView() }.disabled(true)
+                }
+                Theme.cardRule.frame(height: 1)
+            }
+        }
+        if entries.count > visibleUpdates {
+            Button(ui("Show more (\(visibleUpdates.formatted()) of \(entries.count.formatted()))")) { visibleUpdates += 30 }.buttonStyle(PageButtonStyle(inset: 16))
+                .padding(.top, 12).accessibilityIdentifier("workspace.updates-more")
         }
     }
 
     private func identity(_ entries: [WorkspaceClient.PanelItem]) -> some View {
         let polished = index.polishedIdentity
-        let editInset = polished ? max(0, (Theme.buttonHeight - 44) / 2) : 0
         return VStack(spacing: 16) {
+            if let unopened {
+                Text(verbatim: unopened).pageText(14, 21).foregroundStyle(Theme.problem).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("workspace.identity-problem")
+            }
             VStack(alignment: .leading, spacing: 12) {
-                Text(ui("Shape how your Agent shows up."))
-                    .font(polished ? .system(size: noteSize) : nil)
-                    .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-                    .foregroundStyle(Color(light: 0x666666, dark: 0xB6B8BC))
+                Text(ui("Shape how your Agent shows up.")).pageText(13, 22).foregroundStyle(Theme.workspaceSecondary)
                     .accessibilityIdentifier("workspace.section.identity")
                 if let agent = session.index?.agentProfile {
-                    Button { editingAgent = agent } label: {
-                        Group {
-                            if polished {
-                                HStack(spacing: 8) {
-                                    TabGlyph(key: "pencil").stroke(style: .navigation(16))
-                                        .frame(width: 16, height: 16).accessibilityHidden(true)
-                                    Text(ui("Edit")).font(.system(size: sectionSize))
-                                }
-                            } else { Label(ui("Edit"), systemImage: "pencil") }
-                        }
-                        .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
-                        .background { Capsule().fill(Color(light: 0xD5D5D5, dark: 0x434445)).padding(.vertical, editInset) }
-                        .contentShape(Capsule())
+                    Button { editingPicture = false; editingAgent = agent } label: {
+                        HStack(spacing: 8) { GlyphIcon("pencil", size: 16); Text(ui("Edit")).pageText(14, 18) }
+                            .foregroundStyle(Theme.text).frame(maxWidth: .infinity, minHeight: Theme.control)
+                            .background(Color(light: 0xD5D5D5, dark: 0x434445), in: Capsule()).contentShape(Capsule())
                     }
-                    .buttonStyle(WorkspacePress()).accessibilityLabel(ui("Edit agent identity"))
+                    .buttonStyle(WorkspacePress()).accessibilityLabel(ui("Edit Agent identity"))
                     .accessibilityIdentifier("workspace.edit-agent")
-                    .padding(.vertical, -editInset)
-                } else {
-                    Text(ui("Edit the name and portrait in the full workspace."))
-                        .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 98, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 98, alignment: .topLeading)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20))
-            .padding(.bottom, 4)
+            .padding(.top, 4).padding(.bottom, 4)
             let columns = [GridItem(.adaptive(minimum: typeSize >= .xxLarge ? 220 : 132), spacing: 16)]
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(entries) { entry in
-                    if entry.revision != nil {
-                        Button { editing = entry } label: { IdentityCard(entry: entry, polished: polished, ui: ui) }
-                            .buttonStyle(WorkspacePress())
-                            .accessibilityHint(ui("Edit \(ui(entry.title))"))
-                            .accessibilityIdentifier("workspace.edit.\(entry.id)")
-                    } else {
-                        DisclosureGroup { Text(verbatim: entry.detail).textSelection(.enabled) } label: { IdentityCard(entry: entry, polished: polished, ui: ui) }
-                            .accessibilityIdentifier("workspace.identity.\(entry.id)")
-                    }
+                    Button { opening = entry } label: { IdentityCard(entry: entry, polished: polished, ui: ui) }
+                        .buttonStyle(WorkspacePress()).disabled(entry.revision == nil)
+                        .accessibilityHint(ui("Edit \(ui(entry.title))"))
+                        .accessibilityIdentifier("workspace.edit.\(entry.id)")
                 }
             }
             Button {
                 guard selected == .identity, session.uses(client) else { return }
                 if polished, case .failed = skills {
                     skills = .loading
-                    skillsRetry += 1
+                    Task { skills = await readSkills() }
                 } else if !polished || !skills.isLoading {
-                    showingSkills = true
+                    if index.nativeSkillSheet && client.matchesAccessHost(session.host) { showingSkills = true } else { listingSkills = true }
                 }
             } label: {
                 IdentityCard(skills: skills, polished: polished, ui: ui)
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.agent.skills")
             .disabled(polished && skills.isLoading)
-            .task(id: skillsRetry) {
-                skills = .loading
-                do {
-                    let rows = try await client.collection(.skills).rows
-                    guard !Task.isCancelled, selected == .identity, session.uses(client) else { return }
-                    skills = .ready(rows)
-                } catch {
-                    guard !Task.isCancelled, selected == .identity, session.uses(client) else { return }
-                    skills = .failed
-                    session.accessFailed(error, from: client)
-                }
-            }
+        }
+    }
+
+    private func readSkills() async -> SkillsPreview {
+        do { return .ready(try await client.collection(.skills).rows) }
+        catch {
+            session.accessFailed(error, from: client)
+            return .failed
+        }
+    }
+
+    private func read(_ item: WorkspaceClient.PanelItem) async {
+        unopened = nil
+        do {
+            let original = try await client.identityOriginal(item)
+            guard !Task.isCancelled, selected == .identity, session.uses(client) else { return }
+            opening = nil
+            editing = original
+        } catch {
+            guard !Task.isCancelled else { return }
+            opening = nil
+            session.accessFailed(error, from: client)
+            unopened = ui.explained(error)
         }
     }
 }
@@ -525,9 +467,6 @@ private struct IdentityCard: View {
     let stop: CGFloat
     let skills, polished: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var heading: CGFloat = 16
-    @ScaledMetric(relativeTo: .caption2) private var captionSize: CGFloat = 10
-    @ScaledMetric(relativeTo: .caption) private var note: CGFloat = 11
 
     init(entry: WorkspaceClient.PanelItem, polished: Bool, ui: WorkspaceStrings) {
         self.polished = polished
@@ -574,25 +513,15 @@ private struct IdentityCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: polished ? 0 : 2) {
-            Text(verbatim: title).font(.system(size: heading)).fixedSize(horizontal: false, vertical: true)
-                .frame(minHeight: polished ? 22 : nil)
-            Text(verbatim: caption).font(.system(size: polished ? captionSize : note)).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: title).pageText(16, 22).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: caption).pageText(10, 15).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
-            HStack(alignment: .bottom, spacing: polished ? 0 : 4) {
-                Text(verbatim: preview).font(.system(size: note))
-                    .lineLimit(polished && skills && typeSize.isAccessibilitySize ? nil : 2)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: polished ? .infinity : nil, alignment: .leading)
-                if polished {
-                    TabGlyph(key: skills ? "tools" : "heart").fill(.white.opacity(136/255))
-                        .frame(width: 20, height: 20).padding(.trailing, -2).accessibilityHidden(true)
-                } else {
-                    Spacer(minLength: 0)
-                    Image(systemName: skills ? "wrench.fill" : "heart.fill")
-                        .foregroundStyle(.white.opacity(0.6)).accessibilityHidden(true)
-                }
-            }
+            Text(verbatim: preview).pageText(11, 16.5).lineLimit(skills && typeSize.isAccessibilitySize ? nil : 2).padding(.trailing, 18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            TabGlyph(key: skills ? "tools" : "heart").fill(.white.opacity(136/255)).frame(width: 20, height: 20).offset(x: 2).accessibilityHidden(true)
         }
         .foregroundStyle(.white).multilineTextAlignment(.leading)
         .padding(16)

@@ -245,159 +245,271 @@ final class WorkspacePlayback {
     }
 }
 
-struct WorkspacePlaybackView: View {
-    @Environment(\.workspaceStrings) private var ui
-    let playback: WorkspacePlayback
-    let name: String
-    let failed: () -> Void
-    @Environment(\.scenePhase) private var phase
-    @State private var ready = false
-    @State private var running = false
-    @State private var ended = false
-    @State private var position = 0.0
-    @State private var interrupted: Double?
-    @State private var observer: Any?
+/// Decision 0313: a recording or video of the workspace, read from the Host a part at a time as it plays.
+@Observable
+final class WorkspaceFilePlayback {
+    let client: WorkspaceClient
+    let path: String
+    let video: Bool
+    @ObservationIgnored let player = AVPlayer()
+    @ObservationIgnored let source: WorkspaceFileParts
+    @ObservationIgnored private var observer: Any?
+    @ObservationIgnored private var watches: Set<AnyCancellable> = []
+    private(set) var ready = false
+    /// The system's player can't read it; the web view's can (WebM, Ogg).
+    private(set) var needsWeb = false
+    private(set) var failed = false
+    private(set) var running = false
+    private(set) var started = false
+    private(set) var ended = false
+    private(set) var position = 0.0
+    private(set) var length = 0.0
+    private(set) var size: CGSize?
+    var muted = false { didSet { player.isMuted = muted } }
+    var volume: Double = 1 { didSet { player.volume = Float(volume); muted = volume == 0 } }
+    var rate: Float = 1 {
+        didSet {
+            player.defaultRate = rate
+            if running { player.rate = rate }
+        }
+    }
 
-    private var player: AVPlayer { playback.player }
-    private var length: Double { playback.media.duration }
-    private var title: String {
-        if ended { return ui("Play again") }
-        return running ? ui("Pause") : ui("Play")
+    init(path: String, video: Bool, client: WorkspaceClient, search: UUID?) {
+        self.client = client
+        self.path = path
+        self.video = video
+        source = WorkspaceFileParts(path: path, client: client, search: search)
+        player.allowsExternalPlayback = true
+        player.audiovisualBackgroundPlaybackPolicy = .pauses
+    }
+
+    func prepare() async {
+        guard player.currentItem == nil, !needsWeb, !failed else { return }
+        let asset = source.asset
+        do {
+            let (playable, time) = try await asset.load(.isPlayable, .duration)
+            guard playable else { throw URLError(.cannotDecodeContentData) }
+            if video {
+                guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw URLError(.cannotDecodeContentData) }
+                let (natural, turn) = try await track.load(.naturalSize, .preferredTransform), box = CGRect(origin: .zero, size: natural).applying(turn)
+                size = CGSize(width: abs(box.width), height: abs(box.height))
+            }
+            guard !Task.isCancelled else { return }
+            length = time.seconds.isFinite ? time.seconds : 0
+            let item = AVPlayerItem(asset: asset)
+            item.publisher(for: \.status).receive(on: DispatchQueue.main).sink { [weak self] status in
+                self?.ready = status == .readyToPlay
+                if status == .failed { self?.failed = true }
+            }.store(in: &watches)
+            player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main).sink { [weak self] status in
+                guard let self else { return }
+                running = status != .paused
+                if running { started = true; ended = false }
+            }.store(in: &watches)
+            NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item).receive(on: DispatchQueue.main).sink { [weak self] _ in self?.ended = true }.store(in: &watches)
+            NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: item).receive(on: DispatchQueue.main).sink { [weak self] _ in self?.failed = true }.store(in: &watches)
+            observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
+                MainActor.assumeIsolated { if time.seconds.isFinite { self?.position = max(0, time.seconds) } }
+            }
+            player.replaceCurrentItem(with: item)
+        } catch {
+            guard !Task.isCancelled else { return }
+            // Nothing came from the Host, or it came and isn't for this player.
+            if source.problem == nil { needsWeb = true } else { failed = true }
+        }
+    }
+
+    func toggle() {
+        if running { player.pause(); return }
+        if ended { seek(0) }
+        player.playImmediately(atRate: rate)
+    }
+
+    func seek(_ seconds: Double) {
+        let place = min(max(0, seconds), length)
+        ended = false
+        position = place
+        player.seek(to: CMTime(seconds: place, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func stop() {
+        player.pause()
+        if let observer { player.removeTimeObserver(observer) }
+        observer = nil
+        watches.removeAll()
+        player.replaceCurrentItem(with: nil)
+        source.stop()
+    }
+}
+
+struct WorkspaceFilePlayer: View {
+    let playback: WorkspaceFilePlayback
+    let name: String
+    var inline = false
+    let failed: () -> Void
+
+    var body: some View {
+        GeometryReader { bounds in
+            let inset: CGFloat = inline || playback.needsWeb ? 0 : 16
+            let width = max(1, bounds.size.width - 2 * inset)
+            Group {
+                if playback.needsWeb {
+                    WorkspaceWebMedia(playback: playback, failed: failed).accessibilityLabel(name).accessibilityIdentifier("workspace.media-web")
+                } else if playback.video { video(in: CGSize(width: width, height: max(1, bounds.size.height - 2 * inset))) }
+                else { AudioBar(playback: playback).frame(width: min(560, width)).opacity(playback.ready || playback.length > 0 ? 1 : 0.6) }
+            }
+            .padding(.horizontal, inset).padding(.top, inset / 2).padding(.bottom, inset * 1.5)
+            .frame(width: bounds.size.width, height: bounds.size.height)
+        }
+        .task { await playback.prepare() }
+        .onChange(of: playback.failed) { _, bad in if bad { failed() } }
+        .onDisappear { playback.stop() }
+    }
+
+    @ViewBuilder private func video(in room: CGSize) -> some View {
+        if let size = playback.size, size.width > 0, size.height > 0 {
+            let scale = min(1, room.width / size.width, room.height / size.height)
+            VideoSurface(player: playback.player, controls: playback.started)
+                .overlay {
+                    if !playback.started {
+                        Button { playback.toggle() } label: {
+                            Image(systemName: "play.fill").font(.system(size: 27)).foregroundStyle(.white).offset(x: 2).frame(width: 60, height: 60)
+                                .background(.black.opacity(0.3), in: Circle()).contentShape(Circle())
+                        }
+                        .buttonStyle(WorkspacePress()).disabled(!playback.ready).accessibilityIdentifier("workspace.media-toggle")
+                    }
+                }
+                .frame(width: size.width * scale, height: size.height * scale).clipShape(RoundedRectangle(cornerRadius: 12))
+                .accessibilityElement(children: .contain).accessibilityLabel(name).accessibilityIdentifier("workspace.media-video")
+        } else { Color.clear }
+    }
+}
+
+/// The bar of a recording, as the page's audio has it.
+private struct AudioBar: View {
+    @Environment(\.workspaceStrings) private var ui
+    @Bindable var playback: WorkspaceFilePlayback
+    @State private var loud = false
+    @State private var dragged: Double?
+
+    private func time(_ seconds: Double) -> String {
+        let whole = Int(seconds.rounded(.down)), hours = whole / 3_600
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, whole / 60 % 60, whole % 60) : String(format: "%02d:%02d", whole / 60, whole % 60)
     }
 
     var body: some View {
-        VStack(spacing: 16) {
-            if playback.media.video {
-                VideoSurface(player: player)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityElement().accessibilityLabel(name)
-                    .accessibilityIdentifier("workspace.media-video")
-            } else {
-                Spacer(minLength: 0)
-                Image(systemName: "waveform").font(.system(size: 48, weight: .light))
-                    .foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
-            }
-            controls
-            if !playback.media.video { Spacer(minLength: 0) }
-        }
-        .onAppear {
-            guard observer == nil else { return }
-            observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { time in
-                MainActor.assumeIsolated {
-                    if time.seconds.isFinite, !ended, interrupted == nil { position = max(0, min(time.seconds, length)) }
+        let position = dragged ?? playback.position
+        HStack(spacing: 0) {
+            button("gobackward.15", 13, .light, ui("Skip back 15 seconds"), id: "media-back") { playback.seek(playback.position - 15) }.frame(width: 28)
+            button(playback.running ? "pause.fill" : "play.fill", 14.5, .regular, playback.running ? ui("Pause") : ui("Play"), id: "media-toggle") { playback.toggle() }.frame(width: 28)
+            button("goforward.15", 13, .light, ui("Skip forward 15 seconds"), id: "media-forward") { playback.seek(playback.position + 15) }.frame(width: 28)
+            Text(verbatim: time(position)).frame(minWidth: 34, alignment: .leading).padding(.leading, 9)
+            GeometryReader { track in
+                let part = playback.length > 0 ? min(1, position / playback.length) : 0, span = max(1, track.size.width - 9)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.1)).frame(height: 5)
+                    Capsule().fill(.white.opacity(0.35)).frame(width: 4.5 + span * part, height: 5)
+                    Circle().fill(.white).frame(width: 9, height: 9).offset(x: span * part)
                 }
+                .frame(maxHeight: .infinity).contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { dragged = min(1, max(0, ($0.location.x - 4.5) / span)) * playback.length }.onEnded { _ in
+                    if let dragged { playback.seek(dragged) }
+                    dragged = nil
+                })
             }
-        }
-        .onReceive(playback.item.publisher(for: \.status).receive(on: DispatchQueue.main)) { status in
-            ready = status == .readyToPlay
-            if status == .failed { failed() }
-        }
-        .onReceive(player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main)) { running = $0 != .paused }
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: playback.item)) { _ in
-            ended = true
-            position = length
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: playback.item)) { _ in failed() }
-        .onChange(of: phase) { _, state in
-            guard player.currentItem === playback.item else { return }
-            if state != .active {
-                player.pause()
-                if interrupted == nil, !ended {
-                    let time = player.currentTime().seconds
-                    interrupted = time.isFinite && time > 0 ? min(time, length) : position
+            .accessibilityElement().accessibilityLabel(ui("Playback position")).accessibilityValue(time(position) + " / " + time(playback.length))
+            .accessibilityAdjustableAction { playback.seek(playback.position + ($0 == .increment ? 5 : -5)) }.accessibilityIdentifier("workspace.media-position")
+            Text(verbatim: time(playback.length)).frame(minWidth: 34, alignment: .trailing).padding(.leading, 1)
+            button(playback.muted ? "speaker.slash.fill" : "speaker.wave.3.fill", 16, .regular, ui("Volume"), id: "media-volume") { loud = true }.frame(width: 30).padding(.leading, 12)
+                .popover(isPresented: $loud, arrowEdge: .top) {
+                    HStack(spacing: 10) {
+                        Button { playback.muted.toggle() } label: { Image(systemName: playback.muted ? "speaker.slash.fill" : "speaker.fill").frame(width: 24, height: 24) }
+                            .buttonStyle(WorkspacePress()).accessibilityLabel(playback.muted ? ui("Unmute") : ui("Mute")).accessibilityIdentifier("workspace.media-mute")
+                        Slider(value: $playback.volume, in: 0...1).frame(width: 120).accessibilityLabel(ui("Volume")).accessibilityIdentifier("workspace.media-loudness")
+                    }
+                    .padding(12).presentationCompactAdaptation(.popover)
                 }
-            } else if let prior = interrupted {
-                interrupted = nil
-                player.pause()
-                if !ended, prior > 0 { seek(prior) }
-            }
+            // The page's own icon; the system's button, which opens the list, is under it.
+            Image(systemName: "airplay.video").font(.system(size: 13.5, weight: .light)).accessibilityHidden(true).frame(width: 18, height: 18)
+                .overlay { RoutePicker(player: playback.player).opacity(0.02) }.padding(.leading, 10.5).accessibilityLabel(ui("AirPlay")).accessibilityIdentifier("workspace.media-airplay")
+            Menu {
+                Picker(ui("Playback Speed"), selection: $playback.rate) {
+                    ForEach([0.5, 1, 1.25, 1.5, 2] as [Float], id: \.self) { Text(verbatim: $0.formatted() + "×").tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: { Image(systemName: "chevron.right.2").font(.system(size: 15, weight: .light)).frame(width: 28, height: 31).contentShape(Rectangle()) }
+                .workspaceValueMenu().fixedSize().padding(.leading, 8).accessibilityLabel(ui("Playback Speed")).accessibilityIdentifier("workspace.media-speed")
         }
-        .onDisappear {
-            if let observer { player.removeTimeObserver(observer); self.observer = nil }
-            playback.stop()
-        }
+        .font(.system(size: 12).monospacedDigit()).foregroundStyle(.white).padding(.leading, 8.5).padding(.trailing, 11.5).frame(height: 31)
+        .background(.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 8)).disabled(!playback.ready)
+        .accessibilityElement(children: .contain)
     }
 
-    private var controls: some View {
-        HStack(spacing: 14) {
-            Button {
-                if running { player.pause() }
-                else {
-                    if ended { seek(0) }
-                    player.play()
-                }
-            } label: {
-                Image(systemName: ended ? "arrow.counterclockwise" : running ? "pause.fill" : "play.fill")
-                    .font(.system(size: 19, weight: .medium)).frame(width: 50, height: 50)
-                    .foregroundStyle(Color.workspaceBackground)
-                    .background(Theme.text, in: Circle()).contentShape(Rectangle())
-            }
-            .buttonStyle(WorkspacePress()).accessibilityLabel(title).accessibilityIdentifier("workspace.media-toggle")
-            VStack(spacing: 0) {
-                Slider(value: Binding(get: { position }, set: seek), in: 0...length)
-                    .tint(Theme.text).frame(minHeight: 44)
-                    .accessibilityLabel(ui("Playback position"))
-                    .accessibilityValue(time(position) + " / " + time(length))
-                    .accessibilityIdentifier("workspace.media-position")
-                HStack {
-                    Text(verbatim: time(position))
-                    Spacer()
-                    Text(verbatim: time(length))
-                }
-                .font(.footnote.monospacedDigit()).foregroundStyle(Theme.secondaryText)
-                .accessibilityHidden(true)
-            }
-        }
-        .disabled(!ready || phase != .active)
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 24))
-    }
-
-    private func time(_ seconds: Double) -> String {
-        Duration.seconds(seconds).formatted(.time(pattern: length >= 3600 ? .hourMinuteSecond : .minuteSecond))
-    }
-
-    private func seek(_ seconds: Double) {
-        ended = seconds == length
-        position = seconds
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    private func button(_ symbol: String, _ size: CGFloat, _ weight: Font.Weight, _ title: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol).font(.system(size: size, weight: weight)).offset(y: symbol.hasPrefix("go") ? -1 : 0).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle()) }
+            .buttonStyle(WorkspacePress()).help(title).accessibilityLabel(title).accessibilityIdentifier("workspace.\(id)")
     }
 }
 
 #if os(iOS)
+import AVKit
 import UIKit
 
-private struct VideoSurface: UIViewRepresentable {
+private struct VideoSurface: UIViewControllerRepresentable {
     let player: AVPlayer
+    let controls: Bool
 
-    final class Surface: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-    }
-
-    func makeUIView(context: Context) -> Surface { Surface() }
-    func updateUIView(_ view: Surface, context: Context) {
-        let layer = view.layer as? AVPlayerLayer
-        layer?.videoGravity = .resizeAspect
-        layer?.player = player
-    }
-}
-#else
-import AppKit
-
-private struct VideoSurface: NSViewRepresentable {
-    let player: AVPlayer
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        let layer = AVPlayerLayer()
-        layer.videoGravity = .resizeAspect
-        view.layer = layer
-        view.wantsLayer = true
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let view = AVPlayerViewController()
+        view.player = player
+        view.allowsPictureInPicturePlayback = false
         return view
     }
 
-    func updateNSView(_ view: NSView, context: Context) {
-        (view.layer as? AVPlayerLayer)?.player = player
+    func updateUIViewController(_ view: AVPlayerViewController, context: Context) { view.showsPlaybackControls = controls }
+}
+
+private struct RoutePicker: UIViewRepresentable {
+    let player: AVPlayer
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .white
+        view.activeTintColor = .white
+        return view
     }
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+#else
+import AppKit
+import AVKit
+
+private struct VideoSurface: NSViewRepresentable {
+    let player: AVPlayer
+    let controls: Bool
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.player = player
+        view.videoGravity = .resizeAspect
+        view.showsFullScreenToggleButton = true
+        view.allowsPictureInPicturePlayback = true
+        view.speeds = AVPlaybackSpeed.systemDefaultSpeeds
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) { view.controlsStyle = controls ? .inline : .none }
+}
+
+private struct RoutePicker: NSViewRepresentable {
+    let player: AVPlayer
+    func makeNSView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.isRoutePickerButtonBordered = false
+        view.player = player
+        view.setRoutePickerButtonColor(.white, for: .normal)
+        view.setRoutePickerButtonColor(.white, for: .active)
+        return view
+    }
+    func updateNSView(_ view: AVRoutePickerView, context: Context) {}
 }
 #endif

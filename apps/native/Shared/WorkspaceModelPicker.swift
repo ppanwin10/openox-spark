@@ -2,7 +2,7 @@ import SwiftUI
 
 struct WorkspaceModelFailure: View {
     @Environment(\.workspaceStrings) private var ui
-    enum Action { case choose, settings, newChat, full }
+    enum Action { case choose, settings, newChat }
 
     let issue: WorkspaceClient.ModelIssue
     let detail: String?
@@ -11,8 +11,8 @@ struct WorkspaceModelFailure: View {
     var current = true
     var changed = false
     let enabled: Bool
+    var accent = WorkspaceAppearance.Accent.auto
     let recover: (Action) -> Void
-    @State private var expanded = false
 
     private var title: String {
         guard changed else { return issue.title(ui) }
@@ -30,60 +30,39 @@ struct WorkspaceModelFailure: View {
         case .missing: ui("Add an AI service in Models, then try again.")
         case .auth: ui("Open Models to sign in again or update the key for that service.")
         case .offline: ui("Check that the computer or service running the model is available, then try again.")
-        case .unknown: ui("Open the full workspace to review this request.")
+        case .unknown: ui("Try again, or choose another model.")
         }
     }
 
     private var action: (Action, String) {
         switch issue {
-        case .unknown: (.full, ui("Open full workspace"))
         case .missing, .auth, .offline, .credits: (.settings, ui("Open Models"))
         case .context where !forUpdates: (.newChat, ui("New chat"))
-        default: (.choose, forUpdates ? ui("Choose default model") : ui("Choose another model"))
+        default: (.choose, forUpdates ? ui("Open Models") : ui("Choose another model"))
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: title).pageText(17, 22, .semibold).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("workspace.failure.\(id)")
             if current {
-                if changed {
-                    Text(forUpdates ? ui("The failed update wasn’t repeated.") :
-                        ui("Your last message wasn’t sent again. Send a message when you’re ready to continue.")).font(.callout)
-                } else { Text(verbatim: advice).font(.callout) }
-                if forUpdates && issue != .unknown {
-                    Text(ui("The default model applies to future updates and new chats. Existing chats keep their model."))
-                        .font(.callout).foregroundStyle(Theme.secondaryText)
+                Group {
+                    if changed {
+                        Text(forUpdates ? ui("The failed update wasn’t repeated.") :
+                            ui("Your last message wasn’t sent again. Send a message when you’re ready to continue."))
+                    } else { Text(verbatim: advice) }
+                    if forUpdates && issue != .unknown {
+                        Text(ui("The default model applies to future updates and new chats. Existing chats keep their model."))
+                    }
                 }
+                .pageText(14, 20).foregroundStyle(Theme.workspaceSecondary)
             }
+            if let detail, !detail.isEmpty { TechnicalDetails(text: detail, id: id) }
             if current && !changed {
                 let (next, title) = action
-                Button { recover(next) } label: {
-                    Text(verbatim: title).font(.callout.weight(.medium)).multilineTextAlignment(.center)
-                        .padding(.horizontal, 16).padding(.vertical, 8).frame(minWidth: 44, minHeight: 44)
-                        .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule())
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(WorkspacePress()).disabled(!enabled).opacity(enabled ? 1 : 0.5)
-                .accessibilityIdentifier("workspace.recover.\(id)")
-            }
-            if let detail, !detail.isEmpty {
-                Button { expanded.toggle() } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
-                        Text(ui("Technical details"))
-                    }
-                    .font(.footnote.weight(.medium)).foregroundStyle(Theme.secondaryText)
-                    .frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(WorkspacePress())
-                .accessibilityValue(expanded ? ui("Expanded") : ui("Collapsed"))
-                .accessibilityIdentifier("workspace.details.\(id)")
-                if expanded {
-                    Text(verbatim: detail).font(.footnote.monospaced()).textSelection(.enabled)
-                        .accessibilityIdentifier("workspace.diagnostic.\(id)")
-                }
+                Button(title) { recover(next) }.buttonStyle(PageButtonStyle(kind: .primary, height: forUpdates ? 44 : 36, accent: accent)).disabled(!enabled)
+                    .padding(.top, 6).accessibilityIdentifier("workspace.recover.\(id)")
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -103,7 +82,6 @@ struct WorkspaceModelPicker: View {
     @State private var original: WorkspaceClient.Model?
     @State private var choice: WorkspaceClient.Model?
     @State private var query = ""
-    @State private var managing = false
     @State private var confirming = false
     @State private var saving = false
     @State private var problem: String?
@@ -119,14 +97,7 @@ struct WorkspaceModelPicker: View {
     }
 
     var body: some View {
-        Group {
-            if managing, let client = session.client, let catalog, let connections = catalog.connections {
-                WorkspaceModelConnections(client: client, session: session, connections: connections, usageAvailable: catalog.usageAvailable,
-                                          back: { managing = false }, full: openFull, updated: { self.catalog = $0 })
-            } else {
-                picker
-            }
-        }
+        picker
         #if os(macOS)
         .frame(width: 500, height: 520)
         #endif
@@ -164,12 +135,7 @@ struct WorkspaceModelPicker: View {
                 Button(ui("Refresh")) { reload += 1 }.accessibilityIdentifier("workspace.model-refresh")
             }
             HStack {
-                Button {
-                    if catalog?.connections != nil, let client = session.client, client.matchesAccessHost(session.host), session.uses(client) {
-                        searching = false
-                        managing = true
-                    } else { openFull() }
-                } label: {
+                Button(action: openFull) {
                     Text(ui("Manage connections")).frame(minHeight: 50).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).disabled(saving || catalog == nil && problem == nil)

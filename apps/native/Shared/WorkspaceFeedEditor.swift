@@ -79,13 +79,10 @@ struct WorkspaceFeedEditor: View {
             } label: {
                 Text(verbatim: action).fontWeight(.semibold)
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    #if os(macOS)
-                    .foregroundStyle(.black)
-                    #endif
             }
             .disabled(!canApply)
             #if os(macOS)
-            .buttonStyle(PillButtonStyle())
+            .buttonStyle(PageButtonStyle(kind: .primary, height: 44, wide: true, accent: session.palette))
             .keyboardShortcut(mode == .edit && !disconnected ? KeyboardShortcut("s", modifiers: .command) : nil)
             #else
             .opacity(canApply ? 1 : 0.45)
@@ -135,7 +132,7 @@ struct WorkspaceFeedEditor: View {
                 .background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(focused ? Theme.accent : Theme.outline, lineWidth: focused ? 2 : 1).allowsHitTesting(false)
+                        .strokeBorder(focused ? Theme.link : Theme.cardRule).allowsHitTesting(false)
                 }
                 .padding(.vertical, 16)
             actions

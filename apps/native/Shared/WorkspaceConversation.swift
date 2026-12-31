@@ -44,7 +44,7 @@ final class WorkspaceConversation {
             inputID = latest?.id
             let last = shown.blocks.last?.kind
             answer = !shown.busy && shown.error == nil && last?.type == "agentContent" && last?.failure != true
-                ? last?.items?.last?.text : nil
+                ? last?.items?.last { $0.beside == nil }?.text : nil
         }
 
         init(watch: WorkspaceScreenClient.WatchTalk, model: WorkspaceClient.Model) {

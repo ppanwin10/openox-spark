@@ -45,13 +45,10 @@ extension WorkspaceClient {
         let id: UUID
         let path: String
         let data: Data
-        let image: CGImage
 
         @concurrent static func read(_ url: URL) async throws -> Self {
-            let ext = url.pathExtension.lowercased()
-            guard url.isFileURL, WorkspaceClient.supportsPicture(url.lastPathComponent), let type = UTType(filenameExtension: ext) else {
-                throw Issue.preview
-            }
+            let ext = url.pathExtension.lowercased(), name = url.lastPathComponent
+            guard url.isFileURL, WorkspaceClient.supportsPortrait(name), let type = UTType(filenameExtension: ext) else { throw Issue.preview }
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -60,10 +57,15 @@ extension WorkspaceClient {
             let handle = try FileHandle(forReadingFrom: url)
             defer { handle.closeFile() }
             guard let data = try handle.read(upToCount: Portrait.limit + 1), data.count == size else { throw Issue.preview }
-            let image = try WorkspaceClient.decodePicture(data, expected: type, portrait: true)
-            let id = UUID()
-            return Self(id: id, path: "artifacts/avatar-\(id.uuidString.lowercased()).\(ext)", data: data, image: image)
+            if ext != "svg" { _ = try WorkspaceClient.decodePicture(data, expected: type, portrait: true) }
+            let id = UUID(), kept = String(name.map { $0.isASCII && ($0.isLetter || $0.isNumber) || "._-".contains($0) ? $0 : "_" }.suffix(100))
+            return Self(id: id, path: "artifacts/avatar-\(id.uuidString.lowercased())-\(kept)", data: data)
         }
+    }
+
+    /// Decision 0250: a vector is drawn by the Host, once it is the portrait.
+    nonisolated static func supportsPortrait(_ path: String) -> Bool {
+        supportsPicture(path) || Document.validPath(path) && path.lowercased().hasSuffix(".svg")
     }
 
     nonisolated func agentIdentity(from value: Identity) throws -> (editable: AgentProfile?, portrait: Portrait?) {
@@ -95,7 +97,7 @@ extension WorkspaceClient {
         let result: Listing = try await get("library?category=images&limit=60&sort=name&q=" + ComputerAPI.segment(query) + next)
         guard result.available == true, let rows = result.items, rows.count <= 60 else { throw Issue.incompatible }
         let items: [Portrait] = try rows.compactMap { row in
-            guard !row.missing, let path = row.path, Self.supportsPicture(path), let size = row.size,
+            guard !row.missing, let path = row.path, Self.supportsPortrait(path), let size = row.size,
                   size > 0, size <= Portrait.limit else { return nil }
             let proof = Artwork(id: row.id, sha256: row.sha256 ?? "")
             guard proof.valid else { throw Issue.incompatible }
@@ -151,7 +153,7 @@ extension WorkspaceClient {
         try checkScope(original.scope)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf16.count <= 100 else { throw Issue.incompatible }
-        if case .use(let item) = change, !Self.supportsPicture(item.path) || !item.proof.valid { throw Issue.preview }
+        if case .use(let item) = change, !Self.supportsPortrait(item.path) || !item.proof.valid { throw Issue.preview }
         let edit = Edit(nativeEdit: original.scope, name: trimmed, expectedRevision: original.revision, change: change)
         let result: Identity.Agent = try await write("PATCH", "identity", edit)
         guard result.revision == original.revision + 1, result.name == trimmed else { throw Issue.unconfirmed }

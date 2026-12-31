@@ -35,6 +35,12 @@ final class WorkspaceDictation {
     @ObservationIgnored private var seconds = 0.0
     @ObservationIgnored private var silence = 0.0
     @ObservationIgnored private var endedByItself: ContinuousClock.Instant?
+    /// A service that takes a recording as a whole, and what it gets: its words come at the end.
+    @ObservationIgnored private var service: String?
+    @ObservationIgnored private var recording = Data()
+    @ObservationIgnored private var loudest = 0.0
+    @ObservationIgnored private var send: ((Data, String) async throws -> String)?
+    static let services: Set<String> = ["gemini", "openai", "media"]
     @ObservationIgnored private(set) var shown = ""
 
     /// `patience`: how long the microphone may hand over nothing at all, before it counts as taken away.
@@ -49,13 +55,14 @@ final class WorkspaceDictation {
         Task { await refresh() }
     }
 
-    /// `engine`: whom the Host wants to recognize speech. `open`: asks for the microphone and opens it.
-    func start(_ box: Box, engine: @escaping () async throws -> String, open: @escaping () async throws -> Microphone) {
+    /// `engine`: whom the Host wants to recognize speech. `open`: asks for the microphone and opens it. `send`: has a service of the Host's write down a recording.
+    func start(_ box: Box, engine: @escaping () async throws -> String, open: @escaping () async throws -> Microphone, send: ((Data, String) async throws -> String)? = nil) {
         guard !active, let draft = box.read() else { return }
         let mine = UUID()
         id = mine; self.box = box
         active = true; finishing = false; listening = false; trouble = nil
         before = draft; shown = draft; words = ""; language = nil; kept = []; levels = Self.still; seconds = 0; silence = 0
+        service = nil; recording = Data(); loudest = 0; self.send = send
         Task {
             do {
                 let sound = try await open()
@@ -70,7 +77,7 @@ final class WorkspaceDictation {
                 guard id == mine else { return }
                 guard finishing else { throw SpeechProblem.failed }
                 try await ready.value
-                let text = try await dictation.finish(mine).trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = try await (service == nil ? dictation.finish(mine) : written()).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard id == mine else { return }
                 if !text.isEmpty { show(text) } else if words.isEmpty, active { trouble = trouble ?? .nothing }
                 end()
@@ -93,6 +100,13 @@ final class WorkspaceDictation {
         do {
             let chosen = try await engine()
             guard id == mine else { return }
+            if Self.services.contains(chosen), send != nil {
+                service = chosen
+                listening = true
+                kept.forEach { recording.append($0) }
+                kept = []
+                return
+            }
             guard ["auto", "browser"].contains(chosen) else { trouble = .engine; undo(); return }
             let answer = await dictation.listen(mine)
             guard id == mine else { dictation.cancel(mine); return }
@@ -114,10 +128,25 @@ final class WorkspaceDictation {
             seconds += length; silence += length
         }
         guard listening else { kept.append(piece); return }
-        let text = try dictation.append(piece, to: id)
-        if text != words { silence = 0; show(text) }
+        if service == nil {
+            let text = try dictation.append(piece, to: id)
+            if text != words { silence = 0; show(text) }
+        } else {
+            recording.append(piece)
+            let level = levels.last ?? 0
+            loudest = max(loudest, level)
+            if level > 0.15 { silence = 0 }
+        }
         guard active, !finishing else { return }
         if seconds >= 300 { trouble = .limit; finish() } else if silence >= 60 { trouble = .quiet; finish() }
+    }
+
+    /// Models make up words for silence, so that isn't sent.
+    private func written() async throws -> String {
+        guard let service, let send, loudest >= 0.15 else { return "" }
+        let sound = recording
+        recording = Data()
+        return try await send(sound, service)
     }
 
     /// Puts these words in the draft in place of those that are there. While it listens, someone else's change ends it; after ✓ the last words still find their place before what was typed.
@@ -139,7 +168,7 @@ final class WorkspaceDictation {
         quiet()
         let mine = id
         Task {
-            try? await Task.sleep(for: .seconds(8))
+            try? await Task.sleep(for: .seconds(service == nil ? 8 : 75))
             if id == mine { end() }
         }
     }
@@ -168,7 +197,7 @@ final class WorkspaceDictation {
     private func end() {
         let mine = id
         id = UUID()
-        active = false; finishing = false; box = nil; kept = []
+        active = false; finishing = false; box = nil; kept = []; recording = Data(); send = nil
         endedByItself = trouble == nil || trouble == .nothing ? nil : .now
         quiet()
         dictation.cancel(mine)

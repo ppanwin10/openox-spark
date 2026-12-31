@@ -26,10 +26,10 @@ nonisolated struct WorkspaceClient: Sendable {
         var resource: LocalizedStringResource {
             switch self {
             case .notPaired: "Pair with this computer before opening its workspace."
-            case .localSignIn: "Open the full workspace to sign in on this Mac."
-            case .incompatible: "Use the full workspace for this Host."
+            case .localSignIn: "Sign in to the Host on this Mac"
+            case .incompatible: "This workspace changed. Reopen it before continuing."
             case .replaced: "This workspace changed. Reopen it before continuing."
-            case .route: "Check the model and account in the full workspace before sending."
+            case .route: "Check the model and account in the chat menu before sending."
             case .orderChanged: "The order changed on another device. Refresh before moving items."
             case .unconfirmed: "Delivery is unconfirmed. Check the original message before sending again."
             case .checkUnavailable: "Couldn’t check delivery. Your message wasn’t sent again."
@@ -38,7 +38,7 @@ nonisolated struct WorkspaceClient: Sendable {
             case .reaction: "Couldn’t confirm the reaction. Refresh the chat to check it."
             case .branchUnconfirmed: "Couldn’t confirm the branch. Check Side chats before trying again."
             case .rerunUnconfirmed: "Couldn’t confirm the replacement. Checking won’t send another message."
-            case .preview: "Open the full workspace to view this file."
+            case .preview: "File unavailable"
             case .searchSource: "This search source could not be loaded. Return to the latest messages or search again. Your draft is kept."
             case .skillChanged: "This skill changed. Check the latest version before trying again."
             case .skillFile: "Choose a nonempty .md or .skill file up to 1 MiB."
@@ -96,6 +96,8 @@ nonisolated struct WorkspaceClient: Sendable {
         let background: Bool?
         let mainChat: Bool?
         let sideActions: SideReview?
+        /// Decision 0113: finished work waits for the person's look at it.
+        let review: Bool?
 
         var visible: Bool { archived != true && temporary != true && background != true }
     }
@@ -111,11 +113,13 @@ nonisolated struct WorkspaceClient: Sendable {
                 /// Decision 0300: when something that can't be seen now was seen last. The words leave the time open, for each device to write in its own way.
                 let seenAt: Double?
                 let chat: Int?
+                /// Decision 0100: a pause at a limit, or work cut short.
+                let cause, schedule: String?
+                let at, limitMs, workedMs: Double?
+                let limitSteps, steps, quiet: Int?
                 private static let waits = ["blocked", "expired", "failed", "stopped", "interrupted", "unseen"]
-                var isUpdate: Bool { kind == "initiative" || kind == "finished" || kind == "terminal" || kind == "desktop" || kind == "health" || Self.waits.contains(kind) }
+                var isUpdate: Bool { !["scheduled", "generation", "settings"].contains(kind) }
                 var isWait: Bool { Self.waits.contains(kind) }
-                /// What it offers (unlocking the Mac, waiting again) is in the full workspace.
-                var offersMore: Bool { ["blocked", "unseen"].contains(kind) && reason == "locked" || kind == "expired" }
                 func press(_ ui: WorkspaceStrings) -> String? { ui.code == "zh-Hans" ? buttonZh : button }
                 func updateText(_ ui: WorkspaceStrings) -> String? {
                     if kind == "health" { return ui.code == "zh-Hans" ? summaryZh ?? summary : summary }
@@ -185,7 +189,19 @@ nonisolated struct WorkspaceClient: Sendable {
                 let changes: [Change]
                 let language: String?
             }
-            struct Item: Decodable, Equatable, Sendable { let text, source, progress: String?; let followThrough: Note?; let skillNote: Learned?; let skills: Skills? }
+            /// Decision 0312: the task a message of the background came from, or that the assistant found it by itself.
+            struct Beside: Decodable, Equatable, Sendable { let name, schedule: String?; let found: Bool? }
+            struct Item: Decodable, Equatable, Sendable {
+                let text, source, progress: String?; let followThrough: Note?; let skillNote: Learned?; let skills: Skills?
+                let beside: Beside?
+                /// The chat with all of it.
+                let opens: Int?
+                let reviewCard: ReviewCard?
+                let page: OpenPage?
+                let phoneCard: PhoneCard?
+                let combineCard: CombineCard?
+                let downloadedText: String?
+            }
             struct Skill: Decodable, Equatable, Sendable { let name: String; let argument: String }
             let type: String
             let run: String?
@@ -215,11 +231,21 @@ nonisolated struct WorkspaceClient: Sendable {
             let allows: String?
             let options: [String]?
             let secure: Bool?
+            /// Where the message stands in the chat's record.
+            let entry: Int?
+            /// What a form asks for, or the page or computer that is handed over and how that ends.
+            let fields: [Field]?
+            let page, done, submit: String?
+            let login, saveLogin: Bool?
         }
         let id: String
         let kind: Kind
         var note: Kind.Note? { kind.items?.first?.followThrough }
+        /// Decision 0312: it looks like any reply, but is a message by itself and no part of the one it stands beside.
+        var alone: Bool { kind.items?.first?.beside != nil }
         var learned: Kind.Learned? { kind.items?.first?.skillNote }
+        /// A part of the assistant's own reply.
+        var speaks: Bool { kind.type == "agentContent" && note == nil && !alone && learned == nil && kind.items?.first?.text != nil }
         var toldSkills: Kind.Skills? { kind.type == "agentContent" ? kind.items?.first?.skills : nil }
         var visibleParts: [Block] {
             guard kind.type == "agentContent", let items = kind.items, items.count > 1 else { return [self] }
@@ -263,17 +289,10 @@ nonisolated struct WorkspaceClient: Sendable {
             }
             guard kind.type == "agentContent" else { return nil }
             let text = kind.items?.compactMap { item -> String? in
-                if let note = item.followThrough, note.isUpdate { return note.updateText(ui) }
+                if let note = item.followThrough, note.isUpdate { return note.said(ui) }
                 return item.text ?? item.progress
             }.joined(separator: "\n\n")
             return text == "" ? nil : text
-        }
-        var needsFullView: Bool {
-            if fromPerson || learned != nil { return false }
-            if let note, note.isUpdate { return note.offersMore }
-            if let note, ["scheduled", "generation", "settings"].contains(note.kind) { return false }
-            if kind.type == "agentContent" { return kind.items?.contains { $0.text == nil && $0.progress == nil && $0.skills == nil } == true }
-            return kind.schedule == nil && kind.generationRequest == nil && !["thinking", "run"].contains(kind.type)
         }
     }
 
@@ -288,7 +307,7 @@ nonisolated struct WorkspaceClient: Sendable {
         struct Queued: Decodable, Equatable, Identifiable, Sendable {
             let id, text: String
             let files: [String]
-            let steer, held: Bool?
+            let steer, held, manual: Bool?
             var attachments: [Attachment] { files.map { Attachment(path: $0, name: ($0 as NSString).lastPathComponent) } }
         }
         /// Decision 0307: a card of work beside this chat, by the name of its task. The chat goes on meanwhile.
@@ -328,11 +347,59 @@ nonisolated struct WorkspaceClient: Sendable {
     struct Order: Codable, Equatable, Sendable {
         var tabs: [String]
         var others: [String]
+        /// Decision 0314: the pages that were taken out of the navigation; nil where the Host has no such choice.
+        var removed: [String]?
         var all: [String] { tabs + others }
+
+        static let removable = ["feed", "ideas", "goals"]
+
+        /// These pages and any Space can go; the others lead to what the person has.
+        func canRemove(_ item: String) -> Bool {
+            removed != nil && all.contains(item) && (item.hasPrefix("space:") || Self.removable.contains(item))
+        }
+
+        /// Without its tab. A Space stays in the Library, and isn't counted among the removed pages.
+        func removing(_ item: String) -> Self {
+            var next = self
+            next.tabs.removeAll { $0 == item }
+            next.others.removeAll { $0 == item }
+            if !item.hasPrefix("space:") { next.removed = (removed ?? []) + [item] }
+            return next
+        }
+
+        /// Back beside its neighbour from `before`, in what is there now; nothing else that has changed since goes back. A full row of tabs sends its last one down.
+        func back(_ item: String, as before: Self) -> Self {
+            var next = self
+            next.tabs.removeAll { $0 == item }
+            next.others.removeAll { $0 == item }
+            next.removed?.removeAll { $0 == item }
+            func placed(_ rows: [String], _ old: [String]) -> [String] {
+                guard let at = old.firstIndex(of: item) else { return rows }
+                var rows = rows
+                if let above = old[..<at].last(where: rows.contains), let place = rows.firstIndex(of: above) { rows.insert(item, at: place + 1) }
+                else if let below = old[(at + 1)...].first(where: rows.contains), let place = rows.firstIndex(of: below) { rows.insert(item, at: place) }
+                else { rows.append(item) }
+                return rows
+            }
+            if before.tabs.contains(item) { next.tabs = placed(next.tabs, before.tabs) } else { next.others = placed(next.others, before.others) }
+            if next.tabs.count > 4 { next.others.insert(next.tabs.removeLast(), at: 0) }
+            return next
+        }
+
+        /// A removed page back: after the tabs while there's room, else first below them.
+        func restoring(_ item: String) -> Self {
+            guard let removed, removed.contains(item) else { return self }
+            var next = self
+            next.removed = removed.filter { $0 != item }
+            if tabs.count < 4 { next.tabs.append(item) } else { next.others.insert(item, at: 0) }
+            return next
+        }
 
         func moving(_ item: String, toTabs: Bool, at index: Int) -> Self {
             guard all.contains(item) else { return self }
-            var next = Order(tabs: tabs.filter { $0 != item }, others: others.filter { $0 != item })
+            var next = self
+            next.tabs.removeAll { $0 == item }
+            next.others.removeAll { $0 == item }
             if toTabs {
                 next.tabs.insert(item, at: max(0, min(3, index, next.tabs.count)))
                 if next.tabs.count > 4 { next.others.insert(next.tabs.removeLast(), at: 0) }
@@ -359,6 +426,10 @@ nonisolated struct WorkspaceClient: Sendable {
         let portraitMissing: Bool
         var automaticHelp: Bool?
         let voiceInput, localSpeech, talk, checkedTalk, chatSettings: Bool
+        /// Decision 0058: a locked Mac can be unlocked with its password.
+        var macUnlock = false
+        /// Decision 0080: where it runs, and whether it goes on while the person is away.
+        var alwaysOn = false
         let finishedLine, runLimits, permissions: Bool
         var richGoals = false
         var richLibrary = false
@@ -397,6 +468,10 @@ nonisolated struct WorkspaceClient: Sendable {
         var setupUsage = false
         var signOutReview = false
         var liveTalk = false
+        var coding = CodingOffer()
+        var computerUse = false
+        var taskGrants = false
+        var simpleComputerPage = false
 
         var agentTabs: [Tab] {
             nativeBrowserTasks ? Tab.allCases : [.activity, .approvals, .identity]
@@ -440,18 +515,25 @@ nonisolated struct WorkspaceClient: Sendable {
             let nativeSideChats, offlineCopy: Bool?
             let richPages: Bool?
             let clearStatus, runSignals: Bool?
+            let tabRemoval: Bool?
             let feed: Bool?
             let ideas: Bool?
             let goals: Bool?
-            let computerPage: Bool?
+            let computerPage, simpleComputerPage: Bool?
             let computerTakeOver: Bool?
+            let computerUse, taskGrants: Bool?
             let remoteControl: Bool?
             let connectors: Bool?
             let library, spaces: Bool?
-            let personalInitiative, voiceInput, localSpeech, voiceSteer, checkedTalk, liveTalk, chatSettings, runLimits: Bool?
+            let personalInitiative, voiceInput, localSpeech, voiceSteer, checkedTalk, liveTalk, chatSettings, runLimits, macUnlock, alwaysOn: Bool?
             var offersLiveTalk: Bool {
                 liveTalk == true && checkedTalk == true && localSpeech == true && voiceSteer == true &&
                     voiceInput == true && runSignals == true && deviceContinuity == true
+            }
+            let runCard, runChanges, reviewCard, reviewKeep: Bool?
+            var coding: CodingOffer {
+                let runs = clearStatus == true && runSignals == true && runCard == true, changes = runs && runChanges == true, reviews = changes && reviewCard == true
+                return CodingOffer(runs: runs, changes: changes, reviews: reviews, keep: reviews && reviewKeep == true)
             }
             var pages: [String] {
                 var keys: [String] = []
@@ -486,7 +568,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let main: [Space]
         let sidebar: [Space]
 
-        func order(pages: [String], saved: Order?) throws -> Order {
+        func order(pages: [String], saved: Order?, removed: [String]?) throws -> Order {
             let top = main.map(\.key), bottom = sidebar.map(\.key)
             let keys = pages + top + bottom
             guard top.count + bottom.count <= 500, Set(keys).count == keys.count else { throw Issue.incompatible }
@@ -495,7 +577,7 @@ nonisolated struct WorkspaceClient: Sendable {
             var others = saved?.others.filter { pages.contains($0) || bottom.contains($0) } ?? []
             tabs += top.filter { !tabs.contains($0) }
             others = pages.filter { !tabs.contains($0) && !others.contains($0) } + others + bottom.filter { !others.contains($0) }
-            let result = Order(tabs: Array(tabs.prefix(4)), others: Array(tabs.dropFirst(4)) + others)
+            let result = Order(tabs: Array(tabs.prefix(4)), others: Array(tabs.dropFirst(4)) + others, removed: removed)
             guard result.all.count == keys.count, Set(result.all) == Set(keys) else { throw Issue.incompatible }
             return result
         }
@@ -596,12 +678,20 @@ nonisolated struct WorkspaceClient: Sendable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    func bytes(_ path: String) async throws -> Data { try await api.request("GET", "/api/" + path, contentEpoch: epoch) }
+
     func write<T: Decodable>(_ method: String, _ path: String, _ value: some Encodable, request: UUID? = nil,
-                             viewer: String? = nil) async throws -> T {
+                             viewer: String? = nil, timeout: TimeInterval = 30) async throws -> T {
         try Task.checkCancellation()
-        let data = try await api.request(method, "/api/" + path, body: JSONEncoder().encode(value), contentType: "application/json",
+        let data = try await api.request(method, "/api/" + path, body: JSONEncoder().encode(value), contentType: "application/json", timeout: timeout,
                                          contentEpoch: epoch, idempotencyKey: request, screen: viewer.map { ($0, false) })
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    /// A request of the Settings: a file sent or fetched, and an answer of any shape.
+    func exchange(_ method: String, _ path: String, body: Data? = nil, file: URL? = nil, type: String? = nil, timeout: TimeInterval = 30) async throws -> Data {
+        try Task.checkCancellation()
+        return try await api.request(method, "/api/" + path, body: body, file: file, contentType: type, timeout: timeout, contentEpoch: epoch)
     }
 
     private func currentSettings() async throws -> Settings {
@@ -626,7 +716,8 @@ nonisolated struct WorkspaceClient: Sendable {
         let settings = try await currentSettings()
         guard let flags = settings.features, flags.appShell == true else { throw Issue.incompatible }
         let spaces = try await places
-        return (settings, spaces, try spaces.order(pages: flags.pages, saved: settings.appNavigation))
+        let removed = flags.tabRemoval == true ? settings.appNavigation?.removed ?? [] : nil
+        return (settings, spaces, try spaces.order(pages: flags.pages.filter { removed?.contains($0) != true }, saved: settings.appNavigation, removed: removed))
     }
 
     func chatList() async throws -> [Summary] {
@@ -662,7 +753,7 @@ nonisolated struct WorkspaceClient: Sendable {
                      automaticHelp: settings.features?.personalInitiative == true ? settings.quietDiscovery : nil,
                      voiceInput: settings.features?.voiceInput == true, localSpeech: settings.features?.localSpeech == true,
                      talk: settings.features?.voiceSteer == true, checkedTalk: settings.features?.checkedTalk == true,
-                     chatSettings: settings.features?.chatSettings == true,
+                     chatSettings: settings.features?.chatSettings == true, macUnlock: settings.features?.macUnlock == true, alwaysOn: settings.features?.alwaysOn == true,
                      finishedLine: settings.proactiveMessages == true, runLimits: settings.features?.runLimits == true,
                      permissions: settings.features?.permissions == true,
                      richGoals: settings.features?.richPages == true && settings.features?.goals == true,
@@ -695,7 +786,9 @@ nonisolated struct WorkspaceClient: Sendable {
                      setupSettings: setup, setupUsage: setup && settings.features?.setupUsage == true,
                      signOutReview: directSettings && settings.features?.signOutReview == true,
                      liveTalk: chatScope != nil && settings.features?.offersLiveTalk == true &&
-                        (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)))
+                        (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)), coding: settings.features?.coding ?? .init(),
+                     computerUse: settings.features?.computerUse == true,
+                     taskGrants: settings.features?.taskGrants == true, simpleComputerPage: settings.features?.simpleComputerPage == true)
     }
 
     func verifyLiveTalk() async throws {
@@ -726,6 +819,14 @@ nonisolated struct WorkspaceClient: Sendable {
         return result.engine
     }
 
+    /// What was said in a recording (`audio/mp4`), written down by the service this workspace has chosen.
+    func transcribe(_ recording: Data, engine: String, in id: Int?) async throws -> String {
+        struct Words: Decodable { let text: String }
+        let path = "/api/media/transcriptions?engine=\(ComputerAPI.segment(engine))" + (id.map { "&conversation=\($0)" } ?? "")
+        let data = try await api.request("POST", path, body: recording, contentType: "audio/mp4", timeout: 75, contentEpoch: epoch)
+        return try JSONDecoder().decode(Words.self, from: data).text
+    }
+
     func markRead(_ id: Int) async throws {
         struct Read: Decodable { let read: Bool }
         let result: Read = try await write("POST", "conversations/\(id)/read", [String: String]())
@@ -743,6 +844,40 @@ nonisolated struct WorkspaceClient: Sendable {
     func mediaBytes(_ path: String, limit: Int, searchTarget: UUID? = nil) async throws -> Data {
         do { return try await api.mediaContents(path, searchTarget: searchTarget, limit: limit, contentEpoch: epoch) }
         catch let error as URLError where error.code == .dataLengthExceedsMaximum { throw Issue.preview }
+    }
+
+    /// An HTML file as the Host gives it to a frame of its own.
+    func framePage(_ path: String, version: String) async throws -> (page: Data, policy: String?) {
+        try await api.framePage("/api/files/frame?path=" + ComputerAPI.segment(path) + "&v=" + ComputerAPI.segment(version), contentEpoch: epoch)
+    }
+
+    /// What an HTML file asks of the Host, with this device's own right to it: the last line of the answer.
+    func pageCall(_ step: String, _ body: Data) async throws -> Data {
+        let answer = try await api.request("POST", "/api/canvas/" + step, body: body, contentType: "application/json", timeout: 600, contentEpoch: epoch)
+        return answer.split(separator: 0x0A).last.map { Data($0) } ?? Data()
+    }
+
+    /// Adds a file of this device to the workspace's.
+    func addFile(_ data: Data, at path: String) async throws -> (path: String, size: Int) {
+        struct Receipt: Decodable { let path: String; let size: Int }
+        let answer = try await api.request("PUT", "/api/files/content?path=" + ComputerAPI.segment(path), body: data,
+                                           contentType: "application/octet-stream", timeout: 15, contentEpoch: epoch)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: answer)
+        return (receipt.path, receipt.size)
+    }
+
+    /// Part of a file, and how large the whole of it is.
+    func filePart(_ path: String, from start: Int64, count: Int, search: UUID? = nil) async throws -> (data: Data, total: Int64, type: String?) {
+        try await api.part(Self.contentRoute(path, search: search), from: start, count: count, contentEpoch: epoch)
+    }
+
+    /// The whole file, written to disk as it arrives; whoever asks moves it from there.
+    func downloadFile(_ path: String, search: UUID? = nil) async throws -> URL {
+        try await api.download(Self.contentRoute(path, search: search), contentEpoch: epoch)
+    }
+
+    private static func contentRoute(_ path: String, search: UUID?) -> String {
+        search.map { "/api/search/targets/\($0.uuidString.lowercased())/content" } ?? "/api/files/content?path=" + ComputerAPI.segment(path)
     }
 
     func searchDownload(_ id: String) async throws -> Data {
@@ -966,21 +1101,38 @@ nonisolated struct WorkspaceClient: Sendable {
         guard result.answered else { throw Issue.replaced }
     }
 
-    func stop(_ id: Int, started: Int) async throws {
+    func stop(_ id: Int, started: Int?) async throws {
         struct Reply: Decodable { let wasRunning: Bool }
         let current = try await chat(id)
         guard current.busy, current.runStartedAt == started else { throw Issue.replaced }
-        let result: Reply = try await write("POST", "conversations/\(id)/stop?started=\(started)", [String: Int]())
+        let result: Reply = try await write("POST", "conversations/\(id)/stop" + (started.map { "?started=\($0)" } ?? ""), [String: Int]())
         guard result.wasRunning else { throw Issue.replaced }
     }
 
     func save(_ order: Order, replacing previous: Order) async throws {
         struct Saved: Decodable { let appNavigation: Order }
         guard order != previous else { return }
-        guard order.all.count == previous.all.count, Set(order.all) == Set(previous.all),
-              try await navigation().2 == previous else { throw Issue.orderChanged }
+        let next = order.all + (order.removed ?? []), known = previous.all + (previous.removed ?? [])
+        guard next.count == known.count, Set(next) == Set(known), try await navigation().2 == previous else { throw Issue.orderChanged }
         let result: Saved = try await write("PUT", "settings/app-navigation", order)
-        guard result.appNavigation == order else { throw Issue.orderChanged }
+        guard result.appNavigation.tabs == order.tabs, result.appNavigation.others == order.others,
+              result.appNavigation.removed ?? [] == order.removed ?? [] else { throw Issue.orderChanged }
+    }
+
+    /// Decision 0314: a Space back in the navigation, where it stood.
+    func placeBack(_ key: String, as before: Order) async throws {
+        try await place(key, before.tabs.contains(key) ? "main" : "sidebar")
+        let now = try await navigation().2
+        try await save(now.back(key, as: before), replacing: now)
+    }
+
+    /// Decision 0314: where a Space stands: "main" in Tabs, "sidebar" below them, "hidden" only in the Library.
+    func place(_ key: String, _ placement: String) async throws {
+        struct Current: Decodable { let revision: Int }
+        struct Change: Encodable { let expectedRevision: Int; let placement: String }
+        let path = "spaces/" + ComputerAPI.segment(String(key.dropFirst("space:".count)))
+        let current: Current = try await get(path)
+        let _: Current = try await write("PATCH", path, Change(expectedRevision: current.revision, placement: placement))
     }
 
     func chat(_ id: Int, nativeReplies: Bool = false) async throws -> Chat {
@@ -1101,12 +1253,16 @@ nonisolated struct WorkspaceClient: Sendable {
                 site.rangeOfCharacter(from: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "/?#@"))) == nil
         }
         func path(_ action: String = "") -> String {
-            "pages/\(key)\(action)?native=1&conversation=\(conversationId)"
+            ofChat ? "pages/\(key)\(action)?native=1&conversation=\(conversationId)" : "pages/\(key)\(action)?viewer=1"
+        }
+        var ofChat: Bool { conversationId > 0 }
+        static func signIn(_ id: UUID, for title: String) -> Self {
+            Self(id: id, conversationId: 0, title: title, label: "Browser", site: "", readOnly: false, beside: nil)
         }
     }
 
     struct BrowserInput: Encodable, Sendable {
-        enum Kind: String, Encodable, Sendable { case tap, scroll, touch, key, text, navigate, back, forward, reload }
+        enum Kind: String, Encodable, Sendable { case tap, scroll, touch, key, text, navigate, back, forward, reload, mouse }
         struct Touch: Encodable, Sendable {
             struct Point: Encodable, Sendable {
                 let id = 0
@@ -1121,6 +1277,8 @@ nonisolated struct WorkspaceClient: Sendable {
         var key, text, url: String?
         var events: [Touch]?
         var sentAt: Double?
+        var kind, button: String?
+        var buttons, clicks, modifiers: Int?
     }
 
     private struct BrowserResult: Decodable {
@@ -1136,6 +1294,12 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     func browserPage(_ item: BrowserTask, includingTabs: Bool = false) async throws -> (page: BrowserTask, tabs: [BrowserTask]) {
+        guard item.ofChat else {
+            struct Open: Decodable { struct Page: Decodable { let id: UUID }; let page: Page }
+            let result: Open = try await get(item.path())
+            guard result.page.id == item.id else { throw Issue.browserChanged }
+            return (item, [item])
+        }
         let result: BrowserResult = try await get(item.path() + (includingTabs ? "&tabs=1" : ""))
         guard result.page.valid, result.page.id == item.id, result.page.conversationId == item.conversationId,
               result.page.readOnly == item.readOnly else { throw Issue.browserChanged }
@@ -1180,6 +1344,25 @@ nonisolated struct WorkspaceClient: Sendable {
             return try await receive(frame)
         }
     }
+
+    /// The live page with this address, for a card that hands it over.
+    @concurrent func watchPage(_ page: String, width: Int, height: Int, mobile: Bool,
+                               receive: @escaping @MainActor @Sendable (WorkspaceScreenClient.Frame) async throws -> Bool) async throws {
+        let path = "/api/pages/\(ComputerAPI.segment(page))/stream?width=\(width)&height=\(height)" + (mobile ? "&mobile=1" : "")
+        try await api.frameEvents(path, epoch: epoch) { name, data in
+            guard name == "frame" else { return true }
+            let frame = try WorkspaceScreenClient.Frame(data)
+            try Task.checkCancellation()
+            return try await receive(frame)
+        }
+    }
+
+    func pagePicture(_ page: String) async throws -> CGImage {
+        try Self.decodePicture(try await api.request("GET", "/api/pages/\(ComputerAPI.segment(page))/snapshot", timeout: 12, contentEpoch: epoch))
+    }
+
+    /// Whether a password may be sent from here: from the Host itself, or over an encrypted connection.
+    var secured: Bool { api.origin.scheme == "https" || HostAddress.isLoopback(api.origin) }
 
     func browserInput(_ input: BrowserInput, in item: BrowserTask) async throws {
         struct Receipt: Decodable { let ok: Bool }

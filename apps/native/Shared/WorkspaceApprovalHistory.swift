@@ -3,7 +3,7 @@ import SwiftUI
 private extension WorkspaceClient.ApprovalRecord {
     func title(_ ui: WorkspaceStrings) -> String {
         let start = "Send a message to ", place = " in Terminal"
-        guard action == "ox.computer.act", label.hasPrefix(start) else { return ui.catalog(label) }
+        guard action == "ox.computer.act", label.hasPrefix(start) else { return ui.host(label) }
         var name = String(label.dropFirst(start.count))
         if name.hasSuffix(place) { name = WorkspaceClient.Standing.name(String(name.dropLast(place.count)), in: "Terminal", ui) }
         return ui("Send a message to \(name)")
@@ -25,7 +25,7 @@ private extension WorkspaceClient.ApprovalRecord {
         case .action: ui("Action policy")
         case .source: ui("Source policy")
         case .default: ui("Default policy")
-        case .fallback: ui("Built-in default")
+        case .fallback: ui(LocalizedStringResource("approval.builtIn", defaultValue: "Built-in default"))
         case .once: ui("This call only")
         case .task: chatGrant ? ui("This chat only") : ui("This task only")
         }
@@ -33,23 +33,9 @@ private extension WorkspaceClient.ApprovalRecord {
 
     var tint: Color {
         switch decision {
-        case .approved, .alwaysApproved, .allowedByPolicy: Color(light: 0x2559B8, dark: 0x82BDFF)
-        case .denied, .cancelled, .blockedByPolicy: Color(light: 0xAD3226, dark: 0xFF978A)
+        case .approved, .alwaysApproved, .allowedByPolicy: Color(light: 0x1F4C9C, dark: 0x3B7BD2)
+        case .denied, .cancelled, .blockedByPolicy: Theme.problem
         }
-    }
-}
-
-private struct DecisionNote: View {
-    @Environment(\.workspaceStrings) private var ui
-    var body: some View {
-        Text(ui("An authorization decision doesn’t confirm that the action ran. Permission rules and history are separate."))
-            #if os(macOS)
-            .font(.system(size: 12))
-            #else
-            .font(.footnote)
-            #endif
-            .foregroundStyle(Theme.secondaryText)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -64,20 +50,12 @@ struct WorkspaceStandingList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !standing.isEmpty {
-                Text(ui("No longer asks"))
-                    #if os(macOS)
-                    .font(.system(size: 16))
-                    #else
-                    .font(.headline)
-                    #endif
-                    .accessibilityAddTraits(.isHeader).padding(.bottom, 4)
+                ApprovalHeading(title: ui("No longer asks"))
                 ForEach(standing) { item in
-                    row(item)
-                    Divider()
+                    row(item).padding(.top, 2)
+                    Theme.cardRule.frame(height: 1)
                 }
-                Text(ui("Paying, deleting, passwords and system settings ask every time."))
-                    .font(.footnote).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 8).padding(.bottom, 16)
+                PanelNote(text: ui("Paying, deleting, passwords and system settings ask every time.")).padding(.top, 2).padding(.bottom, 14)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -93,23 +71,28 @@ struct WorkspaceStandingList: View {
     private func row(_ item: WorkspaceClient.StandingPermission) -> some View {
         let what = item.what(ui)
         return HStack(spacing: 12) {
-            Image(systemName: "checkmark.shield").foregroundStyle(Theme.allowed).accessibilityHidden(true)
-            Text(verbatim: what).font(.subheadline.weight(.medium))
+            GlyphIcon("shieldCheck", size: 18).foregroundStyle(Theme.allowed)
+            Text(verbatim: what).pageText(14, 19, .medium)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-            Button {
+            Button(ui("Take back")) {
                 ending = item.id
                 Task {
                     await session.takeBack(item.action)
                     ending = nil
                 }
-            } label: {
-                Text(ui("Take back")).font(.callout.weight(.medium)).fixedSize().padding(.horizontal, 14).frame(minHeight: 34)
-                    .background(Theme.surface, in: Capsule()).frame(minHeight: 44).contentShape(Rectangle())
             }
-            .buttonStyle(WorkspacePress()).disabled(ending != nil)
+            .buttonStyle(PageButtonStyle(height: 32, inset: 16)).fixedSize().disabled(ending != nil)
             .accessibilityLabel(ui("Take back: \(what)")).accessibilityIdentifier("workspace.standing-back.\(item.id)")
         }
-        .padding(.vertical, 6).frame(minHeight: 56)
+        .padding(.vertical, 6).frame(minHeight: 51)
+    }
+}
+
+private struct ApprovalHeading: View {
+    let title: String
+    var body: some View {
+        Text(verbatim: title).pageText(16, 24).foregroundStyle(Theme.text).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -125,41 +108,30 @@ struct WorkspaceApprovalHistory: View {
     @State private var request = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(ui("Approval history"))
-                #if os(macOS)
-                .font(.system(size: 16))
-                #else
-                .font(.headline)
-                #endif
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("workspace.section.approvals")
+        VStack(alignment: .leading, spacing: 0) {
+            ApprovalHeading(title: ui("Approvals history")).accessibilityIdentifier("workspace.section.approvals")
             if index.approvalHistory {
+                if history == nil { status }
                 if let history {
                     if history.records.isEmpty {
-                        Text(ui("No decisions recorded yet. Existing permission rules aren’t added to history."))
-                            .font(.callout).accessibilityIdentifier("workspace.history-empty")
-                    } else {
-                        LazyVStack(spacing: 0) {
-                            ForEach(history.records) { record in
-                                row(record)
-                                Divider()
-                            }
+                        PanelNote(text: ui("No decisions recorded yet. History starts when enabled; existing permission rules are not backfilled."), id: "history-empty")
+                    }
+                    LazyVStack(spacing: 0) {
+                        ForEach(history.records) { record in
+                            row(record)
+                            Theme.cardRule.frame(height: 1)
                         }
                     }
+                    status
+                    if history.cursor != nil {
+                        Button(ui("Show more (\(history.records.count.formatted()) of \(history.total.formatted()))"), action: load).buttonStyle(PageButtonStyle(inset: 16))
+                            .disabled(loading).padding(.top, 12).accessibilityIdentifier("workspace.history-more")
+                    }
                 }
-                if loading {
-                    ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("workspace.history-loading")
-                } else if let problem {
-                    Text(verbatim: problem).font(.callout).accessibilityIdentifier("workspace.history-error")
-                    more(ui("Try Again"), id: "retry")
-                } else if let history, history.cursor != nil {
-                    more(ui("Show more (\(history.records.count.formatted()) of \(history.total.formatted()))"), id: "more")
-                }
-                DecisionNote()
+                PanelNote(text: ui("An authorization decision does not confirm that the action ran. Permission rules and history are separate."), size: 12)
+                    .padding(.top, history?.cursor == nil ? 12 : 0)
             } else {
-                Text(ui("This Host doesn’t provide approval history. Manage permission rules separately in Settings."))
-                    .font(.callout).accessibilityIdentifier("workspace.history-unavailable")
+                PanelNote(text: ui("This Host does not provide trusted approval history. Permission rules remain separate in Settings."), id: "history-unavailable")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -178,47 +150,35 @@ struct WorkspaceApprovalHistory: View {
                     history = nil
                     problem = ui("Approval history changed. Reload the latest decisions.")
                 } else {
-                    problem = ui("Couldn’t load approval history.")
+                    problem = ui.explained(error)
                 }
             }
         }
     }
 
-    private func more(_ title: String, id: String) -> some View {
-        Button {
-            loading = true
-            request += 1
-        } label: {
-            Text(verbatim: title).fontWeight(.medium)
-                .frame(maxWidth: .infinity, minHeight: 48).background(Theme.surface, in: Capsule()).contentShape(Capsule())
-        }
-        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.history-\(id)")
+    @ViewBuilder private var status: some View {
+        if loading { PanelWaiting() }
+        else if let problem { PanelProblem(text: problem, id: "history", retry: load) }
+    }
+
+    private func load() {
+        loading = true
+        request += 1
     }
 
     private func row(_ record: WorkspaceClient.ApprovalRecord) -> some View {
         let context = record.context(in: index, ui: ui).label
         return Button { show(record) } label: {
             HStack(spacing: 8) {
-                Image(systemName: "shield").foregroundStyle(record.tint).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: record.title(ui))
-                        #if os(macOS)
-                        .font(.system(size: 13, weight: .medium))
-                        #else
-                        .font(.subheadline.weight(.medium))
-                        #endif
-                        .foregroundStyle(Theme.text)
-                    Text(verbatim: record.outcome(ui) + " · " + record.recordedAt.formatted(.relative(presentation: .named).locale(ui.formatLocale)))
-                    Text(verbatim: [context, record.source].compactMap { $0 }.joined(separator: " · "))
+                GlyphIcon("shield", size: 18).foregroundStyle(record.tint)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: record.title(ui)).pageText(13, 18, .medium).foregroundStyle(Theme.text)
+                    Text(verbatim: record.outcome(ui) + " · " + ui.when(record.recordedAt)).pageText(12, 18)
+                    Text(verbatim: [context, record.source].compactMap { $0 }.joined(separator: " · ")).pageText(12, 18)
                 }
-                #if os(macOS)
-                .font(.system(size: 12))
-                #else
-                .font(.footnote)
-                #endif
-                .foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+                GlyphIcon("chevron", size: 14)
             }
             .foregroundStyle(Theme.text).multilineTextAlignment(.leading)
             .padding(.vertical, 12).frame(minHeight: 72).contentShape(Rectangle())
@@ -241,45 +201,27 @@ struct WorkspaceApprovalDetail: View {
 
     var body: some View {
         let context = session.index.map { record.context(in: $0, ui: ui) }
-        VStack(spacing: 0) {
-            HStack {
-                Text(ui("Authorization decision")).font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "history-close", size: 44) {
-                    opening = false
-                    dismiss()
-                }.keyboardShortcut(.cancelAction)
-            }
-            .padding(.leading, 20).padding(.trailing, 10).padding(.top, 8)
-            ScrollView {
-                if let context {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(verbatim: record.title(ui)).font(.title3.weight(.semibold))
-                        field(ui("Decision"), record.outcome(ui), id: "decision")
-                        field(ui("Recorded at"), record.recordedAt.formatted(date: .abbreviated, time: .standard), id: "time")
-                        field(ui("Action"), record.action, id: "action")
-                        field(ui("Source"), record.source ?? ui("Built in"), id: "source")
-                        field(ui("Policy scope"), record.scopeLabel(ui), id: "scope")
-                        field(ui("Context"), context.label, id: "context")
-                        DecisionNote()
-                        if context.chat != nil {
-                            if unavailable { Text(ui("Original chat unavailable")).font(.callout) }
-                            Button { unavailable = false; opening = true } label: {
-                                Label(ui("Open original chat"), systemImage: "bubble.left")
-                                    .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
-                            }
-                            .buttonStyle(WorkspacePress()).background(Theme.surface, in: Capsule())
-                            .disabled(opening || session.sending || phase != .active)
-                            .accessibilityIdentifier("workspace.history-chat")
+        PanelDialog(width: 520) {
+            PanelDialogHead(title: ui("Authorization decision"), id: "history-close") { opening = false; dismiss() }
+        } content: {
+            if let context {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: record.title(ui)).pageText(16.4, 24.6, .bold).fixedSize(horizontal: false, vertical: true).padding(.vertical, 16.4)
+                    fields(context.label)
+                    Text(ui("An authorization decision does not confirm that the action ran. Permission rules and history are separate."))
+                        .pageText(15, 21).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true).padding(.top, 14)
+                    if context.chat != nil {
+                        if unavailable { Text(ui("Original chat unavailable")).pageText(14, 21).foregroundStyle(Theme.dialogProblem).padding(.top, 8) }
+                        Button { unavailable = false; opening = true } label: {
+                            HStack(spacing: 6) { GlyphIcon("chat", size: 16); Text(ui(LocalizedStringResource("approval.chat", defaultValue: "Open original chat"))) }
                         }
-                        if opening { ProgressView() }
+                        .buttonStyle(PageButtonStyle(inset: 16)).disabled(opening || session.sending || phase != .active)
+                        .accessibilityIdentifier("workspace.history-chat")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
                 }
+                .padding(.horizontal, 20).padding(.bottom, 20)
             }
-        }
-        .background(Color.workspaceBackground)
+        } foot: { EmptyView() }
         .task(id: opening) {
             guard opening else { return }
             defer { opening = false }
@@ -299,29 +241,31 @@ struct WorkspaceApprovalDetail: View {
                 unavailable = true
             }
         }
-        #if os(macOS)
-        .frame(width: 520, height: 420)
-        #else
-        .presentationDetents(typeSize >= .xxLarge ? [.large] : [.height(context?.chat == nil ? 380 : 442), .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Color.workspaceBackground)
+        #if os(iOS)
+        .presentationDetents(typeSize >= .xxLarge ? [.large] : [.height(context?.chat == nil ? 400 : 442), .large])
         #endif
     }
 
-    private func field(_ name: String, _ value: String, id: String) -> some View {
-        let stacked = typeSize >= .xxLarge
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-        return layout {
-            Text(verbatim: name).foregroundStyle(Theme.secondaryText)
-                .frame(width: stacked ? nil : 112, alignment: .leading)
-            Text(verbatim: value).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("workspace.history-\(id)")
+    @ViewBuilder private func fields(_ context: String) -> some View {
+        let rows = [("decision", ui("Authorization decision"), record.outcome(ui)),
+                    ("time", ui("Recorded at"), ui.moment(record.recordedAt.timeIntervalSince1970 * 1_000)),
+                    ("action", ui("Action"), record.action), ("source", ui("Source"), record.source ?? ui("Built into Ox")),
+                    ("scope", ui(LocalizedStringResource("approval.scope", defaultValue: "Policy scope")), record.scopeLabel(ui)), ("context", ui("Context"), context)]
+        if typeSize >= .xxLarge {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(rows, id: \.0) { row in VStack(alignment: .leading, spacing: 4) { name(row.1); value(row.2, id: row.0) } }
+            }
+        } else {
+            Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 12) {
+                ForEach(rows, id: \.0) { row in GridRow { name(row.1).fixedSize(); value(row.2, id: row.0) } }
+            }
         }
-        #if os(macOS)
-        .font(.system(size: 14))
-        #else
-        .font(.callout)
-        #endif
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func name(_ text: String) -> some View { Text(verbatim: text).pageText(14, 20).foregroundStyle(Theme.workspaceSecondary) }
+
+    private func value(_ text: String, id: String) -> some View {
+        Text(verbatim: text).pageText(14, 20).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("workspace.history-\(id)")
     }
 }

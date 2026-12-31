@@ -248,7 +248,6 @@ extension WorkspaceClient {
 
     nonisolated func updateSource(_ original: AgentUpdate) async throws -> UpdateSource {
         let update = try await updateDetail(original)
-        guard !update.cancelled else { throw Issue.incompatible }
         if let chat = update.chat {
             struct View: Decodable { let summary: Summary }
             let result: View = try await get("conversations/\(chat)")

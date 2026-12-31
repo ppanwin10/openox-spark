@@ -227,7 +227,7 @@ struct WorkspaceView: View {
                 LocalHostProblemView(problem: problem, retry: { attempt += 1 })
             case .native:
                 if let session = model.mainWorkspace, session.matches(host) {
-                    NativeWorkspaceView(main: (session, { model.showFullWorkspace() }))
+                    NativeWorkspaceView(main: (session, AppModel.nativeOnly ? nil : { model.showFullWorkspace() }))
                         .onDisappear { session.parkMainWorkspace() }
                 }
             #endif
@@ -265,7 +265,7 @@ struct WorkspaceView: View {
         #if os(macOS)
         .onChange(of: model.nativeReload) { _, _ in
             guard nativeMain else { return }
-            if case .native = phase { model.mainWorkspace?.reload += 1 }
+            if case .native = phase, model.mainWorkspace?.expired != true { model.mainWorkspace?.reload += 1 }
             else { attempt += 1 }
         }
         .onChange(of: model.localHost.state) { _, state in
@@ -408,6 +408,7 @@ struct WorkspaceView: View {
             phase = .checking(nil)
             do {
                 try await model.localHost.ensureRunning { phase = .checking($0) }
+                if AppModel.nativeOnly { try await model.localHost.signIn(host) { phase = .checking($0) } }
                 guard !Task.isCancelled, model.usesNativeMain, model.nativeMainHost?.id == host.id else { return }
                 model.prepareMainWorkspace(for: host)
                 phase = .native

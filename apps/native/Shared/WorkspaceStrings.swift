@@ -29,8 +29,14 @@ nonisolated struct WorkspaceStrings: Equatable, Sendable {
     }
 
     /// A day and time, given in milliseconds, as this reader writes them.
-    func moment(_ milliseconds: Double) -> String {
-        Date(timeIntervalSince1970: milliseconds / 1_000).formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: formatLocale))
+    func moment(_ milliseconds: Double, zone: TimeZone = .current) -> String {
+        clocked(Date(timeIntervalSince1970: milliseconds / 1_000).formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: formatLocale, timeZone: zone)))
+    }
+
+    /// Beside a date the page writes 07:30, where the system writes 7:30 in Chinese.
+    func clocked(_ text: String) -> String {
+        guard code == "zh-Hans" else { return text }
+        return text.replacingOccurrences(of: "(^|[^0-9:])([0-9]:[0-9]{2})", with: "$10$2", options: .regularExpression)
     }
 
     /// The same without the day where that is today.
@@ -56,7 +62,8 @@ nonisolated struct WorkspaceStrings: Equatable, Sendable {
             if let date = end(index) { return moment(date.timeIntervalSince1970 * 1_000) }
             let parts = line.split(separator: " ")
             if parts.count == 3, parts[0] == "every", parts[2] == "seconds", let seconds = Int(parts[1]) {
-                return WorkspaceClient.ScheduledTask.Recurrence.interval(seconds).description(self)
+                let interval = Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .wide).locale(formatLocale))
+                return self("Every \(interval)")
             }
             return catalog(line)
         }.joined(separator: "\n")

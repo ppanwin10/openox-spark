@@ -55,7 +55,7 @@ struct ContentJourney {
               let preserved = example.answer?.parts else { throw WorkspaceClient.Issue.incompatible }
         precondition(preserved.allSatisfy { part in
             switch part {
-            case .literal, .prose: return true
+            case .code, .prose: return true
             default: return false
             }
         })

@@ -128,30 +128,21 @@ enum WorkspaceOutbox {
     }
 }
 
+/// A message kept on this device until its Host is back.
 struct WorkspaceOutboxStatus: View {
     @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let state: WorkspaceOutbox.State
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let status = state == .review ? ui("A waiting message needs review.") :
-            ui("Saved on this device. Waiting to send.")
-        let compact = state == .review ? ui("Needs review") : ui("Waiting to send")
-        HStack {
-            Text(verbatim: typeSize.isAccessibilitySize ? compact : status)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel(status)
-                .accessibilityIdentifier("workspace.outbox-status")
-            WorkspaceAction(title: ui("Refresh"), icon: "arrow.clockwise", id: "outbox-refresh", size: 44) {
-                Task { await session.checkOutbox() }
-            }
-            WorkspaceAction(title: ui("Open full workspace"), icon: "arrow.up.forward", id: "outbox-open", size: 44) {
-                session.openFull(session.fullPath)
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            WaitingWords(ui[state == .review ? "deviceReceiptUnknown" : "connQueued"]).accessibilityIdentifier("workspace.outbox-status")
+            if state == .review {
+                Button { Task { await session.checkOutbox() } } label: { WaitingWords(ui["mrCheckResult"], pressed: true) }.buttonStyle(WorkspacePress()).fixedSize()
+                    .accessibilityIdentifier("workspace.outbox-refresh")
             }
         }
-        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
 

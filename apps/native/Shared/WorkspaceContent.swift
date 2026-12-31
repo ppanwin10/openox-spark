@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 nonisolated struct WorkspaceAnswer: Sendable {
     enum Part: Sendable {
-        case prose(String), literal(String), cards(Cards), table(Table), timeline(Timeline), choices([String])
+        case prose(String), code(String, language: String), cards(Cards), table(Table), timeline(Timeline), choices([String])
     }
 
     struct Entry: Decodable, Sendable {
@@ -125,7 +125,7 @@ nonisolated struct WorkspaceAnswer: Sendable {
     }
 
     init?(_ text: String) {
-        guard text.utf8.count <= 200 * 1024, text.contains("ox-") || text.contains("](#/say?t=") else { return nil }
+        guard text.utf8.count <= 200 * 1024, text.contains("```") || text.contains("~~~") || text.contains("](#/say?t=") else { return nil }
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var output: [Part] = []
         var cursor = 0, start = 0
@@ -149,10 +149,10 @@ nonisolated struct WorkspaceAnswer: Sendable {
                     if end.hasPrefix(delimiter) && end.allSatisfy({ $0 == delimiter.first }) { break }
                     cursor += 1
                 }
-                let closed = cursor < lines.count
-                let component = closed ? Self.component(String(opening.2), body: lines[(first + 1)..<cursor].joined(separator: "\n")) : nil
+                let closed = cursor < lines.count, language = String(opening.2), body = lines[(first + 1)..<cursor].joined(separator: "\n")
+                let component = closed ? Self.component(language, body: body) : nil
                 if closed { cursor += 1 }
-                output.append(component ?? .literal(lines[first..<cursor].joined(separator: "\n")))
+                output.append(component ?? .code(body, language: language))
                 start = cursor
             } else { cursor += 1 }
             if output.count > 32 { return nil }

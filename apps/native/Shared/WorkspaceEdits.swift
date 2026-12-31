@@ -156,6 +156,7 @@ extension WorkspaceClient {
         let name, description, instructions, revision, source: String
         let removalRevision, useRevision: String?
         let enabled, editable: Bool
+        let learned: SkillListing.Learned?
         var id: String { name }
         var personal: Bool { editable && source == "profile" }
     }
@@ -188,12 +189,13 @@ extension WorkspaceClient {
         guard result.name == original.name, result.enabled == enabled, result.useRevision == revision else { throw Issue.skillUnconfirmed }
     }
 
-    nonisolated func createSkill(name: String, description: String, instructions: String) async throws {
+    @discardableResult nonisolated func createSkill(name: String, description: String, instructions: String) async throws -> String {
         struct Receipt: Decodable { let name, source: String }
         let saved: Receipt = try await write("POST", "skills", ["name": name, "description": description, "instructions": instructions])
         guard saved.source == "profile", !saved.name.isEmpty else { throw Issue.replaced }
         let detail = try await skill(saved.name)
         guard detail.personal, detail.description == description, detail.instructions == instructions else { throw Issue.replaced }
+        return saved.name
     }
 
     nonisolated func updateSkill(_ original: Skill, description: String, instructions: String) async throws {
@@ -228,21 +230,21 @@ extension WorkspaceClient {
 
             func title(_ ui: WorkspaceStrings) -> String {
                 switch self {
-                case .productivity: ui("Productivity")
+                case .productivity: ui(.init("connector.productivity", defaultValue: "Productivity"))
                 case .social: ui("Social & Entertainment")
-                case .health: ui("Health & Fitness")
+                case .health: ui(.init("connector.health", defaultValue: "Health & Fitness"))
                 case .business: ui("Business")
                 case .other: ui("Other")
                 }
             }
 
-            var symbol: String {
+            var glyph: String {
                 switch self {
                 case .productivity: "clock"
-                case .social: "bubble.left"
+                case .social: "chat"
                 case .health: "heart"
                 case .business: "cube"
-                case .other: "powerplug"
+                case .other: "plug"
                 }
             }
         }
@@ -298,8 +300,10 @@ extension WorkspaceClient {
                 }
             }
         }
+        struct Dependencies: Decodable, Sendable { let attachments, schedules: Int }
         struct Setup: Decodable, Sendable {
             let method: String
+            let verificationActions: [Action]?
 
             func supports(_ kind: String) -> Bool {
                 switch (kind, method) {
@@ -310,20 +314,30 @@ extension WorkspaceClient {
         }
         let id, name, domain, definition, description: String
         let kind, repository, provenance: String
-        let repositoryName, destination: String?
+        let repositoryName, destination, reason: String?
         let revision: Int
         let available: Bool
         let status: Status
+        let dependencies: Dependencies?
         let setup: Setup?
         let spaceGrant: Grant?
         let canSetUse: Bool?
         let actions: [Action]
         var paused: Bool { status.state == "paused" }
+        var connected: Bool { status.connected || ["configured", "verified", "authorized", "signedIn"].contains(status.state) }
+        var canSetUp: Bool {
+            available && !definition.isEmpty && revision >= 0 && !status.connected &&
+                (status.opensSetup || status.state == "authorizationRequired") && setup?.supports(kind) == true
+        }
+
+        func unchanged(since previous: Connector) -> Bool {
+            unchanged(revision: previous.revision, state: previous.status.state) && repository == previous.repository && kind == previous.kind &&
+                definition == previous.definition && setup?.method == previous.setup?.method
+        }
+        func unchanged(revision: Int?, state: String) -> Bool { self.revision == revision && status.state == state }
 
         var setupPath: String? {
-            guard available, !definition.isEmpty, revision >= 0, !status.connected,
-                  status.opensSetup || status.state == "authorizationRequired",
-                  setup?.supports(kind) == true,
+            guard canSetUp,
                   domain.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}\z"#, options: .regularExpression) != nil else { return nil }
             return "settings/services?connector=" + ComputerAPI.segment(domain) + "&review=setup"
         }
@@ -333,6 +347,83 @@ extension WorkspaceClient {
         let detail: Connector = try await get("connectors/" + ComputerAPI.segment(domain))
         guard detail.domain == domain, detail.available else { throw Issue.replaced }
         return detail
+    }
+
+    nonisolated struct ConnectorProgress: Decodable, Sendable {
+        struct Field: Decodable, Identifiable, Sendable {
+            let name, label: String
+            let secret: Bool?
+            var id: String { name }
+        }
+        struct Page: Decodable, Sendable { let id: UUID }
+        struct Account: Decodable, Identifiable, Sendable { let id, label: String }
+        struct Authorization: Decodable, Sendable {
+            let issuer, resource: String
+            let scopes: [String]
+        }
+        let requestId, state: String
+        let fields: [Field]?
+        let page: Page?
+        let sessions: [Account]?
+        let authorization: Authorization?
+        let authorizationUrl, error, local, revocation: String?
+        let connector: Connector?
+        var settled: Bool { ["completed", "failed", "cancelled"].contains(state) }
+        var consent: URL? {
+            guard let authorizationUrl, let url = URL(string: authorizationUrl), url.user == nil, url.password == nil, url.fragment == nil,
+                  url.scheme == "https" || url.scheme == "http" && ["127.0.0.1", "localhost"].contains(url.host) else { return nil }
+            return url
+        }
+    }
+
+    nonisolated enum ConnectorOperation: String, Sendable { case setup, verify, disconnect }
+    nonisolated enum ConnectorStep: Sendable {
+        case credentials([String: String]), authorize, verify, session(String), callback
+
+        var name: String {
+            switch self {
+            case .credentials: "credentials"
+            case .authorize: "authorize"
+            case .verify: "verify"
+            case .session: "session"
+            case .callback: "callback"
+            }
+        }
+    }
+
+    nonisolated func beginConnector(_ operation: ConnectorOperation, on value: Connector, request: UUID, action: String? = nil) async throws -> ConnectorProgress {
+        struct Start: Encodable {
+            let requestId, kind, repository, definition: String
+            let expectedRevision: Int
+            let confirm: Bool
+            let actionId: String?
+        }
+        return try await write("POST", "connectors/\(ComputerAPI.segment(value.domain))/\(operation.rawValue)",
+                               Start(requestId: request.uuidString.lowercased(), kind: value.kind, repository: value.repository, definition: value.definition,
+                                     expectedRevision: value.revision, confirm: true, actionId: action))
+    }
+
+    nonisolated func stepConnector(_ request: UUID, _ step: ConnectorStep) async throws -> ConnectorProgress {
+        struct Advance: Encodable {
+            let confirm: Bool
+            var fields: [String: String]?
+            var sessionId: String?
+        }
+        var body = Advance(confirm: true)
+        switch step {
+        case .credentials(let fields): body.fields = fields
+        case .session(let id): body.sessionId = id
+        case .authorize, .verify, .callback: break
+        }
+        return try await write("POST", "connectors/requests/\(request.uuidString.lowercased())/\(step.name)", body)
+    }
+
+    nonisolated func connectorProgress(_ request: UUID) async throws -> ConnectorProgress {
+        try await get("connectors/requests/" + request.uuidString.lowercased())
+    }
+
+    nonisolated func cancelConnector(_ request: UUID) async throws -> ConnectorProgress {
+        try await write("DELETE", "connectors/requests/" + request.uuidString.lowercased(), [String: String]())
     }
 
     nonisolated func setConnector(_ original: Connector, enabled: Bool) async throws -> Connector {
@@ -626,6 +717,7 @@ extension WorkspaceClient {
         let conversationId: Int?
         let nextFireAt, lastRunAt: Int64?
         let lastOutcome: String?
+        let lastError: String?
         let review: Review
         var ready: Bool { review.state == .ready }
         var canRequest: Bool { enabled && ready && !waiting }

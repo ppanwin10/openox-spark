@@ -84,6 +84,9 @@ final class AppModel {
 
     let store = HostStore()
     static let nativeWorkspace = (Bundle.main.object(forInfoDictionaryKey: "OXNativeWorkspace") as? String)?.uppercased() == "YES"
+    #if os(iOS)
+    static let nativeOnly = false
+    #endif
     static let nativeWorkspaceLanguage = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeWorkspaceLanguage") as? String)?.uppercased() == "YES"
     static let nativeSettingsSupport = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeSettingsSupport") as? String)?.uppercased() == "YES"
     static let nativeAccessSettings = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeAccessSettings") as? String)?.uppercased() == "YES"
@@ -92,6 +95,8 @@ final class AppModel {
     static let nativeSavedChat = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeSavedChat") as? String)?.uppercased() == "YES"
     static let nativeChatUpdates = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeChatUpdates") as? String)?.uppercased() == "YES"
     static let nativeHostSwitch = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeHostSwitch") as? String)?.uppercased() == "YES"
+    /// A way to another computer stands beside the chats only where there is one; the app's menu always has it.
+    var offersHosts: Bool { Self.nativeHostSwitch && store.visible.count > 1 }
     static let nativeDiscovery = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeDiscovery") as? String)?.uppercased() == "YES"
     static let nativeGoals = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeGoals") as? String)?.uppercased() == "YES"
     var hostSwitch: SavedHostSwitch?
@@ -103,17 +108,17 @@ final class AppModel {
     #endif
     var previewHost: HostRecord? {
         guard Self.nativeWorkspace, !fullControl, let host = store.selected,
-              host.kind == .thisMac || (host.kind == .remote && host.connectionID != nil) else { return nil }
+              host.kind == .thisMac && !Self.nativeOnly || (host.kind == .remote && host.connectionID != nil) else { return nil }
         return host
     }
 
     func preparePreview() {
-        guard let host = previewHost else { preview = nil; return }
+        guard !Self.nativeOnly, let host = previewHost else { preview = nil; return }
         if preview?.matches(host) != true || preview?.expired == true { preview = WorkspaceSession(host: host) }
     }
 
     func showPreview() {
-        guard previewHost != nil, sheet == nil, popup == nil, keptViewer == nil, filesInFlight == 0 else { return }
+        guard !Self.nativeOnly, previewHost != nil, sheet == nil, popup == nil, keptViewer == nil, filesInFlight == 0 else { return }
         #if os(macOS)
         if let host = nativeMainHost {
             Task {
@@ -204,9 +209,13 @@ final class AppModel {
     static let workspaceChrome = (Bundle.main.object(forInfoDictionaryKey: "OXMacWorkspaceChrome") as? String)?.uppercased() == "YES"
     static let macNativeMain = nativeWorkspace && workspaceChrome &&
         (Bundle.main.object(forInfoDictionaryKey: "OXMacNativeMain") as? String)?.uppercased() == "YES"
+    /// Decision 0313: this window is the app's only one; what it doesn't draw itself is the Host's page inside it.
+    static let nativeOnly = macNativeMain && (Bundle.main.object(forInfoDictionaryKey: "OXMacNativeOnly") as? String)?.uppercased() == "YES"
     private enum Presentation { case full, preview, native }
     private var presentation: (host: UUID, mode: Presentation)?
-    private(set) var mainWorkspace: WorkspaceSession?
+    private(set) var mainWorkspace: WorkspaceSession? {
+        didSet { if oldValue !== mainWorkspace { oldValue?.inside.drop() } }
+    }
     private(set) var switchingWorkspace = false
     private(set) var nativeReload = 0
     var nativeMainHost: HostRecord? {
@@ -215,6 +224,7 @@ final class AppModel {
     }
     var usesNativeMain: Bool {
         guard let host = nativeMainHost else { return false }
+        if Self.nativeOnly { return true }
         if let presentation, presentation.host == host.id { return presentation.mode != .full }
         return host.nativeMainConnection != nil
     }
@@ -252,6 +262,12 @@ final class AppModel {
         #if os(macOS)
         if Self.macNativeMain && host.kind == .thisMac {
             guard host.origin == localHost.origin, host.owns(url) else { show(HostProbeError.wrongHost.localizedDescription); return }
+            if Self.nativeOnly {
+                store.select(host.id)
+                if mainWorkspace?.matches(host) != true { mainWorkspace = WorkspaceSession(host: host) }
+                mainWorkspace?.visit(String((url.fragment() ?? "").drop { $0 == "/" }))
+                return
+            }
             if usesNativeMain && !canLeaveMain { show(switchBlocked); return }
             presentation = (host.id, .full)
         }
@@ -313,6 +329,7 @@ final class AppModel {
     func reload() {
         #if os(macOS)
         if usesNativeMain {
+            if let inside = mainWorkspace?.inside, inside.path != nil { inside.renew(); return }
             guard canLeaveMain else { show(switchBlocked); return }
             nativeReload += 1
             return
@@ -349,7 +366,7 @@ final class AppModel {
     }
 
     private var canLeaveMain: Bool {
-        canSwitchWorkspace && mainWorkspace?.sending != true && mainWorkspace?.saving != true && mainWorkspace?.settingsPresented != true &&
+        canSwitchWorkspace && mainWorkspace?.sending != true && mainWorkspace?.saving != true && mainWorkspace?.settingsPresented != true && mainWorkspace?.skillsPresented != true &&
             !NSApp.windows.contains { $0.identifier?.rawValue.hasPrefix("main") == true && $0.attachedSheet != nil }
     }
 
@@ -427,6 +444,18 @@ final class AppModel {
             navigation = NavigationRequest(hostID: host.id, url: url)
         }
         presentation = (host.id, .full)
+    }
+
+    /// Decision 0313: the link by which a Host signs this Mac in, from its console or its own start. The window comes with it; what it shows stays.
+    func enter(with link: URL) {
+        let host = localHost.record(in: store)
+        store.select(host.id)
+        Task {
+            do {
+                try await localHost.redeem(link, for: host)
+                nativeReload += 1
+            } catch { show(error.localizedDescription) }
+        }
     }
 
     func handleIncoming(_ url: URL) {

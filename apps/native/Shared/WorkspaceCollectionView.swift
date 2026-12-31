@@ -10,20 +10,13 @@ struct WorkspaceCollectionView: View {
     let index: WorkspaceClient.Index
     var identitySheet = false
     var libraryLayout = WorkspaceLibraryView.Layout.compact
+    var openActivity: () -> Void = {}
     @State private var records: WorkspaceClient.Collection?
     @State private var selected: Row?
     @State private var query = ""
     @State private var problem: String?
     @State private var loading = false
     @State private var retry = 0
-    @State private var readingSettings = false
-    @State private var savingTasks = false
-    @State private var connectorCategory: WorkspaceClient.Connector.Category?
-    @State private var connectorPage: (row: Row, setup: Bool)?
-    @State private var connectedOnly = false
-    @State private var choosingModel = false
-    @State private var choosingVoice = false
-    @State private var access: WorkspaceAccessView.Page?
     @State private var creating = false
     @State private var includeHidden = false
     @State private var loadID = 0
@@ -39,10 +32,6 @@ struct WorkspaceCollectionView: View {
         AppModel.nativeDiscovery && (page == .feed || page == .ideas) && client.chatScope != nil && client.matchesAccessHost(session.host)
     }
 
-    private var connectorReview: Bool {
-        index.nativeConnectorReview && client.matchesAccessHost(session.host)
-    }
-
     private var matches: [Row] {
         let rows = records?.rows ?? []
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -51,158 +40,37 @@ struct WorkspaceCollectionView: View {
 
     var body: some View {
         if page == .computer {
-            WorkspaceComputerView(client: client, session: session)
+            WorkspaceComputerPage(client: client, session: session, activity: openActivity)
+        } else if page == .activity {
+            if let id = session.pageItem { WorkspaceWatchPage(id: id, client: client, session: session).id(id) }
+            else { WorkspaceActivityPage(client: client, session: session, index: index) }
+        } else if page == .todos {
+            WorkspaceTodosPage(id: session.pageItem, client: client, session: session, index: index).id(session.pageItem)
         } else if page == .goals, AppModel.nativeGoals, index.richGoals, client.chatScope != nil, client.matchesAccessHost(session.host) {
             WorkspaceGoalsView(client: client, session: session)
         } else if page == session.librarySection {
-            WorkspaceLibraryView(page: page, client: client, session: session, layout: libraryLayout, selected: $selected)
-                .sheet(item: $selected, content: detail)
-        } else if page == .connectors, connectorReview, let target = connectorPage, let listing = target.row.connector {
-            WorkspaceConnectorView(item: target.row, domain: listing.domain, client: client, session: session,
-                                   changed: { retry += 1 }, back: { connectorPage = nil }, reviewing: target.setup)
-        } else if page == .settings {
-            settings
-                .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
-                .sheet(isPresented: $choosingVoice) { WorkspaceVoiceSettings(client: client, session: session) }
-                .sheet(item: $access) { WorkspaceAccessView(page: $0, client: client, session: session) }
-                .task {
-                    readingSettings = true
-                    await session.refreshAutomaticHelp()
-                    readingSettings = false
-                }
+            WorkspaceLibraryView(page: page, client: client, session: session, layout: libraryLayout)
+        } else if page == .connectors {
+            WorkspaceConnectorsView(client: client, session: session, index: index)
         } else {
-            VStack(spacing: 12) {
-                HStack(spacing: 12) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
-                        TextField(page == .connectors ? ui("Search") : ui("Search this list"), text: $query)
-                            .autocorrectionDisabled(page == .connectors)
-                            #if os(iOS)
-                            .textInputAutocapitalization(page == .connectors ? .never : .sentences)
-                            #endif
-                            .focused($filtering).textFieldStyle(.plain).accessibilityIdentifier("workspace.filter")
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: Theme.buttonHeight)
-                    .background(Theme.surface, in: Capsule())
-                    .contentShape(Capsule())
-                    .onTapGesture { filtering = true }
-                    if discovery {
-                        WorkspaceAction(title: includeHidden ? ui("Hide dismissed items") : ui("Show dismissed items"),
-                                        icon: includeHidden ? "eye" : "eye.slash", id: "discovery-hidden", selected: includeHidden, size: 44) {
-                            includeHidden.toggle()
-                        }.disabled(loading || session.saving)
-                    }
-                    if page == .skills || page == .goals {
-                        WorkspaceAction(title: page == .skills ? ui("New skill") : ui("New goal"),
-                                        icon: "plus", id: "create.\(page.id)", size: 44) { creating = true }
-                    }
-                    if Page.libraryPages.contains(page) {
-                        Menu {
-                            ForEach(Page.libraryPages) { category in
-                                Button(category.title(ui)) { session.navigate(category.path) }
-                                    .accessibilityIdentifier("workspace.library.\(category.id)")
+            Group {
+                if discovery {
+                    ScrollViewReader { reader in
+                        updates
+                            .onChange(of: session.pageItem, initial: true) { _, id in
+                                if let id { reader.scrollTo(id) }
                             }
-                        } label: {
-                            Label(page.title(ui), systemImage: "square.grid.2x2")
-                                .frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
-                        }
-                        .fixedSize().accessibilityIdentifier("workspace.library")
+                            .onChange(of: records?.rows.count) { _, _ in
+                                if let id = session.pageItem { reader.scrollTo(id) }
+                            }
                     }
-                }
-                if records?.incomplete == true { Text(ui("Some sources couldn’t be loaded.")).font(.callout) }
-                if discovery, let notice = session.notice {
-                    Text(ui(notice)).font(.callout).accessibilityIdentifier("workspace.discovery-notice")
-                }
-                if let problem {
-                    Text(verbatim: problem).font(.callout)
-                    if discovery {
-                        Button { retry += 1 } label: {
-                            Text(ui("Try Again")).fontWeight(.medium)
-                                .padding(.horizontal, 20).frame(minHeight: 44)
-                                .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
-                        }
-                        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.retry-page")
-                    } else {
-                        Button(ui("Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.retry-page")
-                    }
-                }
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if let records, page == .connectors {
-                            WorkspaceConnectorDirectory(rows: records.rows, query: query, session: session,
-                                                        connected: $connectedOnly, category: $connectorCategory, review: connectorReview) { row, setup in
-                                if connectorReview {
-                                    filtering = false
-                                    connectorPage = (row, setup)
-                                } else { selected = row }
-                            }
-                        } else if let records {
-                            let items = matches
-                            if discovery {
-                                WorkspaceDiscoveryRows(page: page, prompt: records.feedPrompt, generation: records.generation, entries: items.compactMap(\.discovery),
-                                                       session: session) { session.editingFeed = $0 }
-                                    .disabled(loading || session.saving || session.loading || problem != nil)
-                            }
-                            if items.isEmpty {
-                                Text(query.isEmpty ? ui("Nothing here yet") : ui("No matches"))
-                                    .foregroundStyle(Theme.secondaryText).padding(.vertical, 28)
-                            }
-                            ForEach(discovery ? [] : items) { row in
-                                Button { selected = row } label: {
-                                    HStack(spacing: 12) {
-                                        if page == .library {
-                                            if let icon = row.spaceIcon {
-                                                WorkspaceSpaceMark(client: client, artwork: icon, size: 36)
-                                            } else {
-                                                Image(systemName: row.missing ? "exclamationmark.triangle" : "globe")
-                                                    .font(.system(size: 24)).frame(width: 36, height: 36)
-                                                    .accessibilityHidden(true)
-                                            }
-                                        }
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            Text(verbatim: row.title).font(.headline).lineLimit(stackedSkills ? nil : 2)
-                                            if stackedSkills {
-                                                HStack {
-                                                    rowStatus(row)
-                                                }
-                                            }
-                                            let detail = row.displayBody(ui)
-                                            if !detail.isEmpty {
-                                                Text(verbatim: detail).font(.body)
-                                                    .foregroundStyle(stackedSkills ? Theme.workspaceSecondary : Theme.secondaryText)
-                                                    .lineLimit(stackedSkills ? nil : 3)
-                                            }
-                                        }.frame(maxWidth: .infinity, alignment: .leading)
-                                        if !stackedSkills { rowStatus(row) }
-                                    }
-                                    .padding(.vertical, 16).frame(minHeight: 52).contentShape(Rectangle())
-                                }
-                                .buttonStyle(WorkspacePress())
-                                .accessibilityIdentifier("workspace.item.\(row.id)")
-                                Divider()
-                            }
-                            if let cursor = records.cursor, !loading && problem == nil {
-                                Button(ui("Load more")) { Task { await load(cursor) } }
-                                    .buttonStyle(PillButtonStyle(kind: .secondary))
-                                    .accessibilityIdentifier("workspace.more-results").padding(.vertical, 16)
-                            }
-                        }
-                        if loading && (records == nil || records?.cursor != nil) {
-                            ProgressView().frame(maxWidth: .infinity).padding(24)
-                        }
-                    }
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .id(connectorCategory)
+                } else { listing }
             }
-            .frame(maxWidth: page == .connectors ? 860 : 768).padding(.horizontal, 16)
-            .frame(maxWidth: .infinity)
             .task(id: "\(session.reload)-\(retry)-\(includeHidden)") { await load(nil) }
             .task(id: phase == .active ? records?.generation?.run.id : nil) {
                 while phase == .active && records?.generation?.run.active == true && !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                    guard let current = records?.generation, current.run.active, session.uses(client), session.page == page else { return }
+                    guard let current = records?.generation, current.run.active, session.uses(client), session.shown == page else { return }
                     if loading || session.loading || session.saving || session.sending || session.editingFeed != nil ||
                         session.generationDecision != nil || page == .feed && session.feedAttempt != nil { continue }
                     if page == .feed { await load(nil); continue }
@@ -213,16 +81,159 @@ struct WorkspaceCollectionView: View {
                         if Task.isCancelled { return }
                         if (error as? ComputerAPI.Failure)?.status == 401 { session.accessFailed(error, from: client); return }
                     }
-                    guard !Task.isCancelled, session.uses(client), session.page == page, records?.generation?.run.id == current.run.id else { return }
+                    guard !Task.isCancelled, session.uses(client), session.shown == page, records?.generation?.run.id == current.run.id else { return }
                     retry += 1
                     return
                 }
             }
             .sheet(isPresented: $creating) {
-                WorkspaceRecordEditor(page == .skills ? .skill(nil) : .goal(nil), client: client, session: session) { retry += 1 }
+                if page == .skills { WorkspaceSkillEditor(skill: nil, client: client, session: session) { _ in retry += 1 } }
+                else { WorkspaceRecordEditor(.goal(nil), client: client, session: session) { retry += 1 } }
             }
             .sheet(item: $selected, content: detail)
         }
+    }
+
+    /// Decision 0313: Feed and Ideas, as the page has them.
+    private var updates: some View {
+        WorkspacePageColumn(title: page.title(ui), edge: page == .feed || session.workbench != nil ? 64 : 24) {
+            Menu {
+                if records != nil {
+                    Button(includeHidden ? ui("Hide dismissed items") : ui("Show dismissed items")) { includeHidden.toggle() }
+                        .accessibilityIdentifier("workspace.discovery-hidden")
+                }
+                if let generation = records?.generation, generation.run.conversationId != nil {
+                    Button(ui("Open generation chat")) { Task { await session.updateGeneration(.open, from: generation) } }
+                        .accessibilityIdentifier("workspace.discovery-chat")
+                }
+                Button(ui("Reload")) { retry += 1 }.accessibilityIdentifier("workspace.discovery-reload")
+            } label: { PageMenuLabel() }
+            .workspaceValueMenu().fixedSize().disabled(loading || session.saving)
+            .accessibilityLabel(ui("Page options")).accessibilityIdentifier("workspace.discovery-options")
+        } content: {
+            VStack(alignment: .leading, spacing: 0) {
+                if let notice = session.notice {
+                    Text(ui(notice)).pageText(14, 22).padding(.top, 16).accessibilityIdentifier("workspace.discovery-notice")
+                }
+                if let problem {
+                    Text(verbatim: problem).pageText(14, 22).padding(.top, 16)
+                    Button(ui("Try Again")) { retry += 1 }.buttonStyle(PageButtonStyle()).padding(.top, 12).accessibilityIdentifier("workspace.retry-page")
+                }
+                if let records {
+                    if let id = session.pageItem, !records.rows.contains(where: { $0.id == id }), problem == nil && !loading {
+                        Text(verbatim: ui[records.cursor == nil ? "discoverySourceUnavailable" : "discoverySourceNotLoaded"])
+                            .pageText(14, 22).foregroundStyle(Theme.workspaceSecondary).padding(.top, 16)
+                            .accessibilityIdentifier("workspace.discovery-source-unavailable")
+                        Button { session.navigate(page.path) } label: {
+                            Label(page.title(ui), systemImage: "chevron.left").frame(minHeight: 44)
+                        }
+                        .buttonStyle(WorkspacePress()).foregroundStyle(Theme.link).accessibilityIdentifier("workspace.discovery-source-back")
+                    }
+                    WorkspaceDiscoveryRows(page: page, prompt: records.feedPrompt, generation: records.generation, entries: records.rows.compactMap(\.discovery),
+                                           session: session) { session.editingFeed = $0 }
+                        .disabled(loading || session.saving || session.loading || problem != nil)
+                    if let cursor = records.cursor, !loading && problem == nil {
+                        Button(ui("Load more")) { Task { await load(cursor) } }.buttonStyle(PageButtonStyle()).padding(.top, 24)
+                            .accessibilityIdentifier("workspace.more-results")
+                    }
+                }
+                if loading && (records == nil || records?.cursor != nil) { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(24) }
+            }
+        }
+    }
+
+    private var listing: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
+                    TextField(ui("Search this list"), text: $query)
+                        .focused($filtering).textFieldStyle(.plain).accessibilityIdentifier("workspace.filter")
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: Theme.buttonHeight)
+                .background(Theme.surface, in: Capsule())
+                .contentShape(Capsule())
+                .onTapGesture { filtering = true }
+                if page == .skills || page == .goals {
+                    WorkspaceAction(title: page == .skills ? ui("New skill") : ui("New goal"),
+                                    icon: "plus", id: "create.\(page.id)", size: 44) { creating = true }
+                }
+                if Page.libraryPages.contains(page) {
+                    Menu {
+                        ForEach(Page.libraryPages) { category in
+                            Button(category.title(ui)) { session.navigate(category.path) }
+                                .accessibilityIdentifier("workspace.library.\(category.id)")
+                        }
+                    } label: {
+                        Label(page.title(ui), systemImage: "square.grid.2x2")
+                            .frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
+                    }
+                    .fixedSize().accessibilityIdentifier("workspace.library")
+                }
+            }
+            if records?.incomplete == true { Text(ui("Some sources couldn’t be loaded.")).font(.callout) }
+            if let problem {
+                Text(verbatim: problem).font(.callout)
+                Button(ui("Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.retry-page")
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if let records {
+                        let items = matches
+                        if items.isEmpty {
+                            Text(query.isEmpty ? ui("Nothing here yet") : ui("No matches"))
+                                .foregroundStyle(Theme.secondaryText).padding(.vertical, 28)
+                        }
+                        ForEach(items) { row in
+                            Button { selected = row } label: {
+                                HStack(spacing: 12) {
+                                    if page == .library {
+                                        if let icon = row.spaceIcon {
+                                            WorkspaceSpaceMark(client: client, artwork: icon, size: 36)
+                                        } else {
+                                            Image(systemName: row.missing ? "exclamationmark.triangle" : "globe")
+                                                .font(.system(size: 24)).frame(width: 36, height: 36)
+                                                .accessibilityHidden(true)
+                                        }
+                                    }
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(verbatim: row.title).font(.headline).lineLimit(stackedSkills ? nil : 2)
+                                        if stackedSkills {
+                                            HStack {
+                                                rowStatus(row)
+                                            }
+                                        }
+                                        let detail = row.displayBody(ui)
+                                        if !detail.isEmpty {
+                                            Text(verbatim: detail).font(.body)
+                                                .foregroundStyle(stackedSkills ? Theme.workspaceSecondary : Theme.secondaryText)
+                                                .lineLimit(stackedSkills ? nil : 3)
+                                        }
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                    if !stackedSkills { rowStatus(row) }
+                                }
+                                .padding(.vertical, 16).frame(minHeight: 52).contentShape(Rectangle())
+                            }
+                            .buttonStyle(WorkspacePress())
+                            .accessibilityIdentifier("workspace.item.\(row.id)")
+                            Divider()
+                        }
+                        if let cursor = records.cursor, !loading && problem == nil {
+                            Button(ui("Load more")) { Task { await load(cursor) } }
+                                .buttonStyle(PillButtonStyle(kind: .secondary))
+                                .accessibilityIdentifier("workspace.more-results").padding(.vertical, 16)
+                        }
+                    }
+                    if loading && (records == nil || records?.cursor != nil) {
+                        ProgressView().frame(maxWidth: .infinity).padding(24)
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .frame(maxWidth: 768).padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private func rowStatus(_ row: Row) -> some View {
@@ -238,8 +249,6 @@ struct WorkspaceCollectionView: View {
             WorkspaceDocumentView(file: WorkspaceFile(path: path, source: .library(page, original)), session: session)
         } else if let goal = row.goal {
             WorkspaceRecordEditor(.goal(goal), client: client, session: session) { retry += 1 }
-        } else if let connector = row.connector, !row.missing {
-            WorkspaceConnectorView(item: row, domain: connector.domain, client: client, session: session, changed: { retry += 1 })
         } else {
             WorkspaceItemView(item: row, client: client, session: session, spaceDetails: page == .library && session.librarySection == page) { retry += 1 }
         }
@@ -264,7 +273,7 @@ struct WorkspaceCollectionView: View {
             } else {
                 try await client.collection(page, cursor: cursor)
             }
-            guard request == loadID, !Task.isCancelled, session.page == page || identitySheet && page == .skills,
+            guard request == loadID, !Task.isCancelled, session.shown == page || identitySheet && page == .skills,
                   !(discovery || identitySheet) || session.uses(client) else { return }
             let rows = cursor == nil ? next.rows : (records?.rows ?? []) + next.rows
             guard Set(rows.map(\.id)).count == rows.count else { throw WorkspaceClient.Issue.replaced }
@@ -276,84 +285,6 @@ struct WorkspaceCollectionView: View {
             }
         }
     }
-
-    private var settings: some View {
-        Form {
-            if let notice = session.notice { Text(ui(notice)) }
-            Section(ui("General")) {
-                if let enabled = session.index?.automaticHelp {
-                    Toggle(isOn: Binding(get: { session.index?.automaticHelp ?? enabled }, set: session.changeAutomaticHelp)) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(ui("Automatic help"))
-                            Text(ui("Get relevant updates when something changes. Your reminders and schedules are separate."))
-                                .font(.callout).foregroundStyle(Theme.secondaryText)
-                        }
-                    }.toggleStyle(.switch)
-                        .disabled(readingSettings || session.saving || session.loading)
-                        .accessibilityIdentifier("workspace.automatic-help")
-                }
-                destination(ui("Appearance and language"), "paintbrush", "settings/general")
-                if index.modelChoice {
-                    Button { choosingModel = true } label: {
-                        HStack(spacing: 12) {
-                            Label(ui("Models"), systemImage: "cpu")
-                            Spacer()
-                            if let model = index.defaultModel { Text(verbatim: model.modelId).lineLimit(1).foregroundStyle(Theme.secondaryText) }
-                            Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(Theme.secondaryText)
-                        }.frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.destination.settings/models")
-                } else { destination(ui("Models"), "cpu", "settings/models", index.defaultModel?.modelId) }
-                if index.voiceInput {
-                    Button { choosingVoice = true } label: {
-                        HStack {
-                            Label(ui("Voice settings"), systemImage: "mic")
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(Theme.secondaryText)
-                        }.frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.destination.settings/voiceinput")
-                }
-                destination(ui("Host"), "desktopcomputer", "settings/connections", session.host.name)
-            }
-            if index.finishedLine || index.runLimits {
-                WorkspaceTaskPreferences(client: client, session: session, index: index, saving: $savingTasks)
-            }
-            Section(ui("Workspace")) {
-                if index.order.all.contains("connectors") { destination(ui("Connectors"), "square.grid.2x2", "connectors") }
-                if !index.nativeSkillSheet { destination(ui("Skills"), "wrench.and.screwdriver", "settings/skills") }
-                destination(ui("Browser"), "globe", "settings/browser")
-                destination(ui("Secure store"), "lock", "settings/secrets")
-                destination(ui("Permissions"), "hand.raised", "settings/permissions")
-                destination(ui("Devices"), "iphone", "settings/security")
-                destination(ui("Data controls"), "externaldrive", "settings/data")
-                destination(ui("Voice and avatar"), "waveform", "settings/voice")
-                destination(ui("Help & support"), "questionmark.circle", "settings/help")
-                destination(ui("Legal info"), "info.circle", "settings/legal")
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func destination(_ name: String, _ symbol: String, _ path: String, _ value: String? = nil) -> some View {
-        let review = AppModel.nativeAccessSettings && client.device != nil && (path != "settings/permissions" || index.permissions)
-            ? WorkspaceAccessView.Page(rawValue: path) : nil
-        let native = review != nil || Page.allCases.contains { $0.path == path }
-        return Button {
-            if let review { access = review } else { session.navigate(path) }
-        } label: {
-            HStack(spacing: 12) {
-                Label(name, systemImage: symbol)
-                Spacer()
-                if let value { Text(verbatim: value).lineLimit(1).foregroundStyle(Theme.secondaryText) }
-                Image(systemName: native ? "chevron.right" : "arrow.up.forward").foregroundStyle(Theme.secondaryText)
-            }.frame(minHeight: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspacePress())
-        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-        .accessibilityHint(native ? "" : ui("Open full workspace"))
-        .accessibilityIdentifier("workspace.destination.\(path)")
-    }
 }
 
 struct WorkspaceItemView: View {
@@ -362,8 +293,6 @@ struct WorkspaceItemView: View {
     let client: WorkspaceClient
     let session: WorkspaceSession
     let spaceDetails: Bool
-    var fromChat = false
-    var listing: WorkspaceClient.SkillListing?
     let changed: () -> Void
     @State private var saving = false
     @State private var problem: String?
@@ -372,25 +301,18 @@ struct WorkspaceItemView: View {
     @State private var removing = false
     @State private var retry = 0
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var needsSkill: Bool { fromChat || item.enabled != nil }
+    private var needsSkill: Bool { item.enabled != nil }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 14) {
             if spaceDetails {
                 Text(verbatim: item.title).font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             }
-            if fromChat || listing != nil {
-                if let skill {
-                    Text(verbatim: skill.description).foregroundStyle(Theme.workspaceSecondary)
-                        .accessibilityIdentifier("workspace.skill-description")
-                    if let listing, listing.learned != nil { Text(listing.usage(ui)).font(.footnote).foregroundStyle(Theme.workspaceSecondary) }
-                }
-            } else { Text(verbatim: skill?.description ?? item.displayBody(ui)) }
+            Text(verbatim: skill?.description ?? item.displayBody(ui))
             if let skill {
-                if !fromChat { Divider() }
-                WorkspaceText(text: skill.instructions, markdown: true)
+                Divider()
+                WorkspaceText(text: skill.instructions, markdown: true, style: .document)
                     .accessibilityIdentifier("workspace.skill-instructions")
             } else if needsSkill && problem == nil { ProgressView() }
         }
@@ -398,28 +320,21 @@ struct WorkspaceItemView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: fromChat ? 12 : 16) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text(verbatim: spaceDetails ? ui("Space") : item.title).font(.title2.weight(.semibold)).lineLimit(2)
                     .accessibilityIdentifier("workspace.item-title")
                 Spacer()
-                if fromChat || listing != nil, let skill, skill.personal {
-                    WorkspaceAction(title: ui("Edit skill"), icon: "pencil", id: "edit-skill", size: 44) { editing = skill }
-                } else if !fromChat, listing == nil, let skill, skill.personal && skill.removalRevision != nil {
+                if let skill, skill.personal && skill.removalRevision != nil {
                     WorkspaceAction(title: ui("Delete skill"), icon: "trash", id: "delete-skill", size: 44) { removing = true }
                         .disabled(saving)
                 }
-                WorkspaceAction(title: fromChat || listing != nil ? ui("Close") : ui("Done"), icon: "xmark", id: "close-item", size: fromChat || listing != nil ? 44 : 36) { dismiss() }
+                WorkspaceAction(title: ui("Done"), icon: "xmark", id: "close-item") { dismiss() }
                     .disabled(saving)
             }
-            if fromChat {
-                ViewThatFits(in: .vertical) {
-                    details.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { details }
-                }
-            } else { ScrollView { details } }
+            ScrollView { details }
             if let problem { Text(verbatim: problem).font(.callout) }
-            if !fromChat, listing == nil, let skill {
+            if let skill {
                 if skill.personal {
                     Button(ui("Edit skill")) { editing = skill }
                         .buttonStyle(PillButtonStyle(kind: .secondary))
@@ -447,7 +362,7 @@ struct WorkspaceItemView: View {
                     .accessibilityIdentifier("workspace.retry-skill")
                 }
             } else if let path = item.path, !item.missing {
-                Button(ui("Open full workspace")) {
+                Button(ui("Open")) {
                     dismiss()
                     session.openFull(path)
                 }
@@ -458,7 +373,7 @@ struct WorkspaceItemView: View {
             }
         }
         .padding(20).interactiveDismissDisabled(saving)
-        .task(id: "\(item.id):\(retry):\(fromChat ? session.reload : 0)") { await loadSkill() }
+        .task(id: "\(item.id):\(retry)") { await loadSkill() }
         .alert(ui("Delete \(item.title)?"), isPresented: $removing, presenting: skill) { original in
             Button(ui("Delete skill"), role: .destructive) {
                 guard session.uses(client), !saving else { problem = ui.error(WorkspaceClient.Issue.replaced); return }
@@ -475,31 +390,26 @@ struct WorkspaceItemView: View {
             Button(ui("Cancel"), role: .cancel) {}
         } message: { _ in Text(ui("This removes the personal skill and its files from this workspace.")) }
         .sheet(item: $editing) { original in
-            WorkspaceRecordEditor(.skill(original), client: client, session: session) {
+            WorkspaceSkillEditor(skill: original, client: client, session: session) { _ in
                 changed()
-                if listing != nil { dismiss() }
-                else if !fromChat { retry += 1 }
+                retry += 1
             }
         }
         #if os(macOS)
-        .frame(width: fromChat ? 520 : 480, height: fromChat ? nil : 396)
-        .frame(maxHeight: fromChat ? 480 : nil, alignment: .top)
+        .frame(width: 480, height: 396)
         #else
-        .frame(maxHeight: fromChat ? .infinity : nil, alignment: .top)
-        .presentationDetents(fromChat ? (typeSize >= .xxLarge ? [.large] : [.height(220), .large]) : [.medium, .large])
+        .presentationDetents([.medium, .large])
         #endif
     }
 
     private func loadSkill() async {
         guard needsSkill else { return }
-        if fromChat || listing != nil { skill = nil }
         problem = nil
         do {
             guard session.uses(client) else { throw WorkspaceClient.Issue.replaced }
             let detail = try await client.skill(item.id)
             try Task.checkCancellation()
             guard session.uses(client) else { throw WorkspaceClient.Issue.replaced }
-            if let listing, detail.source != listing.source || detail.useRevision != listing.useRevision { throw WorkspaceClient.Issue.skillChanged }
             skill = detail
         } catch {
             if !Task.isCancelled {

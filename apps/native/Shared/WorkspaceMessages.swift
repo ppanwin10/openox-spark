@@ -27,6 +27,8 @@ extension WorkspaceClient {
         let files: FilePaths?
         /// Decision 0296: a task the person asked for, which carries their words. What the agent follows up on by itself has none, so no card.
         let created: CreatedTask?
+        /// What it worked on, the code it ran and what came of it: for all details.
+        let path, source, result: String?
         fileprivate enum Keys: String, CodingKey { case id, name, purpose, quiet, label, outcome, args }
 
         init(from decoder: Decoder) throws {
@@ -37,13 +39,18 @@ extension WorkspaceClient {
             quiet = try row.decodeIfPresent(Bool.self, forKey: .quiet) ?? false
             label = try row.decodeIfPresent(String.self, forKey: .label)
             let keys = try row.nestedContainer(keyedBy: State.self, forKey: .outcome).allKeys
-            guard keys.count == 1, let result = keys.first else { throw Issue.incompatible }
-            state = result
+            guard keys.count == 1, let ended = keys.first else { throw Issue.incompatible }
+            state = ended
             if state == .succeeded && ["ox.fs.write", "ox.fs.edit", "ox.fs.copy", "ox.fs.move", "ox.fs.rm"].contains(name) {
                 files = try row.decodeIfPresent(FilePaths.self, forKey: .args)
             } else { files = nil }
             created = state == .succeeded && ["ox.schedule.create", "ox_schedule_create"].contains(name) ? CreatedTask(in: row) : nil
+            let args = try? row.nestedContainer(keyedBy: Given.self, forKey: .args)
+            path = (try? args?.decode(String.self, forKey: .path)).flatMap { $0.isEmpty ? nil : $0 }
+            source = (try? args?.decode(String.self, forKey: .source)).flatMap { $0.isEmpty ? nil : $0 }
+            result = try? row.nestedContainer(keyedBy: State.self, forKey: .outcome).nestedContainer(keyedBy: Given.self, forKey: ended).decode(String.self, forKey: .value)
         }
+        private enum Given: String, CodingKey { case path, source, value = "_0" }
 
         struct CreatedTask: Decodable, Equatable, Identifiable, Sendable {
             let id, name, request: String
@@ -62,7 +69,17 @@ extension WorkspaceClient {
     nonisolated struct Trace: Decodable, Equatable, Sendable {
         /// Decision 0302: what the agent wrote to itself between two steps.
         struct Said: Decodable, Equatable, Sendable { let id, text: String; let source: String? }
-        struct Entry: Decodable, Equatable, Sendable { let invocation: Step?; let said: Said? }
+        struct Reasoning: Decodable, Equatable, Sendable { let text: String }
+        struct Entry: Decodable, Equatable, Sendable {
+            var invocation: Step?
+            var said: Said?
+            var reasoning: Reasoning?
+            /// A card that was answered in the request, or a line about unlocking the Mac that was written during it.
+            var card: Block?
+            var note: Block.Kind.Note?
+            /// It matters without opening all details.
+            var listed: Bool { card != nil || note != nil || invocation?.quiet == false }
+        }
         let entries: [Entry]
     }
 
@@ -73,11 +90,27 @@ extension WorkspaceClient {
         var language: WorkspaceStrings.Language?
         var decisions: [Block] = []
         var body: [Block] = []
+        var rows: [Row] = []
+        /// What stands below the request's message, in its order: a card's permission stays where the card was, and the tasks follow the last words.
+        enum Row: Identifiable, Sendable {
+            case block(Block), allowed(Standing), tasks([Step.CreatedTask])
+            var id: String {
+                switch self {
+                case .block(let block): block.id
+                case .allowed(let line): "allowed:" + line.id
+                case .tasks: "tasks"
+                }
+            }
+            /// A part of the assistant's own reply.
+            var speaks: Bool { if case .block(let block) = self { block.speaks } else { false } }
+        }
 
         var steps: [Step] { record.compactMap(\.invocation) }
         /// Decision 0302: the steps that matter, and whether there is anything to open.
         var listed: [Step] { steps.filter { !$0.quiet } }
         var recorded: Bool { !listed.isEmpty || !decisions.isEmpty || record.contains { $0.said != nil } }
+        /// Its record can be shown once it is done.
+        var worked: Bool { !steps.isEmpty }
         func holds(remark source: String?) -> Bool { source != nil && record.contains { $0.said?.source == source } }
         var tasks: [Step.CreatedTask] { steps.compactMap(\.created) }
         /// Decision 0303: what the person allowed on this request's cards from then on. It stays where the card was, whether the steps are shown or not.
@@ -90,7 +123,7 @@ extension WorkspaceClient {
 
         var replyText: String {
             body.compactMap { block -> String? in
-                guard block.kind.type == "agentContent", block.kind.failure != true,
+                guard block.kind.type == "agentContent", block.kind.failure != true, !block.alone,
                       let text = block.kind.items?.first?.text, !text.isEmpty else { return nil }
                 return text
             }.joined(separator: "\n\n")
@@ -332,9 +365,19 @@ extension WorkspaceClient {
         guard receipt.accepted, receipt.id == message.id, receipt.target == target, receipt.steer == steer else { throw Issue.unconfirmed }
     }
 
+    /// Decision 0098: while a card waits in the chat, a message waits behind it.
+    nonisolated func wait(_ text: String, files: [Attachment], in id: Int, request: UUID, steer: Bool) async throws {
+        struct Input: Encodable { let text: String; let attachments: [String]; let queue: String; let steer: Bool? }
+        struct Receipt: Decodable { let accepted: Bool }
+        guard files.count <= Attachment.limit, files.allSatisfy({ $0.belongs(to: id) }) else { throw Issue.attachment }
+        let message = Input(text: text, attachments: files.map(\.path), queue: request.uuidString.lowercased(), steer: steer ? true : nil)
+        let receipt: Receipt = try await write("POST", "conversations/\(id)/messages", message)
+        guard receipt.accepted else { throw Issue.unconfirmed }
+    }
+
     nonisolated func takeBack(_ item: Chat.Queued, in id: Int) async throws {
         struct Receipt: Decodable { let text: String; let files: [String] }
-        guard UUID(uuidString: item.id) != nil, item.attachments.allSatisfy({ $0.belongs(to: id) }) else { throw Issue.attachment }
+        guard UUID(uuidString: item.id) != nil else { throw Issue.replaced }
         let receipt: Receipt = try await write("DELETE", "conversations/\(id)/queued/\(item.id)", [String: String]())
         guard receipt.text == item.text, receipt.files == item.files else { throw Issue.unconfirmed }
     }
@@ -558,23 +601,14 @@ extension WorkspaceClient.Chat {
     }
 
     nonisolated var requests: [WorkspaceClient.Request] {
-        var result: [WorkspaceClient.Request] = []
+        var result: [WorkspaceClient.Request] = [], parts: [[WorkspaceClient.Block]] = []
         for block in blocks {
-            let kind = block.kind
-            let start = kind.type == "userText" && kind.steer != true || kind.run != nil
-            if start || result.isEmpty { result.append(.init(id: block.id)) }
-            let index = result.count - 1
-            if start && (kind.type == "userText" || kind.run == "scheduled") { result[index].header = block }
-            else if let trace = kind.trace {
-                result[index].record += trace.entries
-                result[index].language = result[index].language ?? kind.spoken
-            }
-            else if kind.type == "confirm", kind.promptId == nil, kind.promptKind == "approval" { result[index].decisions.append(block) }
-            else if kind.type != "run" {
-                if block.modelFailure != nil && result[index].body.last?.modelFailure != nil { result[index].body.removeLast() }
-                result[index].body.append(contentsOf: block.visibleParts)
-            }
+            let kind = block.kind, start = kind.type == "userText" && kind.steer != true || kind.run != nil
+            if start || result.isEmpty { result.append(.init(id: block.id)); parts.append([]) }
+            if start && (kind.type == "userText" || kind.run == "scheduled") { result[result.count - 1].header = block }
+            else if kind.type != "run" { parts[parts.count - 1].append(block) }
         }
+        for index in result.indices { result[index].take(parts[index], working: busy && index == result.count - 1, asks: allowed != nil) }
         return result
     }
 
@@ -597,10 +631,10 @@ extension WorkspaceClient.Chat {
               let text = block.kind.skill?.argument ?? block.message, !text.isEmpty else { return nil }
         if !block.fromPerson {
             guard block.kind.type == "agentContent", block.kind.failure != true, block.note == nil, block.learned == nil,
-                  block.kind.items?.first?.text == text, !replyText.isEmpty else { return nil }
+                  block.kind.items?.first?.text == text, block.alone || !replyText.isEmpty else { return nil }
         }
         return WorkspacePressedMessage(id: block.id, target: target, revision: revision, text: text,
-                                       export: block.fromPerson ? text : replyText,
+                                       export: block.fromPerson || block.alone ? text : replyText,
                                        branch: branch(for: target), rerun: rerun(for: target))
     }
 
@@ -657,7 +691,7 @@ extension WorkspaceClient.Chat {
     nonisolated enum Approval: String {
         case approve = "Approve", deny = "Deny", once = "Approve once", task = "Approve for this task"
         case chat = "Approve for this chat", always = "Always approve", myself = "I'll do it myself"
-        case takeOver = "I'll do it", cancel = "Cancel"
+        case takeOver = "I'll do it", cancel = "Cancel", attempt = "Let OpenOx try"
 
         /// `plain`: on a card with at most one answer that allows more than this once (decision 0303). `more`: it has that one.
         func label(site: Bool, plain: Bool = false, more: Bool = false, ui: WorkspaceStrings) -> String {
@@ -674,8 +708,73 @@ extension WorkspaceClient.Chat {
             case .always: site ? ui("Always allow for this site") : ui("Always approve")
             case .myself, .takeOver: ui("I’ll do it myself")
             case .cancel: ui("Cancel")
+            case .attempt: ui["letOpenOxTry"]
             }
         }
+    }
+}
+
+private extension WorkspaceClient.Block {
+    /// Something the request itself did, and not a line of the Host after it.
+    nonisolated var own: Bool {
+        kind.trace != nil || ["confirm", "toolStopped"].contains(kind.type) || kind.type == "agentContent" && kind.items?.contains {
+            $0.followThrough == nil && $0.beside == nil && $0.skillNote == nil && $0.skills == nil && $0.phoneCard == nil && $0.combineCard == nil && $0.reviewCard == nil
+        } == true
+    }
+    nonisolated var spoken: Bool {
+        kind.type == "agentContent" && kind.items?.contains { $0.text != nil && $0.beside == nil || $0.progress != nil || $0.skills != nil } == true
+    }
+}
+
+private extension WorkspaceClient.Request {
+    /// Decision 0074: its steps, what was answered in it, and its other content in order, with the tasks it made after its last words.
+    nonisolated mutating func take(_ blocks: [WorkspaceClient.Block], working: Bool, asks: Bool) {
+        let done = blocks.lastIndex(where: \.own) ?? -1
+        var shown: [Row] = []
+        for (index, block) in blocks.enumerated() {
+            let kind = block.kind
+            if let trace = kind.trace {
+                record += trace.entries
+                language = language ?? kind.spoken
+            } else if kind.type == "confirm", kind.promptId == nil, ["approval", "page", "form"].contains(kind.promptKind) {
+                record.append(.init(card: block))
+                decisions.append(block)
+                if asks, let line = standing.last, line.id == block.id { shown.append(.allowed(line)) }
+            } else if kind.failure == true, blocks[(index + 1)...].first(where: { $0.kind.type == "agentContent" })?.kind.failure == true {
+                // Automatic retries each leave a failure; the last one tells.
+                continue
+            } else if kind.failure != true, let items = kind.items, working || index < done, items.contains(where: { $0.followThrough?.step == true }) {
+                // A line about unlocking the Mac that was written while a request worked belongs to its steps.
+                record += items.compactMap { item in item.followThrough.flatMap { $0.step ? .init(note: $0) : nil } }
+                var rest = kind
+                rest.items = items.filter { $0.followThrough?.step != true }
+                if rest.items?.isEmpty == false { shown.append(.block(.init(id: block.id, kind: rest))) }
+            } else { shown.append(.block(block)) }
+        }
+        let said = shown.lastIndex { if case .block(let block) = $0 { block.spoken } else { false } } ?? -1
+        if !tasks.isEmpty { shown.insert(.tasks(tasks), at: said + 1) }
+        rows = shown.flatMap { row -> [Row] in if case .block(let block) = row { block.visibleParts.map(Row.block) } else { [row] } }
+        body = rows.compactMap { if case .block(let block) = $0 { block } else { nil } }
+    }
+}
+
+extension WorkspaceClient.Chat {
+    /// The reply is being written, so nothing else has to say that the agent works.
+    nonisolated var writing: Bool {
+        guard let last = blocks.last, last.kind.type == "agentContent", let items = last.kind.items, items.last?.text != nil else { return false }
+        return !items.allSatisfy { $0.beside != nil || $0.followThrough?.kind == "finished" || $0.followThrough?.kind == "initiative" }
+    }
+
+    nonisolated var lastTurnFailed: Bool {
+        blocks[(blocks.lastIndex { $0.kind.type == "userText" && $0.kind.steer != true } ?? 0)...].contains { $0.failure != nil }
+    }
+}
+
+extension WorkspaceClient.Block {
+    /// The words of a reply that ended without one.
+    nonisolated var failure: (message: String, issue: String?)? {
+        guard kind.type == "agentContent", kind.failure == true, let item = kind.items?.first, kind.items?.count == 1, item.source == nil, let text = item.text else { return nil }
+        return (text, kind.modelIssue)
     }
 }
 

@@ -19,6 +19,7 @@ struct MainWindowJourney {
     }
 
     static func main() async {
+        Quiet.begin()
         do {
             let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
             try await run(input)

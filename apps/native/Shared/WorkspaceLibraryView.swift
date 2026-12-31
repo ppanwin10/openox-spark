@@ -21,30 +21,25 @@ private struct LibraryField: View {
     var sidebar = false
     @FocusState private var editing: Bool
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 16
-    @ScaledMetric(relativeTo: .callout) private var cancelSize: CGFloat = 14
 
     private var query: Binding<String> {
         Binding(get: { session.libraryFilters[page]?.query ?? "" }, set: { value in
             guard session.librarySection == page else { return }
-            session.libraryFilters[page, default: .init()].query = value
+            session.libraryFilters[page, default: .init()].query = String(value.prefix(200))
         })
     }
 
     var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 10) {
-                TextField(ui("Search"), text: query)
+                GlyphIcon("search", size: sidebar ? 15.5 : 17.2)
+                TextField(ui("Search"), text: query, prompt: Text(ui("Search")).foregroundStyle(Theme.placeholder))
                     .font(.system(size: sidebar ? 14 : size)).textFieldStyle(.plain)
                     .autocorrectionDisabled().submitLabel(.search)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
-                    .focused($editing).onSubmit { editing = false }
-                    .padding(.leading, 28)
-                    .overlay(alignment: .leading) {
-                        Image("NavSearch").resizable().frame(width: 18, height: 18)
-                            .foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true).allowsHitTesting(false)
-                    }
+                    .focused($editing).onSubmit { editing = false }.offset(y: sidebar ? 0 : 0.5)
                     .frame(minHeight: sidebar ? 36 : 44).contentShape(Rectangle()).onTapGesture { editing = true }
                     .accessibilityLabel(ui("Search Library names and paths"))
                     .accessibilityIdentifier("workspace.filter")
@@ -54,34 +49,36 @@ private struct LibraryField: View {
                         editing = true
                         query.wrappedValue = ""
                     } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.workspaceSecondary)
-                            .frame(width: sidebar ? 32 : 44, height: sidebar ? 36 : 44).contentShape(Rectangle())
+                        Image(systemName: "xmark.circle.fill").font(.system(size: sidebar ? 14 : 16)).frame(width: sidebar ? 14 : 16, height: sidebar ? 36 : 44).contentShape(Rectangle().inset(by: -8))
                     }
-                    .buttonStyle(WorkspacePress()).accessibilityLabel(ui("Clear search"))
+                    .buttonStyle(PagePlainStyle()).accessibilityLabel(ui("Clear search"))
                     .accessibilityIdentifier("workspace.library-clear")
                 }
             }
-            .padding(.leading, 13).padding(.trailing, query.wrappedValue.isEmpty ? 13 : 4)
-            .background(Color(light: 0xF4F4F4, dark: 0x333333), in: Capsule())
-            .overlay { Capsule().strokeBorder(editing ? Theme.workspaceAccent : Theme.outline).allowsHitTesting(false) }
+            .foregroundStyle(Theme.workspaceSecondary).padding(.horizontal, 13)
+            .background(Color(light: 0xF4F4F4, dark: 0x333333), in: Capsule(style: .circular))
+            .overlay { Capsule(style: .circular).strokeBorder(Color(light: 0x8E8E93, dark: 0x9A9A9A).opacity(0.3)).allowsHitTesting(false) }
+            .modifier(PageFocus(shape: Capsule(style: .circular), shown: editing))
             if !sidebar {
-                Button {
-                    editing = false
-                    finding = false
-                    query.wrappedValue = ""
-                } label: {
-                    Text(ui("Cancel")).font(.system(size: cancelSize, weight: .medium))
-                        .padding(.horizontal, 16).frame(minWidth: 44, minHeight: 44).fixedSize(horizontal: true, vertical: false)
-                        .background(Color(light: 0xEAEAEA, dark: 0x333435), in: Capsule()).contentShape(Rectangle())
-                }
-                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.library-cancel")
+                Button(ui("Cancel"), action: cancel).buttonStyle(PageControlStyle(height: 44)).fixedSize()
+                    .accessibilityIdentifier("workspace.library-cancel")
             }
         }
+        #if os(macOS)
+        .onExitCommand(perform: sidebar ? nil : { cancel() })
+        #endif
         .onChange(of: finding, initial: true) { _, active in if active { editing = true } }
         .onChange(of: editing) { _, active in if active && !sidebar { finding = true } }
     }
+
+    private func cancel() {
+        editing = false
+        finding = false
+        query.wrappedValue = ""
+    }
 }
 
+#if os(macOS)
 private struct LibrarySectionButton: View {
     @Environment(\.workspaceStrings) private var ui
     let page: WorkspaceClient.Page
@@ -92,30 +89,20 @@ private struct LibrarySectionButton: View {
     var body: some View {
         Button(action: choose) {
             HStack(spacing: 8) {
-                TabGlyph(key: page.libraryGlyph).stroke(style: .navigation(18))
-                    .frame(width: 18, height: 18).accessibilityHidden(true)
-                Text(verbatim: page.title(ui)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                GlyphIcon(page.libraryGlyph, size: 18)
+                Text(verbatim: page.title(ui)).pageText(14, 20).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                #if os(iOS)
-                if page == current { Image(systemName: "checkmark").accessibilityHidden(true) }
-                #endif
             }
-            .padding(.horizontal, 12)
-            #if os(macOS)
-            .font(.system(size: 14)).frame(minHeight: 36)
+            .padding(.horizontal, 12).frame(minHeight: 36)
             .background(page == current || hovered ? Theme.surface : Color.clear, in: RoundedRectangle(cornerRadius: 12))
-            #else
-            .font(.callout).padding(.vertical, 6).frame(minHeight: 44)
-            #endif
             .contentShape(Rectangle())
         }
-        .buttonStyle(WorkspacePress()).onHover { hovered = $0 }
+        .buttonStyle(PagePlainStyle()).onHover { hovered = $0 }
         .accessibilityAddTraits(page == current ? .isSelected : [])
         .accessibilityIdentifier("workspace.library.\(page.id)")
     }
 }
 
-#if os(macOS)
 struct WorkspaceLibrarySidebar: View {
     @Environment(\.workspaceStrings) private var ui
     let page: WorkspaceClient.Page
@@ -149,8 +136,8 @@ struct WorkspaceLibrarySidebar: View {
     }
 
     private func title(_ value: String) -> some View {
-        Text(verbatim: value).font(.system(size: 14)).foregroundStyle(Theme.workspaceSecondary)
-            .frame(height: 20).padding(.vertical, 8).padding(.leading, 10).accessibilityAddTraits(.isHeader)
+        Text(verbatim: value).pageText(14, 20).foregroundStyle(Theme.workspaceSecondary)
+            .padding(.vertical, 8).padding(.leading, 10).accessibilityAddTraits(.isHeader)
     }
 
     private func section(_ target: WorkspaceClient.Page) -> some View {
@@ -165,9 +152,10 @@ struct WorkspaceLibrarySidebar: View {
 struct WorkspaceLibraryView: View {
     @Environment(\.workspaceStrings) private var ui
     enum Layout {
-        case sidebar, collapsed, compactDesktop, compact
+        /// `workbench`: beside the chat a Space is made in.
+        case sidebar, collapsed, compactDesktop, compact, workbench
 
-        var titleMenu: Bool { self == .compactDesktop || self == .compact }
+        var titleMenu: Bool { self != .sidebar && self != .collapsed }
     }
     typealias Row = WorkspaceClient.Collection.Row
     typealias Filter = WorkspaceClient.LibraryFilter
@@ -175,23 +163,36 @@ struct WorkspaceLibraryView: View {
     let client: WorkspaceClient
     let session: WorkspaceSession
     let layout: Layout
-    @Binding var selected: Row?
-    @State private var listing: WorkspaceClient.LibraryPage?
-    @State private var problem: String?
-    @State private var pending: Task<Void, Never>?
+    @State private var model: WorkspaceLibraryModel
     @State private var finding = false
-    @State private var choosing = false
+    @State private var editing: SpaceEditing?
+    @State private var stale = false
+    @State private var titleHovered = false
+    @State private var height: CGFloat = 800
+    @FocusState private var retrying: Bool
+    @State private var failurePlace: CGFloat?
+    @Environment(\.pageRoom) private var room
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .title) private var titleSize: CGFloat = 28
-    @ScaledMetric(relativeTo: .headline) private var sectionSize: CGFloat = 18
 
-    private var filter: Filter { session.libraryFilters[page] ?? .init() }
-    private var current: Bool { session.librarySection == page && session.uses(client) }
+    struct SpaceEditing: Identifiable {
+        let id = UUID()
+        let space: WorkspaceClient.SavedSpace?
+    }
+
+    init(page: WorkspaceClient.Page, client: WorkspaceClient, session: WorkspaceSession, layout: Layout) {
+        self.page = page
+        self.client = client
+        self.session = session
+        self.layout = layout
+        _model = State(initialValue: WorkspaceLibraryModel(page: page, client: client, session: session))
+    }
+
+    private var filter: Filter { model.filter }
 
     var body: some View {
         GeometryReader { bounds in
-            let inset: CGFloat = layout.titleMenu && bounds.size.width < 822 ? 20 : 64
-            ScrollView {
+            let inset: CGFloat = layout != .workbench && layout.titleMenu && bounds.size.width < 822 ? 20 : 64
+            ScrollViewReader { reader in ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     heading.padding(.bottom, 21)
                     if layout != .sidebar && (finding || !filter.query.isEmpty) {
@@ -201,17 +202,65 @@ struct WorkspaceLibraryView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, inset)
-                .padding(.top, 4).padding(.bottom, 24)
+                .padding(.top, 4 + room).padding(.bottom, page == .library ? 15.5 : 16)
+            }
+            // A change can fail far above or below where it was asked for.
+            .onChange(of: failurePlace) { old, place in
+                guard old == nil, let place, place - 18 < room || place + 18 > bounds.size.height else { return }
+                reader.scrollTo("failure", anchor: UnitPoint(x: 0, y: ((room + bounds.size.height - 8) / 2 - 18.5) / (bounds.size.height - 36)))
+            } }
+            .overlay(alignment: .top) {
+                if room > 0 {
+                    LinearGradient(colors: [.workspaceBackground.opacity(0.375), .workspaceBackground.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 6).allowsHitTesting(false)
+                }
             }
             .scrollDismissesKeyboard(.interactively)
+            .overlay(alignment: .bottomLeading) { toast(in: bounds) }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .onChange(of: filter, initial: true) { old, next in
-            load(typing: !next.query.isEmpty && !old.query.utf8.elementsEqual(next.query.utf8))
+            if old != next, !old.query.utf8.elementsEqual(next.query.utf8) { model.search() } else { model.load() }
         }
-        .onChange(of: session.reload) { _, _ in load() }
+        .onChange(of: session.reload) { _, _ in refresh() }
+        .onChange(of: model.held) { _, held in if !held && stale { refresh() } }
         .onChange(of: layout) { _, next in if next == .sidebar { finding = false } }
-        .onDisappear { pending?.cancel(); pending = nil }
+        .onDisappear { model.stop(); model.answered() }
+        .sheet(item: $model.asking, onDismiss: model.answered) { review in
+            WorkspaceRemovalSheet(review: review, accent: session.palette) { model.answered() }.workspaceLanguage(ui)
+        }
+        .sheet(item: $editing, onDismiss: refresh) { item in
+            WorkspaceSpaceEditor(space: item.space, client: client, session: session, height: height) { model.say($0) }.workspaceLanguage(ui)
+        }
     }
+
+    /// The Host said that something changed: read again, or once what is open is done.
+    private func refresh() {
+        stale = model.held || editing != nil || model.asking != nil
+        if !stale { model.load(keeping: true) }
+    }
+
+    private func toast(in bounds: GeometryProxy) -> some View {
+        Group {
+            if let words = model.toast {
+                let frame = bounds.frame(in: .global), width = min(560, bounds.size.width - 32)
+                HStack(spacing: 8) {
+                    GlyphIcon("check", size: 16).foregroundStyle(Theme.link)
+                    Text(verbatim: words).pageText(15, 20, .semibold)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 15).padding(.vertical, 11)
+                .frame(width: width).background(Color.workspaceBackground.opacity(0.72), in: Capsule(style: .circular)).background(.ultraThinMaterial, in: Capsule(style: .circular))
+                .overlay { Capsule(style: .circular).strokeBorder(Theme.outline) }
+                .offset(x: max(3, frame.maxX / 2 - 280 - frame.minX), y: -8)
+                .transition(.opacity).accessibilityElement(children: .combine).accessibilityIdentifier("workspace.library-toast")
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: model.toast)
+        .allowsHitTesting(false)
+    }
+
+    // MARK: Heading
 
     private var heading: some View {
         Group {
@@ -220,13 +269,19 @@ struct WorkspaceLibraryView: View {
                     title
                     HStack { Spacer(); controls }
                 }
-            } else {
-                HStack(spacing: 8) {
-                    title
+            } else if layout == .workbench {
+                HStack(alignment: .top, spacing: 16) {
+                    title.fixedSize()
+                    controls.padding(.top, 2)
                     Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
+            } else {
+                HStack(spacing: 16) {
+                    title.frame(maxWidth: .infinity, alignment: .leading)
                     controls
                         #if os(macOS)
-                        .padding(.top, layout.titleMenu ? 0 : 4)
+                        .padding(.top, 4)
                         #endif
                 }
             }
@@ -235,254 +290,298 @@ struct WorkspaceLibraryView: View {
 
     @ViewBuilder private var title: some View {
         if layout.titleMenu {
-            #if os(iOS)
-            Button { choosing = true } label: { choice }
-                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.library")
-                .popover(isPresented: $choosing, arrowEdge: .top) {
-                    ViewThatFits(in: .vertical) {
-                        VStack(spacing: 0) { sections }.fixedSize(horizontal: false, vertical: true)
-                        ScrollView { VStack(spacing: 0) { sections } }
-                    }
-                    .frame(width: typeSize.isAccessibilitySize ? 284 : 218).padding(.vertical, 6)
-                    .background { WorkspaceDismissKeys { choosing = false } }
-                    .accessibilityAction(.escape) { choosing = false }
-                    .presentationCompactAdaptation(.popover)
-                    .presentationBackground(Color(light: 0xF4F4F4, dark: 0x333333))
-                }
-            #else
-            Menu { sections } label: { choice }
-                .workspaceValueMenu().accessibilityIdentifier("workspace.library")
-            #endif
-        } else {
-            Text(verbatim: page.title(ui)).font(.system(size: 34, weight: .semibold)).tracking(-0.35)
-                .frame(minHeight: 42).accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspace.library-title")
-        }
-    }
-
-    private var choice: some View {
-        HStack(spacing: 6) {
-            Text(verbatim: page.title(ui)).font(.system(size: titleSize, weight: .semibold)).tracking(-0.35)
-                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-            TabGlyph(key: "chevron").stroke(style: .navigation(20)).rotationEffect(.degrees(90))
-                .frame(width: 20, height: 20).foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
-        }
-        #if os(macOS)
-        .frame(minHeight: 36)
-        #else
-        .frame(minHeight: 44)
-        #endif
-        .contentShape(Rectangle())
-        .accessibilityHint(ui("Choose a library section"))
-    }
-
-    private var sections: some View {
-        ForEach(WorkspaceClient.Page.libraryPages) { section in
-            LibrarySectionButton(page: section, current: page) {
-                choosing = false
-                if current { session.navigate(section.path) }
-            }
-        }
-    }
-
-    private var controls: some View {
-        HStack(spacing: 12) {
             Menu {
-                if layout != .sidebar {
-                    Button(ui("Search"), systemImage: "magnifyingglass") {
-                        if current { finding = true }
-                    }.accessibilityIdentifier("workspace.library-find")
-                }
-                ForEach(Filter.Sort.allCases, id: \.self) { sort in
-                    let name = sort == .modified ? ui("Recently modified") : ui("Name A-Z")
-                    Button {
-                        guard current else { return }
-                        session.libraryFilters[page, default: .init()].sort = sort
-                    } label: {
-                        if filter.sort == sort { Label(name, systemImage: "checkmark") }
-                        else { Text(verbatim: name) }
+                ForEach(WorkspaceClient.Page.libraryPages) { section in
+                    PageMenuItem(title: section.title(ui), icon: section.libraryGlyph, id: "workspace.library.\(section.id)", checked: section == page) {
+                        if model.current { session.navigate(section.path) }
                     }
-                    .accessibilityIdentifier("workspace.library-sort.\(sort.rawValue)")
                 }
-                Button(ui("Reload"), systemImage: "arrow.clockwise") { load() }
-                    .accessibilityIdentifier("workspace.library-reload")
-                Button(ui("Open full workspace"), systemImage: "arrow.up.forward") {
-                    if current { session.openFull(page.path) }
-                }.accessibilityIdentifier("workspace.library-full")
             } label: {
-                #if os(iOS)
-                Image(systemName: "ellipsis").font(.system(size: 18)).frame(width: 44, height: 44)
-                #else
-                TabGlyph(key: "sort").stroke(style: .navigation(20)).frame(width: 20, height: 20)
-                    .frame(width: 36, height: 36)
-                #endif
-            }
-            .workspaceValueMenu().fixedSize()
-            .background(Color(light: 0xEAEAEA, dark: 0x333435), in: Circle())
-            .accessibilityLabel(ui("Library options")).help(ui("Library options"))
-            .accessibilityIdentifier("workspace.library-options")
-            Button {
-                if current && !session.saving && !session.sending { session.openFull(WorkspaceDestination.create) }
-            } label: {
-                #if os(iOS)
-                TabGlyph(key: "plus").stroke(style: .navigation(22)).frame(width: 22, height: 22)
-                    .foregroundStyle(session.palette.ink).frame(width: 44, height: 44).background(session.palette.fill, in: Circle())
-                #else
-                HStack(spacing: 8) {
-                    TabGlyph(key: "plus").stroke(style: .navigation(18)).frame(width: 18, height: 18).accessibilityHidden(true)
-                    Text(ui("Create a space")).font(.system(size: 14))
+                HStack(spacing: 6) {
+                    Text.pageTitle(page.title(ui), size: 28).pageText(28, 36, .semibold).lineLimit(1).offset(y: -1)
+                    GlyphIcon("chevron", size: 20).rotationEffect(.degrees(90)).foregroundStyle(Theme.workspaceSecondary)
                 }
-                .foregroundStyle(session.palette.ink).padding(.horizontal, 12).frame(height: 36).background(session.palette.fill, in: Capsule())
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #else
+                .frame(maxWidth: layout == .workbench ? nil : .infinity, alignment: .leading)
+                .background(titleHovered ? Theme.desktopSelection : .clear, in: RoundedRectangle(cornerRadius: 10))
+                .onHover { titleHovered = $0 }
                 #endif
+                .contentShape(Rectangle())
             }
-            .buttonStyle(WorkspacePress()).disabled(session.saving || session.sending || problem != nil)
-            .accessibilityLabel(ui("Create a space")).help(ui("Create a space"))
-            .accessibilityIdentifier("workspace.library-create")
-        }.fixedSize()
+            .workspaceValueMenu().accessibilityHint(ui("Choose a library section")).accessibilityIdentifier("workspace.library")
+        } else {
+            Text.pageTitle(page.title(ui), size: 34).pageText(34, 42, .semibold).foregroundStyle(Theme.pageTitle)
+                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspace.library-title")
+        }
     }
+
+    private func create() {
+        guard model.current, !session.saving, !session.sending else { return }
+        session.startSpace()
+    }
+
+    @ViewBuilder private var controls: some View {
+        #if os(iOS)
+        phoneControls
+        #else
+        if page == .library && !model.loaded && model.loading {
+            HStack(spacing: 12) {
+                LibraryPlaceholder(width: 61)
+                LibraryPlaceholder(width: 36)
+                LibraryPlaceholder(width: 137)
+            }
+            .accessibilityHidden(true)
+        } else {
+            HStack(spacing: 12) {
+                Button(model.selecting ? ui("Done") : ui("Select")) { model.select(!model.selecting) }
+                    .buttonStyle(PageControlStyle(inset: 15)).disabled(model.held || page == .system)
+                    .accessibilityAddTraits(model.selecting ? .isSelected : []).accessibilityIdentifier("workspace.library-select")
+                PageMenu(off: model.held) { sorting } face: { GlyphIcon("sort", size: 20).offset(y: -0.5).modifier(PageCircle(back: Theme.raised)) }
+                    .accessibilityLabel(ui("Sort and options")).accessibilityIdentifier("workspace.library-options")
+                if model.selecting { removeChosen }
+                else {
+                    Button(action: create) { HStack(spacing: 6) { GlyphIcon("plus", size: 18).pageLevel(); Text(ui("Create a space")) } }
+                        .buttonStyle(PageControlStyle(kind: .primary, inset: 12, accent: session.palette)).disabled(model.held)
+                        .accessibilityIdentifier("workspace.library-create")
+                }
+            }
+            .fixedSize()
+        }
+        #endif
+    }
+
+    private var removeChosen: some View {
+        Button { Task { await model.removeChosen() } } label: {
+            HStack(spacing: 6) { Text(ui("\(model.selected.count) selected")); GlyphIcon("trash", size: 16).pageLevel() }
+        }
+        .buttonStyle(PageControlStyle(inset: 14)).disabled(model.held || model.chosen.isEmpty || model.deletionUnavailable)
+        .accessibilityLabel(ui("\(model.selected.count) selected") + ", " + ui("Remove")).accessibilityIdentifier("workspace.library-remove")
+    }
+
+    #if os(iOS)
+    private var phoneControls: some View {
+        HStack(spacing: 12) {
+            if model.selecting {
+                Button(ui("Done")) { model.select(false) }.buttonStyle(PageControlStyle(inset: 15)).disabled(model.held)
+                    .accessibilityIdentifier("workspace.library-select")
+                removeChosen
+            } else {
+                PageMenu(off: model.held) {
+                    if page != .system {
+                        PageMenuItem(title: ui("Select"), icon: "checkSquare", id: "workspace.library-select") { model.select(true) }
+                        Divider()
+                    }
+                    sorting
+                } face: { GlyphIcon("more", size: 20).modifier(PageCircle(size: 44, back: Theme.raised)) }
+                    .accessibilityLabel(ui("Library options")).accessibilityIdentifier("workspace.library-options")
+                Button(action: create) {
+                    GlyphIcon("plus", size: 22).foregroundStyle(session.palette.ink).frame(width: 44, height: 44).background(session.palette.fill, in: Circle())
+                }
+                .buttonStyle(PagePlainStyle()).disabled(model.held)
+                .accessibilityLabel(ui("Create a space")).accessibilityIdentifier("workspace.library-create")
+            }
+        }
+        .fixedSize()
+    }
+    #endif
+
+    @ViewBuilder private var sorting: some View {
+        if layout != .sidebar {
+            PageMenuItem(title: ui("Search"), icon: "search", id: "workspace.library-find") { if model.current { finding = true } }
+        }
+        PageMenuItem(title: ui("Recently modified"), icon: "clock", id: "workspace.library-sort.modified") { sort(.modified) }
+        PageMenuItem(title: ui("Name A-Z"), icon: "file", id: "workspace.library-sort.name") { sort(.name) }
+        PageMenuItem(title: ui("Add an existing Space"), icon: "globe", id: "workspace.library-register") { editing = .init(space: nil) }
+        PageMenuItem(title: ui("Reload"), icon: "reload", id: "workspace.library-reload") { model.load() }
+    }
+
+    private func sort(_ order: Filter.Sort) {
+        guard model.current else { return }
+        if filter.sort == order { model.load() } else { session.libraryFilters[page, default: .init()].sort = order }
+    }
+
+    // MARK: What is there
 
     @ViewBuilder private func results(width: CGFloat) -> some View {
-        let now = Date.now
-        let column: GridItem.Size = typeSize.isAccessibilitySize || width < 365 ? .flexible(minimum: 0) :
-            layout == .compact ? .adaptive(minimum: 240) : .adaptive(minimum: 365, maximum: 365)
+        let recent = model.recent
         if page == .library {
-            if let listing, listing.filter == filter {
-                let recent = listing.recentSpaces(at: now)
-                if !recent.isEmpty {
-                    sectionTitle(ui("Recent"))
-                    cards(recent, from: listing, column: column, recent: true, now: now).padding(.bottom, 28)
-                }
+            if !recent.isEmpty {
+                sectionTitle(ui("Recent"))
+                cards(recent, width: width, recent: true).padding(.bottom, 27.5)
             }
             sectionTitle(ui("All spaces"))
+        } else if model.showsDeletionNote {
+            Text.page(ui("This Host or selection cannot verify safe file deletion. Use Library on an updated Host and select only supported originals."))
+                .pageText(13, 18).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 13).accessibilityIdentifier("workspace.library-undeletable")
         }
-        if let listing, listing.filter == filter {
-            if listing.rows.isEmpty {
-                let filtered = !filter.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                let empty = page == .library ? ui("No Spaces yet. Create one in chat or add an existing HTML artifact.") :
-                    ui("No files in this category yet.")
-                Text(filtered ? ui("No matching items") : empty)
-                    .foregroundStyle(Theme.secondaryText).padding(.vertical, 20)
-                    .accessibilityIdentifier(filtered ? "workspace.library-no-matches" : "workspace.library-empty")
-            } else if page == .library {
-                cards(listing.rows, from: listing, column: column, recent: false, now: now)
-            } else {
-                LazyVStack(spacing: 4) {
-                    ForEach(listing.rows) { row in
-                        Button {
-                            if current, filter == listing.filter { selected = row }
-                        } label: {
-                            LibraryRow(row: row, page: page)
-                        }
-                        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.item.\(row.id)")
-                    }
-                }
+        status(width: width)
+        if model.rows.isEmpty {
+            if model.listing != nil && !model.loading && model.problem == nil {
+                Text.page(model.searching ? ui("No matching items") : page == .library ? ui("No Spaces yet. Create one in chat or add an existing HTML artifact.") :
+                    ui("No files in this category yet."))
+                    .pageText(14, 22).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true).padding(.vertical, 20)
+                    .accessibilityIdentifier(model.searching ? "workspace.library-no-matches" : "workspace.library-empty")
             }
-            if listing.cursor != nil && pending == nil {
-                Button {
-                    load(after: listing)
-                } label: {
-                    Text(ui("Show more (\(listing.rows.count.formatted()) of \(listing.total.formatted()))"))
-                        .padding(.horizontal, 16).frame(minHeight: 44).background(Theme.surface, in: Capsule())
-                }
-                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.more-results")
+        } else if page == .library {
+            cards(model.rows, width: width, recent: false)
+        } else {
+            LazyVStack(spacing: 4) {
+                ForEach(model.rows) { row in LibraryFileRow(row: row, page: page, model: model, open: open) }
+            }
+        }
+        if let listing = model.listing, listing.cursor != nil {
+            Button { model.load(more: true) } label: {
+                Text.page(ui("Show more (\(listing.rows.count) of \(listing.total))"))
+            }
+                .buttonStyle(PageControlStyle()).disabled(model.loading || model.held).accessibilityIdentifier("workspace.more-results")
                 .frame(maxWidth: .infinity).padding(.vertical, 20)
-            }
         }
-        if let problem {
-            Text(verbatim: problem).foregroundStyle(Theme.workspaceSecondary).accessibilityIdentifier("workspace.library-error")
-            if filter.query.utf16.count <= 200 {
-                Button { load() } label: {
-                    Text(ui("Try Again")).padding(.horizontal, 16).frame(minHeight: 44).background(Theme.surface, in: Capsule())
+    }
+
+    @ViewBuilder private func status(width: CGFloat) -> some View {
+        Group {
+            if let problem = model.problem {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text.page(problem).pageText(14, 21).foregroundStyle(Theme.pageFailure).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("workspace.library-error")
+                    Button(ui("Try again")) { model.load() }.buttonStyle(PageControlStyle()).focused($retrying).accessibilityIdentifier("workspace.retry-page")
+                        .id("failure").onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).midY } action: { failurePlace = $0 }
+                        .onDisappear { failurePlace = nil }
                 }
-                .buttonStyle(WorkspacePress()).padding(.top, 12).accessibilityIdentifier("workspace.retry-page")
+                #if os(macOS)
+                .onAppear { if NSApp.isFullKeyboardAccessEnabled, !(NSApp.keyWindow?.firstResponder is NSText) { retrying = true } }
+                #endif
+            } else if model.saving && !model.loading {
+                progress(ui("Working… Wait for confirmation before closing."), id: "workspace.library-saving")
+            } else if model.loading && !model.loaded && page == .library {
+                if model.skeleton { LibrarySkeleton(width: width) }
+            } else if model.loading {
+                if !model.waiting { progress(ui("Loading..."), id: "workspace.library-loading") }
+            } else if let confirmed = model.confirmed {
+                Text.page(confirmed).pageText(14, 21).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("workspace.library-confirmed")
             }
-        } else if pending != nil {
-            ProgressView().padding(20).frame(maxWidth: .infinity).accessibilityIdentifier("workspace.library-loading")
         }
+        .padding(.bottom, 16)
+    }
+
+    private func progress(_ words: String, id: String) -> some View {
+        HStack(spacing: 8) {
+            PageSpinner()
+            Text(verbatim: words).pageText(14, 21).foregroundStyle(Theme.text)
+        }
+        .padding(.top, model.showsDeletionNote ? 1 : 0)
+        .accessibilityElement(children: .combine).accessibilityIdentifier(id)
     }
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(verbatim: text).font(.system(size: sectionSize, weight: .medium)).accessibilityAddTraits(.isHeader)
-            .frame(minHeight: 26).padding(.bottom, 16)
+        Text(verbatim: text).pageText(18, 26, .medium).accessibilityAddTraits(.isHeader).padding(.bottom, 16)
     }
 
-    private func cards(_ rows: [Row], from listing: WorkspaceClient.LibraryPage, column: GridItem.Size, recent: Bool, now: Date) -> some View {
-        let gap: CGFloat = layout == .compact ? 24 : 20
-        func ready() -> Bool {
-            #if os(macOS)
-            guard !session.railBlocked else { return false }
-            #endif
-            return current && filter == listing.filter && !session.sending && !session.saving && selected == nil
-        }
+    private func columns(_ width: CGFloat) -> (GridItem.Size, CGFloat) {
+        if typeSize.isAccessibilitySize { return (.flexible(minimum: 0), 20) }
+        if layout == .compact || layout == .workbench { return (.adaptive(minimum: min(240, width)), 24) }
+        return (width < 365 ? .flexible(minimum: 0) : .adaptive(minimum: 365, maximum: 365), 20)
+    }
+
+    private func cards(_ rows: [Row], width: CGFloat, recent: Bool) -> some View {
+        let (column, gap) = columns(width)
         return LazyVGrid(columns: [GridItem(column, spacing: gap, alignment: .topLeading)], alignment: .leading, spacing: gap) {
             ForEach(rows) { row in
-                ZStack(alignment: .topTrailing) {
-                    Button {
-                        guard ready(), !row.missing, let path = row.path else { return }
-                        session.navigate(path)
-                    } label: {
-                        LibrarySpaceCard(row: row, client: client, now: now)
-                    }
-                    .buttonStyle(WorkspacePress()).disabled(!ready() || row.missing)
-                    .accessibilityHint(row.missing ? "" : ui("Open full workspace"))
-                    .accessibilityIdentifier(recent ? "workspace.library-recent.\(row.id)" : "workspace.item.\(row.id)")
-                    WorkspaceAction(title: ui("Details for \(row.title)"), icon: "info.circle",
-                                    id: (recent ? "library-recent-info." : "library-info.") + row.id, size: 44) {
-                        if ready() { selected = row }
-                    }
-                    .disabled(!ready()).padding(8)
+                if let space = row.space {
+                    LibrarySpaceCard(row: row, space: space, model: model, iconOnly: row.id == model.listing?.iconPreview && !row.missing,
+                                     id: recent ? "library-recent." : "item.", open: { open(row) }, edit: { editing = .init(space: space) })
                 }
             }
         }
     }
 
-    private func load(typing: Bool = false, after previous: WorkspaceClient.LibraryPage? = nil) {
-        guard current else { return }
-        if let previous {
-            guard pending == nil, previous.filter == filter, previous.cursor == listing?.cursor else { return }
+    private func open(_ row: Row) {
+        guard model.current, !model.saving, !session.sending else { return }
+        #if os(macOS)
+        guard !session.railBlocked else { return }
+        #endif
+        if let path = row.document {
+            guard !row.missing else { return }
+            session.view(WorkspaceFile(path: path, source: row.libraryFile.map { .library(page, $0) } ?? .attachment))
+        } else if let path = row.path { session.openSpace(path) }
+    }
+}
+
+private struct LibraryPlaceholder: View {
+    let width: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var faint = false
+
+    var body: some View {
+        Capsule(style: .circular).fill(Theme.raised).frame(width: width, height: 36).opacity(faint ? 0.5 : 1)
+            .onAppear { if !reduced { withAnimation(.easeInOut(duration: 1).repeatForever(autoreverses: true)) { faint = true } } }
+    }
+}
+
+/// Where the Spaces will be.
+private struct LibrarySkeleton: View {
+    @Environment(\.workspaceStrings) private var ui
+    let width: CGFloat
+
+    var body: some View {
+        let two = width >= 750, side = min(365, two ? (width - 20) / 2 : width)
+        HStack(spacing: 20) {
+            card(side, 0.52)
+            if two { card(side, 0.38) }
         }
-        pending?.cancel()
-        problem = nil
-        let requested = filter
-        listing = previous
-        guard requested.query.utf16.count <= 200 else {
-            problem = ui("Use up to 200 characters to search.")
-            pending = nil
-            return
-        }
-        let reload = session.reload
-        pending = Task {
-            do {
-                if typing { try await Task.sleep(for: .milliseconds(250)) }
-                guard !Task.isCancelled, current, filter == requested, session.reload == reload else { return }
-                let result = try await client.library(page, filter: requested, after: previous)
-                guard !Task.isCancelled, current, filter == requested, session.reload == reload else { return }
-                listing = result
-            } catch {
-                guard !Task.isCancelled, current, filter == requested, session.reload == reload else { return }
-                session.accessFailed(error, from: client)
-                listing = nil
-                problem = (error as? ComputerAPI.Failure)?.status == 409 ?
-                    ui("The Library changed. Refresh to see the latest items.") : ui("Couldn’t load this list.")
+        .accessibilityElement(children: .ignore).accessibilityLabel(ui("Loading…")).accessibilityIdentifier("workspace.library-loading")
+    }
+
+    private func card(_ side: CGFloat, _ name: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 16).fill(Theme.surface).frame(width: side, height: 292)
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 5).fill(Theme.text.opacity(0.12)).frame(width: (side - 32) * name, height: 14)
+                    RoundedRectangle(cornerRadius: 5).fill(Theme.text.opacity(0.08)).frame(width: (side - 32) * 0.82, height: 10)
+                }
+                .padding(16)
             }
-            pending = nil
+    }
+}
+
+/// The box that takes one of the rows into what is chosen.
+private struct LibraryChoice: View {
+    @Environment(\.workspaceStrings) private var ui
+    let row: WorkspaceClient.Collection.Row
+    let model: WorkspaceLibraryModel
+
+    var body: some View {
+        let on = model.selected.contains(row.id)
+        Button { model.toggle(row) } label: {
+            PageCheck(on: on, accent: model.session.palette).frame(width: 44, height: 44).contentShape(Rectangle())
         }
+        .buttonStyle(PagePlainStyle()).disabled(model.held)
+        .accessibilityLabel(ui("Select \(row.title)")).accessibilityAddTraits(on ? [.isToggle, .isSelected] : .isToggle)
+        .accessibilityIdentifier("workspace.library-choose.\(row.id)")
     }
 }
 
 private struct LibrarySpaceCard: View {
     @Environment(\.workspaceStrings) private var ui
     let row: WorkspaceClient.Collection.Row
-    let client: WorkspaceClient
-    let now: Date
+    let space: WorkspaceClient.SavedSpace
+    let model: WorkspaceLibraryModel
+    let iconOnly: Bool
+    let id: String
+    let open, edit: () -> Void
+    @State private var hovered = false
+    @FocusState private var focused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var nameSize: CGFloat = 16
-    @ScaledMetric(relativeTo: .callout) private var detailSize: CGFloat = 14
 
     private var detail: String {
-        if row.missing { return ui("Entry file unavailable") }
+        if space.missing { return ui("Entry file unavailable") }
         let day: String
-        if let date = row.recentSpaceDate(at: now) {
-            day = Calendar.current.isDate(date, inSameDayAs: now) ? ui("Today") : date.formatted(.dateTime.weekday(.abbreviated).locale(ui.formatLocale))
+        if let date = row.recentSpaceDate(at: .now) {
+            day = Calendar.current.isDateInToday(date) ? ui("Today") : date.formatted(.dateTime.weekday(.abbreviated).locale(ui.formatLocale))
         } else {
             day = ui("No recent activity")
         }
@@ -490,78 +589,96 @@ private struct LibrarySpaceCard: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 18)
-        VStack(spacing: 0) {
-            Theme.surface.aspectRatio(1.6, contentMode: .fit)
-                .overlay {
-                    if row.missing {
-                        Image(systemName: "exclamationmark.triangle").font(.system(size: 32))
-                    } else if let icon = row.spaceIcon {
-                        WorkspaceSpaceMark(client: client, artwork: icon, size: 56)
-                    } else {
-                        TabGlyph(key: "globe").stroke(style: .navigation(36)).frame(width: 36, height: 36)
+        let shape = RoundedRectangle(cornerRadius: 18, style: .circular)
+        Button(action: open) {
+            VStack(spacing: 0) {
+                WorkspaceSpaceThumb(space: space, client: model.client, iconOnly: iconOnly)
+                HStack(spacing: 12) {
+                    if !iconOnly { mark.frame(width: 40, height: 40).accessibilityHidden(true) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: space.name).pageText(16, 22, .medium).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        Text(verbatim: detail).pageText(14, 21).foregroundStyle(Theme.workspaceSecondary)
                     }
+                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: row.title).font(.system(size: nameSize, weight: .medium))
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                Text(verbatim: detail).font(.system(size: detailSize)).foregroundStyle(Theme.workspaceSecondary)
+                .padding(.horizontal, 16).padding(.top, 13).padding(.bottom, 12).frame(minHeight: 72)
+                .background(Theme.surface).overlay(alignment: .top) { Theme.cardRule.frame(height: 1) }
             }
-            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
-            .overlay(alignment: .top) { Theme.outline.frame(height: 1) }
+            .padding(1).foregroundStyle(Theme.text).background(Color.workspaceBackground).clipShape(shape)
+            .overlay { shape.strokeBorder(Theme.cardRule).allowsHitTesting(false) }
+            .contentShape(shape)
         }
-        .foregroundStyle(Theme.text).background(Theme.surface).clipShape(shape)
-        .overlay { shape.strokeBorder(Theme.outline).allowsHitTesting(false) }
-        .contentShape(shape)
+        .buttonStyle(PagePlainStyle()).focused($focused).disabled(model.saving)
+        .accessibilityLabel(space.name).accessibilityValue(detail).accessibilityIdentifier("workspace.\(id)\(space.id)")
+        .overlay(alignment: .topLeading) { if model.selecting { LibraryChoice(row: row, model: model).padding(9) } }
+        .overlay(alignment: .topTrailing) {
+            PageMenu(off: model.held) {
+                PageMenuItem(title: space.pinned ? ui("Unpin Space") : ui("Pin Space"), icon: "sidebar", id: "workspace.library-pin.\(space.id)") {
+                    Task { await model.pin(space) }
+                }
+                PageMenuItem(title: ui("Edit Space"), icon: "pencil", id: "workspace.library-edit.\(space.id)", action: edit)
+                PageMenuItem(title: ui("Remove Space"), icon: "trash", id: "workspace.library-delete.\(space.id)", role: .destructive) {
+                    Task { await model.remove([space]) }
+                }
+            } face: {
+                GlyphIcon("more", size: 18).foregroundStyle(.white).frame(width: 44, height: 44).background(.black.opacity(0.55), in: Circle()).contentShape(Circle())
+            }
+            .revealed(hovered || focused).padding(9)
+            .accessibilityLabel(ui("More options") + ": " + space.name).accessibilityIdentifier("workspace.library-menu.\(space.id)")
+        }
+        .onHover { hovered = $0 }
+    }
+
+    @ViewBuilder private var mark: some View {
+        if space.missing { GlyphIcon("warning", size: 24) }
+        else if let icon = row.spaceIcon { WorkspaceSpaceIcon(client: model.client, artwork: icon, size: 36, fallback: 24) }
+        else { GlyphIcon("globe", size: 24) }
     }
 }
 
-private struct LibraryRow: View {
+private struct LibraryFileRow: View {
     @Environment(\.workspaceStrings) private var ui
     let row: WorkspaceClient.Collection.Row
     let page: WorkspaceClient.Page
-    @ScaledMetric(relativeTo: .subheadline) private var nameSize: CGFloat = 15
-    @ScaledMetric(relativeTo: .caption) private var detailSize: CGFloat = 12
+    let model: WorkspaceLibraryModel
+    let open: (WorkspaceClient.Collection.Row) -> Void
 
     private var detail: String {
         if row.missing { return ui("Entry file unavailable") }
-        guard let path = row.document else { return row.body }
-        guard let modified = row.libraryFile?.modified, modified > 0 else { return path }
-        let when = Date(timeIntervalSince1970: modified / 1000).formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated).locale(ui.formatLocale))
-        return path + " - " + when
-    }
-
-    private var glyph: String {
-        guard let path = row.document else { return page.libraryGlyph }
-        if WorkspaceClient.supportsPicture(path) { return "image" }
-        if WorkspaceMedia.supports(path) { return WorkspaceMedia.isVideo(path) ? "play" : "speaker" }
-        if ["html", "htm"].contains((path as NSString).pathExtension.lowercased()) { return "globe" }
-        return page == .system ? "file" : page.libraryGlyph
+        let when = row.libraryFile?.modified.flatMap { $0 > 0 ? ui.when(Date(timeIntervalSince1970: $0 / 1000)) : nil }
+        return [row.document, when].compactMap { $0 }.joined(separator: " - ")
     }
 
     var body: some View {
-        HStack(spacing: 14) {
-            Group {
-                if row.missing { Image(systemName: "exclamationmark.triangle").font(.system(size: 22)) }
-                else { TabGlyph(key: glyph).stroke(style: .navigation(24)).frame(width: 24, height: 24) }
-            }
-            .foregroundStyle(Theme.secondaryText).frame(width: 48, height: 48)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: row.title).font(.system(size: nameSize, weight: .medium))
-                if !detail.isEmpty {
-                    Text(verbatim: detail).font(.system(size: detailSize)).foregroundStyle(Theme.workspaceSecondary)
-                        .frame(minHeight: 18, alignment: .leading)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if model.selecting { LibraryChoice(row: row, model: model) }
+                Button { open(row) } label: {
+                    HStack(spacing: 14) {
+                        LibraryFileThumb(row: row, client: model.client)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text.page(row.title).pageText(15, 22.5, .medium)
+                            Text.page(detail).monospacedDigit().pageText(12, 18).foregroundStyle(Theme.workspaceSecondary)
+                        }
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.vertical, 8).frame(minHeight: 72).contentShape(Rectangle())
                 }
+                .buttonStyle(PagePlainStyle()).disabled(model.saving || row.missing)
+                .accessibilityLabel(row.title).accessibilityValue(detail).accessibilityIdentifier("workspace.item.\(row.id)")
+                PageMenu(off: model.held) {
+                    if row.document != nil {
+                        PageMenuItem(title: ui("Open"), icon: "file", id: "workspace.library-open.\(row.id)") { open(row) }
+                    }
+                    if page != .system, let file = row.libraryFile, WorkspaceFile.kind(row.title) == .audio {
+                        PageMenuItem(title: page == .podcasts ? ui("Remove podcast classification") : ui("Mark as podcast"), icon: "speaker",
+                                     id: "workspace.library-podcast.\(row.id)") { Task { await model.tag(file) } }
+                    }
+                } face: { GlyphIcon("more", size: 18).modifier(PageCircle(size: 44)) }
+                    .accessibilityLabel(ui("More options") + ": " + row.title).accessibilityIdentifier("workspace.library-menu.\(row.id)")
             }
-            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Theme.cardRule.frame(height: 1)
         }
-        .padding(.vertical, 8).frame(minHeight: 72)
-        .padding(.bottom, 1).overlay(alignment: .bottom) { Theme.outline.frame(height: 1) }
-        .contentShape(Rectangle())
     }
 }

@@ -116,8 +116,32 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
     let leave: (WorkspaceChatList.Return) -> Void
     @ViewBuilder let sideChats: () -> SideChats
     @State private var arranging = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scenePhase) private var phase
+    @GestureState private var lift: Lift?
+    @State private var cancelled = false
+    @State private var released = Date.distantPast
+    @State private var frames: [String: CGRect] = [:]
+    @State private var target = CGRect.zero
     @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo: .title) private var titleSize: CGFloat = 26
+
+    private struct Lift {
+        let key: String
+        let movement: DragGesture.Value?
+    }
+
+    private var lifted: Lift? { cancelled ? nil : lift }
+    private var over: Bool { lifted?.movement.map { target.contains($0.location) } ?? false }
+    private var motion: Animation? { reduced ? nil : .easeOut(duration: 0.16) }
+
+    private func destination(_ key: String, at point: CGPoint) -> WorkspaceClient.Order {
+        let order = index.order
+        guard let row = order.all.first(where: { frames[$0]?.contains(point) == true }), row != key else { return order }
+        let top = order.tabs.contains(row)
+        guard let at = (top ? order.tabs : order.others).firstIndex(of: row) else { return order }
+        return order.moving(key, toTabs: top, at: at)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -136,7 +160,7 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
                 pages
                 Button {
                     drawer.close()
-                    session.openFull(WorkspaceDestination.create)
+                    session.startSpace()
                 } label: {
                     row(ui("Create a space"), symbol: "plus").foregroundStyle(Theme.secondaryText)
                 }
@@ -146,6 +170,7 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
                 sideChats().listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
             .listStyle(.plain).scrollContentBackground(.hidden).scrollIndicators(.hidden)
+            .scrollDisabled(lifted != nil)
             .environment(\.defaultMinListRowHeight, 0)
             .contentMargins(.top, 0, for: .scrollContent)
             .contentMargins(.bottom, 24, for: .scrollContent)
@@ -156,6 +181,9 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
                     LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 16)
                 }
             }
+            .overlay(alignment: .bottom) {
+                if lifted == nil { WorkspaceGoneNote(session: session) }
+            }
             if let problem = session.orderProblem {
                 Text(ui(problem)).font(.callout)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
@@ -163,9 +191,40 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
                     .accessibilityIdentifier("workspace.order-problem")
             }
             actions
+                .opacity(lifted == nil ? 1 : 0)
+                .allowsHitTesting(lifted == nil)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { box in
+                    target = CGRect(x: box.midX - 40, y: box.midY - 40, width: 80, height: 80)
+                }
+                .overlay {
+                    if lifted != nil { WorkspaceTabTrash(over: over, size: 56) }
+                }
+                .animation(motion, value: lifted != nil)
         }
         .padding(.horizontal, 12)
         .background(Color.workspaceBackground)
+        .overlay {
+            GeometryReader { proxy in
+                if let lifted, let box = frames[lifted.key] {
+                    let origin = proxy.frame(in: .global).origin
+                    let item = WorkspaceDestination(lifted.key, in: index, ui: ui)
+                    let delta = lifted.movement?.translation ?? .zero
+                    row(item.title, key: lifted.key, mark: item.mark(session.client))
+                        .frame(width: box.width, height: box.height)
+                        .background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 16))
+                        .shadow(color: .black.opacity(0.16), radius: 16, y: 6)
+                        .scaleEffect(reduced ? 1 : 1.03)
+                        .opacity(over ? 0 : 1).animation(motion, value: over)
+                        .position(x: box.midX - origin.x + delta.width, y: box.midY - origin.y + delta.height)
+                }
+            }
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .onChange(of: index.order) { _, _ in if lift != nil { cancelled = true } }
+        .onChange(of: phase) { _, value in if value != .active && lift != nil { cancelled = true } }
+        .onChange(of: lift?.key) { _, key in if key == nil { cancelled = false } }
+        .sensoryFeedback(.impact(weight: .medium), trigger: lifted?.key) { _, key in key != nil }
+        .sensoryFeedback(.alignment, trigger: over) { _, now in now }
     }
 
     private func heading(_ title: String, divided: Bool = false) -> some View {
@@ -200,21 +259,31 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
     }
 
     private var pages: some View {
-        ForEach(index.order.all, id: \.self) { key in
-            let item = WorkspaceDestination(key, in: index, ui: ui)
+        let order = index.order
+        let preview = lifted.flatMap { held in
+            held.movement.map { over ? order.removing(held.key) : destination(held.key, at: $0.location) }
+        } ?? order
+        let slots = order.all, shown = preview.all
+        return ForEach(Array(slots.enumerated()), id: \.element) { position, key in
+            let displayed = shown.indices.contains(position) ? shown[position] : nil
+            let item = WorkspaceDestination(displayed ?? key, in: index, ui: ui)
             let selected = item.selected(on: session.page)
             VStack(spacing: 0) {
-                if key == index.order.others.first { Divider().padding(.vertical, 10) }
+                if key == order.others.first { Divider().padding(.vertical, 10) }
                 HStack(spacing: 0) {
                     Button {
+                        guard lift == nil, displayed == key, released.timeIntervalSinceNow < -0.2 else { return }
                         drawer.close()
                         if !selected || session.page?.path != item.path { session.navigate(item.path) }
                     } label: {
-                        row(item.title, key: key, mark: item.mark(session.client))
+                        row(item.title, key: displayed ?? key, mark: item.mark(session.client))
                     }
                     .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.page.\(key)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityActions { WorkspaceMoves(key: key, order: index.order, session: session) }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames[key] = $0 }
+                    .onDisappear { frames[key] = nil }
+                    .simultaneousGesture(hold(key), including: index.order.canRemove(key) ? .all : .subviews)
                     if arranging {
                         Menu { WorkspaceMoves(key: key, order: index.order, session: session) } label: {
                             Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
@@ -225,12 +294,36 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
                     }
                 }
                 .background(selected ? Color.drawerSelection : Color.clear, in: RoundedRectangle(cornerRadius: 14))
+                .opacity(displayed == nil || displayed == lifted?.key ? 0 : 1)
+                .animation(motion, value: displayed)
             }
+            .moveDisabled(index.order.canRemove(key))
             .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 0, trailing: 0))
             .listRowSeparator(.hidden).listRowBackground(Color.clear)
         }
         .onMove { session.movePages($0, to: $1, in: index.order) }
-        .disabled(session.loading || session.saving)
+        .disabled(session.saving)
+    }
+
+    private func hold(_ key: String) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.38, maximumDistance: 10)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+            .updating($lift) { value, state, _ in
+                guard case .second(true, let movement) = value else { return }
+                state = Lift(key: key, movement: movement)
+            }
+            .onEnded { value in
+                guard case .second(true, let movement) = value else { return }
+                released = .now
+                guard !cancelled, phase == .active, let movement, index.order == session.index?.order,
+                      index.order.canRemove(key), !session.saving else { return }
+                if target.contains(movement.location) {
+                    withAnimation(motion) { session.remove(key) }
+                } else {
+                    let next = destination(key, at: movement.location)
+                    if next != index.order { withAnimation(motion) { session.move(next) } }
+                }
+            }
     }
 
     private func row(_ title: String, key: String? = nil, symbol: String = "globe", mark: WorkspaceSpaceMark? = nil) -> some View {

@@ -5,9 +5,9 @@ import WebKit
 import os
 
 enum WorkspaceVoiceMode: String, Identifiable {
-    case dictation, talk
+    case talk
     var id: String { rawValue }
-    func title(_ ui: WorkspaceStrings) -> String { self == .talk ? ui("Talk") : ui("Speech to text") }
+    func title(_ ui: WorkspaceStrings) -> String { ui("Talk") }
 }
 
 enum WorkspaceRecognition {
@@ -56,7 +56,7 @@ enum WorkspaceRecognition {
         case .problem(.unsupported, _): (ui("Your language can’t be recognized here yet."), nil)
         case .problem: (ui("Speech recognition didn’t start, so tap the microphone again."), nil)
         case .busy: (ui("The microphone can’t be used right now; another app may have it."), nil)
-        case .engine: (ui("This workspace uses a different speech service. Choose Automatic for on-device recognition."), nil)
+        case .engine: (ui("Speech can’t be recognized on \(device(ui)) yet."), nil)
         case .nothing: (ui("Didn’t catch that. Try again."), nil)
         case .stopped: (ui("Speech recognition stopped. Your words are kept."), nil)
         case .limit: (ui("That was five minutes, the most at a time. Your words are in the box."), nil)
@@ -190,12 +190,7 @@ struct WorkspaceVoiceView: View {
                 }
             } else if #available(macOS 26, iOS 26, *), mode == .talk, session.index?.localSpeech == true, WorkspaceRecognition.enabled {
                 LocalVoiceReview(session: session, watch: watch, submitting: $submitting)
-            } else if watch != nil {
-                Text(ui("Use the full workspace for recognition on this Host."))
-            } else {
-                Text(ui("Use Voice in the full workspace for this chat."))
-                VoiceAction(title: ui("Open full workspace"), id: "full") { dismiss(); session.openFull(session.fullPath) }
-            }
+            } else { Text(ui("Speech can’t be recognized on \(WorkspaceRecognition.device(ui)) yet.")) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -249,7 +244,6 @@ private struct LocalVoiceReview: View {
     @State private var checked = false
     @State private var turn: WorkspaceClient.TalkTurn?
     @State private var submitted = false
-    @State private var settings = false
     @State private var selection: WorkspaceSession.Selection?
     @State private var correcting = false
     @State private var handsFree = false
@@ -322,20 +316,11 @@ private struct LocalVoiceReview: View {
                 Text(verbatim: words).textSelection(.enabled)
                 VoiceAction(title: ui("Check delivery"), id: "receipt") { Task { await checkDelivery() } }
             case .unavailable:
-                VoiceAction(title: ui("Voice settings"), id: "setup", icon: "gearshape") { settings = true }
-                if watch == nil {
-                    VoiceAction(title: ui("Open full workspace"), id: "full", icon: "arrow.up.forward") {
-                        dismiss()
-                        session.openFull(session.fullPath)
-                    }
-                }
+                VoiceAction(title: ui("Voice settings"), id: "setup", icon: "gearshape") { dismiss(); session.openFull("settings/voiceinput") }
             }
         }
-        .sheet(isPresented: $settings) {
-            if let client = session.client { WorkspaceVoiceSettings(client: client, session: session) }
-        }
-        .task(id: settings) {
-            guard !settings, stage == .checking || stage == .unavailable else { return }
+        .task {
+            guard stage == .checking || stage == .unavailable else { return }
             problem = nil
             stage = .checking
             do {
@@ -351,7 +336,7 @@ private struct LocalVoiceReview: View {
                     guard destination != nil, session.outbox == nil, session.chat?.needsAttention != true,
                           target == nil || session.chat?.summary.id == target,
                           session.chat?.busy != true || checked && task != nil else {
-                        problem = ui("Use Voice in the full workspace for this chat.")
+                        problem = ui("Finish the current draft or check this chat before trying again.")
                         stage = .unavailable
                         return
                     }
@@ -759,6 +744,23 @@ private struct LocalVoiceReview: View {
 }
 
 final class WorkspaceMicrophone {
+    /// A recording as a small file. It is on the disk only while it is being made.
+    nonisolated static func compressed(_ sound: Data) throws -> Data {
+        let place = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".m4a")
+        defer { try? FileManager.default.removeItem(at: place) }
+        try write(sound, to: place)
+        return try Data(contentsOf: place)
+    }
+
+    private nonisolated static func write(_ sound: Data, to place: URL) throws {
+        let count = sound.count / 2
+        let file = try AVAudioFile(forWriting: place, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1], commonFormat: .pcmFormatInt16, interleaved: true)
+        guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(count)), let samples = buffer.int16ChannelData else { throw Failure.unavailable }
+        buffer.frameLength = AVAudioFrameCount(count)
+        sound.withUnsafeBytes { bytes in _ = memcpy(samples[0], bytes.baseAddress, count * 2) }
+        try file.write(from: buffer)
+    }
+
     enum Failure: WorkspaceLocalizedError {
         case permission, unavailable
         var resource: LocalizedStringResource {

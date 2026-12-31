@@ -60,7 +60,7 @@ final class NativeProbe: NSObject, WKScriptMessageHandlerWithReply {
         guard !app.switchingWorkspace, !app.usesNativeMain, view.window?.attachedSheet == nil else { return false }
         #endif
         guard let session = app.switchingSession else { return true }
-        return session.matches(host) && !session.settingsPresented && !session.holdsSignOut
+        return session.matches(host) && !session.settingsPresented && !session.skillsPresented && !session.holdsSignOut
     }
 
     static func kind(for host: HostRecord) async -> String {

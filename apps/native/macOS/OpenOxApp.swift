@@ -8,6 +8,11 @@ struct OpenOxApp: App {
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var delegate
     @State private var model = AppModel.shared
 
+    init() {
+        // Decision 0313: text as thin as the page draws it. macOS makes it bolder otherwise; a person's own choice of smoothing stays.
+        if AppModel.nativeOnly { UserDefaults.standard.register(defaults: ["AppleFontSmoothing": 0]) }
+    }
+
     var body: some Scene {
         Window(Text(verbatim: "OpenOx"), id: "main") {
             MacRootView()
@@ -66,6 +71,7 @@ struct MacRootView: View {
                 .preferredColorScheme(model.workspaceTheme?.host == model.store.selectedID ? model.workspaceTheme?.scheme : nil)
                 .toolbarBackground(Color.workspaceBackground, for: .windowToolbar)
                 .toolbarBackground(model.compactTitle ? .hidden : .visible, for: .windowToolbar)
+                .background { TitleLine(hidden: model.compactTitle) }
                 .ignoresSafeArea(edges: model.compactTitle ? .top : [])
         } else {
             content
@@ -89,10 +95,26 @@ struct MacRootView: View {
                     }
                 }
                 model.openConsoleWindow = { openWindow(id: "console") }
-                model.showPreviewWindow = { openWindow(id: "native-workspace") }
+                #if OX_NATIVE_WORKSPACE
+                if !AppModel.nativeOnly { model.showPreviewWindow = { openWindow(id: "native-workspace") } }
+                #endif
                 await model.localHost.refresh()
             }
     }
+}
+
+/// What scrolls under a title bar without a title gets no line across it.
+private struct TitleLine: NSViewRepresentable {
+    let hidden: Bool
+
+    final class Line: NSView {
+        var none = false { didSet { apply() } }
+        override func viewDidMoveToWindow() { apply() }
+        private func apply() { window?.titlebarSeparatorStyle = none ? .none : .automatic }
+    }
+
+    func makeNSView(context: Context) -> Line { Line() }
+    func updateNSView(_ line: Line, context: Context) { line.none = hidden }
 }
 
 struct HostsToolbarMenu: View {
@@ -175,7 +197,9 @@ private struct WorkspaceCommand: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        if let host = model.nativeMainHost {
+        if AppModel.nativeOnly {
+            EmptyView()
+        } else if let host = model.nativeMainHost {
             Toggle(String(localized: "Use Native Workspace"), isOn: Binding(get: { model.usesNativeMain }, set: { on in
                 Task {
                     guard model.nativeMainHost?.id == host.id else { return }
@@ -347,7 +371,7 @@ struct LocalHostProblemView: View {
     }
 
     @ViewBuilder private var switchButton: some View {
-        if model.usesNativeMain {
+        if model.usesNativeMain && !AppModel.nativeOnly {
             Button(String(localized: "Open full workspace")) { model.showFullWorkspace() }
                 .buttonStyle(PillButtonStyle(kind: .secondary))
                 .accessibilityIdentifier("workspace.full")

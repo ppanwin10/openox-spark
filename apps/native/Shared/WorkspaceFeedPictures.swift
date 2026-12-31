@@ -17,10 +17,7 @@ struct WorkspaceFeedPictures: View {
                 if typeSize >= .xxLarge {
                     ForEach(sources) { picture in button(picture, expanded: true) }
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 88, maximum: 104), spacing: 8)],
-                              alignment: .leading, spacing: 8) {
-                        ForEach(sources) { picture in button(picture, expanded: false) }
-                    }
+                    HStack(spacing: 8) { ForEach(sources) { picture in button(picture, expanded: false).frame(width: 104, height: 104) } }
                 }
             }
             if let file = pictures.first(where: { $0.id == "file" }) {
@@ -47,13 +44,13 @@ struct WorkspaceFeedPictures: View {
                         Group {
                             if let image = thumbnails[picture.id] {
                                 Image(decorative: image, scale: 1).resizable().scaledToFill()
-                            } else { Image(systemName: "photo").font(.title3).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+                            } else { GlyphIcon("image", size: 21) }
                         }
                         .frame(width: 36, height: 36).clipShape(RoundedRectangle(cornerRadius: 8))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: picture.source).font(.subheadline.weight(.medium))
+                            Text(verbatim: picture.source).pageText(14, 20)
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle)
-                            Text(verbatim: picture.title).font(.caption).foregroundStyle(Theme.secondaryText)
+                            Text(verbatim: picture.title).pageText(12, 14).foregroundStyle(Theme.workspaceSecondary)
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     }
@@ -64,16 +61,16 @@ struct WorkspaceFeedPictures: View {
                             Image(decorative: image, scale: 1).resizable().scaledToFill()
                         } else {
                             VStack(spacing: 4) {
-                                Image(systemName: "photo").font(.title3)
-                                Text(verbatim: picture.title).font(.subheadline.weight(.medium))
-                                Text(verbatim: picture.source).font(.caption).lineLimit(2).truncationMode(.middle)
+                                GlyphIcon("image", size: 21)
+                                Text(verbatim: picture.title).pageText(14, 21)
+                                Text(verbatim: picture.source).pageText(12, 14).foregroundStyle(Theme.text.opacity(0.8)).lineLimit(2).truncationMode(.middle)
                             }
                             .multilineTextAlignment(.center).padding(4)
                         }
                     }
                 }
             }
-            .foregroundStyle(Theme.text).background(Theme.surface).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .foregroundStyle(Theme.text).background(Theme.raised).clipShape(RoundedRectangle(cornerRadius: 12))
             .contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress())

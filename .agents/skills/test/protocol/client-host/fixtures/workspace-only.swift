@@ -200,12 +200,16 @@ struct Only {
         session.select(.main)
         try await until { try await !client.chat(main).summary.unread && session.chat?.busy == false }
         said.append("reply waits=\(waits)")
-        try await until {
+        func inlineFiles() async throws {
+            try await until { named("workspace.document-page") && !named("workspace.document-page-loading") }
+            try await until {
+                guard let button = view("workspace.media-toggle") else { return false }
+                return button.value(forKey: "accessibilityLabel") as? String == "Play" && button.value(forKey: "accessibilityEnabled") as? Bool == true
+            }
             guard named("workspace.document-page"), !named("workspace.document-page-loading"),
-                  let button = view("workspace.media-toggle") else { return false }
-            return button.value(forKey: "accessibilityLabel") as? String == "Play" && button.value(forKey: "accessibilityEnabled") as? Bool == true
+                  session.viewed.isEmpty, session.insidePath == nil else { throw Failure(line: #line) }
         }
-        guard session.viewed.isEmpty && session.insidePath == nil else { throw Failure(line: #line) }
+        try await inlineFiles()
         try await capture("native-inline-files")
         session.navigate(space)
         try await until { try await showsSpace() }
@@ -337,6 +341,7 @@ struct Only {
         }
         session.visit("inbox/1")
         try await until { session.selection == .main && session.page == nil && session.chat != nil }
+        try await inlineFiles()
         session.visit("file/artifacts/trip.html")
         try await until { session.viewed.last?.path == "artifacts/trip.html" && session.insidePath == nil }
         session.closeFile()

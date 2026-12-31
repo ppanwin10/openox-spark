@@ -9,13 +9,13 @@ import WebKit
 struct Feel {
     struct Input: Decodable {
         let origin: URL
-        let cookie, latestRelease: String
-        let first, chat, waiting, beside: Int
+        let cookie: String
+        let chat, waiting, beside: Int
         let shots: String?
     }
     struct Facts: Encodable {
         struct Line: Encodable { let words: String; let holds: Bool }
-        struct Request: Encodable { let steps: Bool; let allowed: [Line]; let skills: [String]; let more: Bool }
+        struct Request: Encodable { let steps: Bool; let allowed: [Line]; let skills: [String] }
         struct Card: Encodable { let title, said: String; let whole, beside, still: String?; let answers, english: [String] }
         var requests: [Request] = []
         var card: Card?
@@ -27,6 +27,7 @@ struct Feel {
     struct Failure: Error { let line: Int }
 
     static func main() async {
+        Quiet.begin()
         do {
             let facts = try await run(JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile()))
             print(String(decoding: try JSONEncoder().encode(facts), as: UTF8.self))
@@ -52,6 +53,8 @@ struct Feel {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.setContentSize(size)
             let content = NSHostingView(rootView: view.environment(app).environment(\.scenePhase, .active).tint(Theme.accent))
+            // The window keeps the size it was given; the view alone would have it as high as its words are where there is no width.
+            content.sizingOptions = []
             window.contentView = content
             return content
         }
@@ -86,16 +89,8 @@ struct Feel {
             }
         }
         _ = mount(RootView(), in: window, size: NSSize(width: 1100, height: 900))
-        try await until { app.webView?.url?.host == input.origin.host && app.webView?.isLoading == false }
-        guard let page = app.webView, let link = URL(string: "#/c/\(input.first)", relativeTo: host.home)?.absoluteURL else { throw Failure(line: #line) }
-        _ = try await page.callAsyncJavaScript("""
-            localStorage.setItem('ox.onboarded', '1'); localStorage.setItem('ox.whatsNew', release); localStorage.setItem('ox.fullCopy', 'no')
-            """, arguments: ["release": input.latestRelease], in: nil, contentWorld: .page)
-        // The welcome may stand on the page already, and then it rightly doesn't let go. Now that it has been seen, the page starts again.
-        _ = try? await page.evaluateJavaScript("window.before = true; location.hash = '#\(link.fragment ?? "")'; location.reload(); null")
-        try await until { (try? await page.evaluateJavaScript("!window.before && !!window.openoxReleaseWorkspace && !!document.querySelector('.message-part')")) as? Bool == true }
-        try await until { await app.chooseNativeMain(true); return app.usesNativeMain }
-        try await until { app.webView == nil && app.mainWorkspace?.index != nil && app.mainWorkspace?.loading == false }
+        try await until { app.mainWorkspace?.index != nil && app.mainWorkspace?.loading == false }
+        guard app.usesNativeMain, app.webView == nil else { throw Failure(line: #line) }
         guard let session = app.mainWorkspace, let client = session.client else { throw Failure(line: #line) }
         let ui = WorkspaceStrings(language: .chinese)
         func open(_ id: Int) async throws -> WorkspaceClient.Chat {
@@ -108,7 +103,7 @@ struct Feel {
         func rows(_ chat: WorkspaceClient.Chat) -> [Facts.Request] {
             chat.requests.map { request in
                 .init(steps: session.index?.lists(request) == true, allowed: request.standing.map { .init(words: $0.words(ui, holds: chat.holds($0)), holds: chat.holds($0)) },
-                      skills: request.body.flatMap { $0.toldSkills?.lines(ui) ?? [] }, more: request.body.contains(where: \.needsFullView))
+                      skills: request.body.flatMap { $0.toldSkills?.lines(ui) ?? [] })
             }
         }
         facts.requests = rows(chat)
@@ -199,7 +194,7 @@ struct Feel {
         try await until { session.chat?.summary.id == input.beside && session.chat?.background?.isEmpty == false }
         guard let free = session.chat, let card = free.background?.first, card.decision != nil, let index = session.index else { throw Failure(line: #line) }
         for (name, dark) in [("light", false), ("dark", true)] {
-            let shown = mount(WorkspaceBesideCard(session: session, chat: free, card: card) { EmptyView() }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            let shown = mount(WorkspaceBesideCard(session: session, chat: free, card: card).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Color.workspaceBackground).workspaceLanguage(ui), in: aside, size: NSSize(width: 390, height: 260), dark: dark)
             try await capture(shown, "native-beside-card-\(name)")
         }
@@ -215,8 +210,8 @@ struct Feel {
         facts.beside.append((try? JSONDecoder().decode(WorkspaceClient.ChatSnapshot.self, from: Data(update.utf8)).presented(in: free).latest) == card.id ? "card" : "reply")
         await session.respond(to: free, option: "Approve", prompt: card.prompt)
         facts.beside.append(session.typedAnswers[card.prompt.id] ?? "-")
-        try await until { session.chat?.background == nil && session.chat?.requests.flatMap(\.body).contains { $0.note?.kind == "finished" } == true }
-        facts.beside.append(session.chat?.requests.flatMap(\.body).last { $0.note?.kind == "finished" }?.message(ui) ?? "-")
+        try await until { session.chat?.background == nil && session.chat?.requests.flatMap(\.body).contains(where: \.alone) == true }
+        facts.beside.append(session.chat?.requests.flatMap(\.body).last(where: \.alone)?.message(ui) ?? "-")
         window.contentView = nil
         aside.contentView = nil
         aside.orderOut(nil)

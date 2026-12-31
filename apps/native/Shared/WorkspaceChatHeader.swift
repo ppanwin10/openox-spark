@@ -8,6 +8,8 @@ struct WorkspaceChatHeader<More: View>: View {
     let listVisible, panelVisible: Bool
     /// Over a chat it lies on the messages, and only its own buttons take a press.
     var floats = false
+    /// Only the assistant itself: beside or over the chat a Space is made in.
+    var alone = false
     let chats, agent, talk: () -> Void
     @ViewBuilder var more: () -> More
     @Environment(\.colorScheme) private var scheme
@@ -23,7 +25,7 @@ struct WorkspaceChatHeader<More: View>: View {
         let showIdentity = true
         #endif
         ZStack(alignment: .top) {
-            HStack(alignment: .top, spacing: 0) {
+            if !alone { HStack(alignment: .top, spacing: 0) {
                 sidebar
                 Spacer(minLength: 0)
                 #if os(iOS)
@@ -37,20 +39,22 @@ struct WorkspaceChatHeader<More: View>: View {
                    session.stagedServices.isEmpty, !session.needsServiceCheck,
                    session.chatID != nil || index.localSpeech {
                     Button(action: talk) {
-                        Label(ui("Talk"), systemImage: "mic")
-                            .font(.system(size: 14, weight: .medium)).lineLimit(1)
-                            .padding(.horizontal, 14).frame(height: 36)
-                            .background(Color.workspaceBackground, in: Capsule())
-                            .overlay { Capsule().strokeBorder(Theme.outline, lineWidth: 0.5) }
-                            .contentShape(Capsule())
+                        HStack(spacing: 5) {
+                            GlyphIcon("mic", size: 16).accessibilityHidden(true)
+                            Text(ui("Talk")).pageText(14, 18, .medium).lineLimit(1)
+                        }
+                        .foregroundStyle(Theme.text).padding(.horizontal, 15.5).frame(height: 36)
+                        .background { ChatHeaderSurface(shape: Capsule()) }
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(WorkspacePress()).disabled(session.destination == nil || session.saving)
                     .accessibilityIdentifier("workspace.chat-talk")
-                    .padding(.trailing, 8)
+                    // As far from the edge as on the page, which keeps a button's room there.
+                    .padding(.trailing, index.desktopShell ? 56 : 0)
                 }
                 more()
                 #endif
-            }
+            } }
             if showIdentity {
                 presence
                     .frame(maxWidth: 420)
@@ -77,10 +81,12 @@ struct WorkspaceChatHeader<More: View>: View {
         let size: CGFloat = 44
         let glyph: CGFloat = 20
         #else
-        let label = width < 1024 ? ui("Chats") :
+        // Decision 0313: where no list stands beside the page, the button says what it brings.
+        let named = width < 1024 || session.page != nil && session.librarySection == nil
+        let label = named ? ui("Chats") :
             listVisible ? ui("Hide sidebar") : ui("Show sidebar")
         let size: CGFloat = 36
-        let glyph: CGFloat = index.desktopShell && (768..<1024).contains(width) ? 16 : 20
+        let glyph: CGFloat = named && index.desktopShell && width >= 768 ? 16 : 20
         #endif
         return Button(action: chats) {
             HStack(spacing: 6) {
@@ -88,11 +94,11 @@ struct WorkspaceChatHeader<More: View>: View {
                     .stroke(style: StrokeStyle(lineWidth: glyph == 16 ? 1.25 : 1.5, lineCap: .round))
                     .frame(width: glyph, height: glyph).accessibilityHidden(true)
                 #if os(macOS)
-                if width < 1024 { Text(verbatim: label).font(.system(size: 14, weight: .medium)) }
+                if named { Text(verbatim: label).font(.system(size: 14, weight: .medium)) }
                 #endif
             }
             #if os(macOS)
-            .padding(.horizontal, width < 1024 ? 12 : 0)
+            .padding(.horizontal, named ? 12 : 0)
             #endif
             .frame(minWidth: size, minHeight: size).contentShape(Rectangle())
             #if os(iOS)

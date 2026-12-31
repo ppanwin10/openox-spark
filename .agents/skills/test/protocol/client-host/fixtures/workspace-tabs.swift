@@ -196,6 +196,8 @@ struct Tabs {
         facts.orders["gone"] = try await order()
         facts.notes["page"] = session.gone?.words(session.ui)
         _ = try picture("native-trash-gone")
+        guard let note = place("workspace.gone-undo"), let recovery = place("workspace.model-recovery"),
+              note.y + 32 < recovery.y else { throw Failure(line: #line) }
         facts.left = place("workspace.page.goals") == nil
 
         // Another device moves Feed meanwhile. One press brings Goals back beside its neighbour; Feed stays where it is now.

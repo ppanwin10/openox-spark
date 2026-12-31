@@ -31,6 +31,7 @@ struct OpeningJourney {
     static weak var awake: WKWebView?
 
     static func main() async {
+        Quiet.begin()
         // Nothing of this is on screen: without it macOS slows its timers down.
         let work = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Opening journey")
         defer { ProcessInfo.processInfo.endActivity(work) }
@@ -74,15 +75,6 @@ struct OpeningJourney {
             web.evaluateJavaScript(source) { value, _ in answer(value) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { answer(nil) }
         }
-    }
-
-    /// WebKit locks the page's copy with a key from the login keychain, which asks for the owner's password when it doesn't know the program. This one brings its own.
-    static func bringKey() throws {
-        let key = NSData(data: Data(repeating: 7, count: 16))
-        let give: @convention(block) (AnyObject, WKWebView) -> NSData = { _, _ in key }
-        let reply: @convention(block) (AnyObject, WKWebView, @escaping (NSData?) -> Void) -> Void = { _, _, answer in answer(key) }
-        try check(class_addMethod(WorkspaceCoordinator.self, NSSelectorFromString("_webCryptoMasterKeyForWebView:"), imp_implementationWithBlock(give), "@@:@"))
-        try check(class_addMethod(WorkspaceCoordinator.self, NSSelectorFromString("_webCryptoMasterKeyForWebView:completionHandler:"), imp_implementationWithBlock(reply), "v@:@@?"))
     }
 
     /// The app closed and started: nothing of the view or its connections is left.
@@ -129,7 +121,6 @@ struct OpeningJourney {
         try check(HostAddress.isLoopback(input.origin) && Bundle.main.bundleIdentifier == nil && app.store.hosts.isEmpty && WorkspacePaint.enabled)
         try check(URL.libraryDirectory.resolvingSymlinksInPath().path.hasPrefix(folder.path + "/"))
         NSApplication.shared.setActivationPolicy(.prohibited)
-        try bringKey()
         host = app.store.upsert(origin: input.origin, name: "Desk", kind: .remote)
         app.store.select(host.id)
         try await signIn()

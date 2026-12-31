@@ -253,7 +253,7 @@ extension WorkspaceClient {
     }
 
     nonisolated enum Page: String, CaseIterable, Decodable, Identifiable, Sendable {
-        case feed, ideas, goals, library, documents, images, videos, podcasts, system, connectors, skills, settings, computer
+        case feed, ideas, goals, library, documents, images, videos, podcasts, system, connectors, skills, computer, activity, todos
         var id: String { rawValue }
         static let libraryPages: [Self] = [.library, .documents, .images, .videos, .podcasts, .system]
         var path: String {
@@ -277,8 +277,9 @@ extension WorkspaceClient {
             case .system: ui("System files")
             case .connectors: ui("Connectors")
             case .skills: ui("Skills")
-            case .settings: ui("Settings")
             case .computer: ui("Computer")
+            case .activity: ui("Activity")
+            case .todos: ui(LocalizedStringResource("todos.title", defaultValue: "Tasks"))
             }
         }
     }
@@ -291,6 +292,7 @@ extension WorkspaceClient {
             let path: String?
             var document: String?
             var libraryFile: LibraryFile?
+            var space: SavedSpace?
             var spaceIcon: Artwork?
             var spaceModified: Date?
             var goal: Goal?
@@ -665,28 +667,110 @@ extension WorkspaceClient {
         return saved
     }
 
+    /// A Space as the Host keeps it.
+    nonisolated struct SavedSpace: Decodable, Equatable, Sendable {
+        /// What a change to a Space leaves as it was, kept only to see that it did.
+        enum Plain: Decodable, Equatable, Sendable {
+            case null, flag(Bool), number(Double), text(String), list([Plain]), fields([String: Plain])
+
+            init(from decoder: any Decoder) throws {
+                let value = try decoder.singleValueContainer()
+                if value.decodeNil() { self = .null }
+                else if let flag = try? value.decode(Bool.self) { self = .flag(flag) }
+                else if let number = try? value.decode(Double.self) { self = .number(number) }
+                else if let text = try? value.decode(String.self) { self = .text(text) }
+                else if let list = try? value.decode([Plain].self) { self = .list(list) }
+                else { self = .fields(try value.decode([String: Plain].self)) }
+            }
+
+            var isEmpty: Bool { self == .null || self == .list([]) }
+        }
+
+        let id, name, description, fileId, createdAt, updatedAt: String
+        let revision: Int
+        let pinned, missing: Bool
+        let entryPath, iconPath, iconRevision: String?
+        let modified: Double?
+        let placement, order, visibility, dataGrants, connections: Plain?
+        /// It has an icon whose file is gone.
+        let iconMissing: Bool
+
+        private enum Key: String, CodingKey {
+            case id, name, description, fileId, createdAt, updatedAt, revision, pinned, missing, entryPath, iconPath, iconRevision, modified
+            case placement, order, visibility, dataGrants, connections
+        }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: Key.self)
+            id = try values.decode(String.self, forKey: .id)
+            name = try values.decode(String.self, forKey: .name)
+            description = try values.decode(String.self, forKey: .description)
+            fileId = try values.decode(String.self, forKey: .fileId)
+            createdAt = try values.decode(String.self, forKey: .createdAt)
+            updatedAt = try values.decode(String.self, forKey: .updatedAt)
+            revision = try values.decode(Int.self, forKey: .revision)
+            pinned = try values.decode(Bool.self, forKey: .pinned)
+            missing = try values.decode(Bool.self, forKey: .missing)
+            entryPath = try values.decodeIfPresent(String.self, forKey: .entryPath)
+            iconPath = try values.decodeIfPresent(String.self, forKey: .iconPath)
+            iconRevision = try values.decodeIfPresent(String.self, forKey: .iconRevision)
+            modified = try values.decodeIfPresent(Double.self, forKey: .modified)
+            placement = try values.decodeIfPresent(Plain.self, forKey: .placement)
+            order = try values.decodeIfPresent(Plain.self, forKey: .order)
+            visibility = try values.decodeIfPresent(Plain.self, forKey: .visibility)
+            dataGrants = try values.decodeIfPresent(Plain.self, forKey: .dataGrants)
+            connections = try values.decodeIfPresent(Plain.self, forKey: .connections)
+            iconMissing = iconPath == nil && values.contains(.iconPath)
+        }
+
+        /// Its record holds together: an entry and an icon each with what proves them, or neither.
+        var valid: Bool {
+            revision > 0 && !fileId.isEmpty && (missing ? entryPath == nil : entryPath?.isEmpty == false) &&
+                (iconPath == nil ? iconRevision == nil : iconRevision.map(Artwork.validDigest) == true)
+        }
+
+        var row: Collection.Row {
+            Collection.Row(id: id, title: name, body: description, path: "spaces/" + ComputerAPI.segment(id), space: self,
+                           spaceIcon: missing ? nil : iconRevision.map { Artwork(id: id, sha256: $0) },
+                           spaceModified: modified.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0 / 1000) : nil }, missing: missing)
+        }
+    }
+
     nonisolated struct LibraryFile: Decodable, Sendable {
+        /// What a removal names the original file by.
+        struct Original: Codable, Equatable, Sendable {
+            let id, path, sha256, revision: String
+            let size: Int64
+
+            var valid: Bool {
+                id.hasPrefix("file-") && id.utf16.count <= 512 && (1...4_096).contains(path.utf16.count) && size >= 0 &&
+                    Artwork.validDigest(sha256) && (1...256).contains(revision.utf16.count)
+            }
+        }
+
         let id, name: String
-        let description, path, sha256, iconRevision, category: String?
+        let path, sha256, category: String?
         let size: Int64?
         let modified: Double?
         let missing: Bool
+        let tagRevision: Int?
+        let removal: Original?
 
         func row(in page: Page) -> Collection.Row {
-            let destination = page == .library ? "spaces/" + ComputerAPI.segment(id) : path.map(WorkspaceClient.filePath)
-            let detail = description ?? size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
-            let icon = page == .library && !missing ? iconRevision.map { Artwork(id: id, sha256: $0) } : nil
-            let date = page == .library ? modified.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0 / 1000) : nil } : nil
-            return Collection.Row(id: id, title: name, body: detail, path: destination, document: page == .library ? nil : path,
-                                  libraryFile: page == .library ? nil : self, spaceIcon: icon, spaceModified: date, missing: missing)
+            let detail = size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
+            return Collection.Row(id: id, title: name, body: detail, path: path.map(WorkspaceClient.filePath), document: path,
+                                  libraryFile: self, missing: missing)
         }
     }
 
     nonisolated struct Listing: Decodable, Sendable {
         let available: Bool?
-        let spaces, items: [LibraryFile]?
+        let spaces: [SavedSpace]?
+        let items: [LibraryFile]?
         let total: Int?
         let nextCursor: String?
+        /// The Space whose page isn't drawn in the list: only its icon is.
+        let iconPreview: String?
     }
 
     nonisolated struct LibraryFilter: Equatable, Sendable {
@@ -706,6 +790,7 @@ extension WorkspaceClient {
         let rows: [Collection.Row]
         let total: Int
         let cursor: String?
+        var iconPreview: String?
 
         func recentSpaces(at now: Date) -> [Collection.Row] {
             guard section == .library, filter.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
@@ -725,9 +810,10 @@ extension WorkspaceClient {
         let next = previous?.cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? ""
         let path = section == .library ? "spaces?" + query : "library?" + query + "&category=" + section.rawValue
         let listing: Listing = try await get(path + next)
-        guard listing.available == true, let items = section == .library ? listing.spaces : listing.items,
-              let total = listing.total, items.count <= 60, total == 0 || !items.isEmpty else { throw Issue.incompatible }
-        let count = (previous?.rows.count ?? 0) + items.count
+        guard listing.available == true, let total = listing.total,
+              let found = section == .library ? listing.spaces?.map(\.row) : listing.items?.map({ $0.row(in: section) }),
+              found.count <= 60, total == 0 || !found.isEmpty else { throw Issue.incompatible }
+        let count = (previous?.rows.count ?? 0) + found.count
         guard count <= total, previous == nil || previous?.total == total, (count < total) == (listing.nextCursor != nil) else {
             throw Issue.incompatible
         }
@@ -738,13 +824,14 @@ extension WorkspaceClient {
         }
         var rows = previous?.rows ?? []
         var seen = Set(rows.map(\.id))
-        for file in items {
-            guard !file.id.isEmpty, seen.insert(file.id).inserted, !file.name.isEmpty,
-                  file.category == (section == .library ? nil : section.rawValue),
-                  section == .library || file.missing || file.path.map(Document.validPath) == true else { throw Issue.incompatible }
-            rows.append(file.row(in: section))
+        for row in found {
+            guard !row.id.isEmpty, seen.insert(row.id).inserted, !row.title.isEmpty,
+                  row.libraryFile?.category == (section == .library ? nil : section.rawValue),
+                  section == .library || row.missing || row.document.map(Document.validPath) == true else { throw Issue.incompatible }
+            rows.append(row)
         }
-        return LibraryPage(scope: chatScope, section: section, filter: filter, rows: rows, total: total, cursor: listing.nextCursor)
+        return LibraryPage(scope: chatScope, section: section, filter: filter, rows: rows, total: total, cursor: listing.nextCursor,
+                           iconPreview: previous == nil ? listing.iconPreview : listing.iconPreview ?? previous?.iconPreview)
     }
 
     nonisolated func collection(_ page: Page, cursor: String? = nil) async throws -> Collection {
@@ -795,9 +882,9 @@ extension WorkspaceClient {
             return Collection(rows: list.skills.map { Row(id: $0.name, title: $0.name, body: $0.description, path: nil, enabled: $0.enabled, learned: $0.learned != nil) })
         case .library, .documents, .images, .videos, .podcasts, .system:
             let list: Listing = try await get(page == .library ? "spaces" + query : "library" + query + "&category=" + page.rawValue)
-            guard let items = page == .library ? list.spaces : list.items else { throw Issue.incompatible }
-            return Collection(rows: items.map { $0.row(in: page) }, cursor: list.nextCursor)
-        case .settings, .computer: throw Issue.incompatible
+            guard let rows = page == .library ? list.spaces?.map(\.row) : list.items?.map({ $0.row(in: page) }) else { throw Issue.incompatible }
+            return Collection(rows: rows, cursor: list.nextCursor)
+        case .computer, .activity, .todos: throw Issue.incompatible
         }
     }
 
@@ -840,7 +927,8 @@ extension WorkspaceClient {
             let uses: Int?
         }
         let name, description, source: String
-        let enabled, deletable, builtIn: Bool
+        fileprivate(set) var enabled: Bool
+        let deletable, builtIn: Bool
         let useRevision, removalRevision: String?
         let learned: Learned?
         let lastUsedAt: Double?
@@ -858,18 +946,19 @@ extension WorkspaceClient {
             let items: [SkillListing]
         }
         let checkedUse: Bool
-        let skills: [SkillListing]
+        private(set) var skills: [SkillListing]
+        var fromChats: Bool { skills.contains { $0.learned?.from == "chats" } }
 
-        func groups(matching query: String) -> [Group] {
-            let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rows = skills.filter { skill in
-                needle.isEmpty || [skill.title, skill.name, skill.description, skill.learned?.site ?? ""]
-                    .contains { $0.localizedCaseInsensitiveContains(needle) }
-            }
-            let sections = Dictionary(grouping: rows) { item in item.learned == nil ? item.source : "learned" }
+        mutating func turn(_ name: String, on: Bool) {
+            guard let index = skills.firstIndex(where: { $0.name == name }) else { return }
+            skills[index].enabled = on
+        }
+
+        var groups: [Group] {
+            let sections = Dictionary(grouping: skills) { item in item.learned == nil ? item.source : "learned" }
             let sources = sections.keys.filter { !["learned", "profile", "system"].contains($0) }.sorted()
             return (["learned", "profile"] + sources + ["system"]).compactMap { key in
-                guard sections[key] != nil || key == "profile" && needle.isEmpty else { return nil }
+                guard sections[key] != nil || key == "profile" else { return nil }
                 return Group(id: key, items: (sections[key] ?? []).sorted { $0.name.localizedCompare($1.name) == .orderedAscending })
             }
         }

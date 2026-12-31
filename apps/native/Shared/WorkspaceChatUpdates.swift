@@ -5,10 +5,7 @@ struct WorkspaceUnreadCount: View {
     let count: Int
 
     var body: some View {
-        Text(verbatim: count.formatted())
-            .font(.caption.weight(.semibold)).monospacedDigit().fixedSize()
-            .padding(.horizontal, 8).padding(.vertical, 4).frame(minWidth: 24)
-            .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule())
+        Text(verbatim: count.formatted()).pageText(11, 20).monospacedDigit().fixedSize().foregroundStyle(Theme.workspaceAccent)
             .accessibilityLabel(ui("Unread updates: \(count.formatted())"))
     }
 }

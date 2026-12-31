@@ -8,8 +8,8 @@ import WebKit
 struct CommandCard {
     struct Input: Decodable {
         let origin: URL
-        let cookie, latestRelease, command: String
-        let first, chat: Int
+        let cookie, command: String
+        let chat: Int
         let shots: String?
     }
 
@@ -20,6 +20,7 @@ struct CommandCard {
     }
 
     static func main() async {
+        Quiet.begin()
         do {
             try await run(JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile()))
             print("done")
@@ -52,6 +53,8 @@ struct CommandCard {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.setContentSize(size)
             let content = NSHostingView(rootView: view.environment(app).environment(\.scenePhase, .active).tint(Theme.accent))
+            // The window keeps the size it was given; the view alone would have it as high as its words are where there is no width.
+            content.sizingOptions = []
             window.contentView = content
             return content
         }
@@ -80,16 +83,8 @@ struct CommandCard {
             }
         }
         _ = mount(RootView(), in: window, size: NSSize(width: 1200, height: 820))
-        try await until { app.webView?.url?.host == input.origin.host && app.webView?.isLoading == false }
-        guard let page = app.webView, let link = URL(string: "#/c/\(input.first)", relativeTo: host.home)?.absoluteURL else { throw Failure(line: #line) }
-        _ = try await page.callAsyncJavaScript("""
-            localStorage.setItem('ox.onboarded', '1'); localStorage.setItem('ox.whatsNew', release); localStorage.setItem('ox.fullCopy', 'no')
-            """, arguments: ["release": input.latestRelease], in: nil, contentWorld: .page)
-        // The welcome may stand on the page already, and then it rightly doesn't let go. Now that it has been seen, the page starts again.
-        _ = try? await page.evaluateJavaScript("window.before = true; location.hash = '#\(link.fragment ?? "")'; location.reload(); null")
-        try await until { (try? await page.evaluateJavaScript("!window.before && !!window.openoxReleaseWorkspace && !!document.querySelector('.message-part')")) as? Bool == true }
-        try await until { await app.chooseNativeMain(true); return app.usesNativeMain }
-        try await until { app.webView == nil && app.mainWorkspace?.index != nil && app.mainWorkspace?.loading == false }
+        try await until { app.mainWorkspace?.index != nil && app.mainWorkspace?.loading == false }
+        guard app.usesNativeMain, app.webView == nil else { throw Failure(line: #line) }
         guard let session = app.mainWorkspace else { throw Failure(line: #line) }
         // The page lets the Mac's own views take over only while nothing waits for an answer, so the request that asks comes after that.
         try Data().write(to: work.appending(path: "ready"))
@@ -109,16 +104,17 @@ struct CommandCard {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Color.workspaceBackground)
                 .workspaceLanguage(ui), in: aside, size: NSSize(width: 360, height: 420), dark: dark)
             try await until { card.layoutSubtreeIfNeeded(); return height > 150 }
-            try await capture(card, "native-card-\(name)")
-            let closed = height
+            // A request keeps what was opened in it, also where its card is drawn anew: the second one begins open, and a press folds it.
+            let shown = height
+            try await capture(card, "native-card-\(name)\(dark ? "-open" : "")")
             // The fold stands between what follows from it and the note above the buttons.
-            for y in stride(from: CGFloat(90), to: closed - 70, by: 8) where height == closed {
+            for y in stride(from: CGFloat(90), to: shown - 70, by: 8) where height == shown {
                 try await click(50, fromTop: y)
                 card.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(80))
             }
-            try await until { card.layoutSubtreeIfNeeded(); return height > closed + 20 }
-            try await capture(card, "native-card-\(name)-open")
+            try await until { card.layoutSubtreeIfNeeded(); return dark ? height < shown - 20 : height > shown + 20 }
+            try await capture(card, "native-card-\(name)\(dark ? "" : "-open")")
         }
         try check(session.chat?.pendingPrompt?.id == prompt.id)
         await session.respond(to: chat, option: "Approve", review: nil)
@@ -132,7 +128,7 @@ struct CommandCard {
             guard let note = session.chat?.blocks.last?.note else { throw Failure(line: #line) }
             try check(note.updateText(ui) == (dark ? "这台 Mac 只剩 8% 的空间了。" : "Only 8% of this Mac's space is free."))
             try check(note.press(ui) == (dark ? "清掉 OpenOx 的旧测试数据，可空出 90 MB" : "Clear OpenOx's old test data (90 MB)"))
-            let line = mount(WorkspaceUpdate(note: note, session: session).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            let line = mount(WorkspaceNote(note: note, session: session, latest: true).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Color.workspaceBackground).workspaceLanguage(ui), in: aside, size: NSSize(width: 360, height: 150), dark: dark)
             try await capture(line, "native-health-\(name)")
         }
@@ -140,14 +136,14 @@ struct CommandCard {
         try await until { session.chat?.blocks.last?.note?.busy == true }
         guard let under = session.chat?.blocks.last?.note else { throw Failure(line: #line) }
         try check(under.press(WorkspaceStrings(language: .chinese)) == "正在清理…" && under.press(WorkspaceStrings(language: .en)) == "Clearing…")
-        try await capture(mount(WorkspaceUpdate(note: under, session: session).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        try await capture(mount(WorkspaceNote(note: under, session: session, latest: true).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color.workspaceBackground).workspaceLanguage(WorkspaceStrings(language: .chinese)), in: aside, size: NSSize(width: 360, height: 150), dark: true), "native-health-clearing")
         try Data().write(to: work.appending(path: "clearing"))
         try await until { session.chat?.blocks.last?.note?.reason == "cleared" }
         guard let note = session.chat?.blocks.last?.note else { throw Failure(line: #line) }
         try check(note.press(.system) == nil && note.updateText(WorkspaceStrings(language: .chinese))?.hasPrefix("已清掉 OpenOx 的旧文件，空出 90 MB") == true)
         try check(session.chat?.blocks.contains { $0.note?.button != nil } == false)
-        try await capture(mount(WorkspaceUpdate(note: note, session: session).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        try await capture(mount(WorkspaceNote(note: note, session: session, latest: true).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color.workspaceBackground).workspaceLanguage(WorkspaceStrings(language: .chinese)), in: aside, size: NSSize(width: 360, height: 110), dark: true), "native-health-cleared")
         window.contentView = nil
         aside.contentView = nil

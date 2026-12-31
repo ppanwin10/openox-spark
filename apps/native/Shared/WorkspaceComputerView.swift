@@ -55,81 +55,25 @@ struct WorkspaceChatScreenButton: View {
 }
 #endif
 
-struct WorkspaceComputerView: View {
-    @Environment(\.workspaceStrings) private var ui
-    let client: WorkspaceClient
-    let session: WorkspaceSession
-    @State private var status: WorkspaceScreenClient.Status?
-    @State private var problem: String?
-    @State private var watching = false
-    @State private var reload = 0
-    @Environment(\.scenePhase) private var phase
-
-    var body: some View {
-        Form {
-            Section(session.host.name) {
-                if let status {
-                    if status.canWatch && session.host.kind == .remote {
-                        Button { watching = true } label: {
-                            Label(ui("Watch screen"), systemImage: "display").frame(minHeight: 44)
-                        }
-                        .accessibilityIdentifier("workspace.screen-watch")
-                    }
-                    LabeledContent(ui("Remote control"), value: status.enabled ? ui("On") : ui("Off"))
-                    LabeledContent(ui("Screen sharing"), value: status.bridge && status.screen ? ui("Available") : ui("Not available"))
-                    LabeledContent(ui("Keyboard and pointer"), value: status.bridge && status.accessibility ? ui("Available") : ui("Not available"))
-                    if status.local {
-                        Text(ui("Watch and control this Mac from a paired device."))
-                    } else if status.sessions.contains(where: \.you) {
-                        Text(ui("Close the current viewer on this device first."))
-                    } else if status.boundViewer != true {
-                        Text(ui("Use the full workspace to view this computer."))
-                    } else if status.locked && status.unlock != true {
-                        Text(ui("Screen sharing is paused while this Mac is locked."))
-                    }
-                } else if let problem { Text(verbatim: problem).textSelection(.enabled) }
-                else { ProgressView() }
-            }
-            Section {
-                Button(ui("Refresh")) { reload += 1 }.accessibilityIdentifier("workspace.screen-refresh")
-                Button(ui("Open full workspace")) { session.openFull("computer") }
-                    .accessibilityIdentifier("workspace.screen-full")
-            }
-        }
-        .formStyle(.grouped)
-        .task(id: "\(reload):\(session.computerRevision):\(phase == .active):\(watching)") {
-            guard phase == .active, !watching, session.uses(client) else { return }
-            status = nil
-            problem = nil
-            do {
-                let state = try await client.screen.status()
-                guard !Task.isCancelled, session.uses(client) else { return }
-                status = state
-            } catch { if !Task.isCancelled { problem = ui.error(error) } }
-        }
-        .workspaceScreen(isPresented: $watching, client: client, session: session)
-    }
-}
-
 extension View {
-    func workspaceScreen(isPresented: Binding<Bool>, client: WorkspaceClient, session: WorkspaceSession) -> some View {
+    func workspaceScreen(isPresented: Binding<Bool>, client: WorkspaceClient, session: WorkspaceSession, sharing watch: ScreenWatch? = nil) -> some View {
         #if os(iOS)
         fullScreenCover(isPresented: isPresented) {
-            WorkspaceScreenViewer(client: client, session: session)
+            WorkspaceScreenViewer(client: client, session: session, sharing: watch)
                 .statusBarHidden().persistentSystemOverlays(.hidden)
                 .onAppear { AppModel.shared.nativeViewer = true }
                 .onDisappear { AppModel.shared.nativeViewer = false }
         }
         #else
         sheet(isPresented: isPresented) {
-            WorkspaceScreenViewer(client: client, session: session).frame(width: 900, height: 600)
+            WorkspaceScreenViewer(client: client, session: session, sharing: watch).frame(width: 900, height: 600)
         }
         #endif
     }
 }
 
 @Observable
-private final class ScreenWatch {
+final class ScreenWatch {
     private var ui: WorkspaceStrings { session.ui }
     typealias Input = WorkspaceScreenClient.Input
     enum State { case watching, dismissed, ended }
@@ -145,6 +89,8 @@ private final class ScreenWatch {
             }
         }
     }
+    private(set) var pictures: [Int: WorkspaceScreenClient.Frame] = [:]
+    private(set) var ending: WorkspaceScreenClient.Ending?
     private var stamp: String?
     private(set) var mark: WorkspaceScreenClient.Mark?
     private var guideRevision = 0
@@ -174,6 +120,7 @@ private final class ScreenWatch {
     }
     private var pending: [Input] = []
     private var sender: Task<Void, Never>?
+    private var stream: Task<Void, Never>?
     private var attempted: String?
     private var generation = 0
 
@@ -182,7 +129,14 @@ private final class ScreenWatch {
         self.session = session
     }
 
-    func watch() async {
+    func start() {
+        guard watching, stream == nil else { return }
+        stream = Task { await watch() }
+    }
+
+    func finished() async { await stream?.value }
+
+    private func watch() async {
         guard watching, session.uses(client) else { close(); return }
         #if os(iOS)
         let phone = true
@@ -205,19 +159,23 @@ private final class ScreenWatch {
                         changing = false
                     }
                     if status?.locked != update.locked || status?.displays != update.displays ||
-                        (status?.viewer != update.viewer && update.watchTalk != nil) { frame = nil }
+                        (status?.viewer != update.viewer && update.watchTalk != nil) { frame = nil; pictures = [:] }
                     if !update.displays.contains(where: { $0.id == self.display }) {
                         display = (update.displays.first(where: \.main) ?? update.displays.first)?.id
                     }
                     if status?.guideTarget != update.guideTarget { clearMark() }
                     status = update
                 case .frame(let picture):
-                    if status != nil, display == picture.display { frame = picture }
+                    guard status != nil else { break }
+                    if let id = picture.display { pictures[id] = picture }
+                    if display == picture.display { frame = picture }
                 case .handBack:
                     clearMark()
                     clearInput()
                     changing = true
-                case .end: close()
+                case .end(let reason):
+                    ending = reason
+                    close()
                 }
                 return watching
             }
@@ -246,7 +204,7 @@ private final class ScreenWatch {
     func select(_ id: Int) {
         guard !changing, status?.displays.contains(where: { $0.id == id }) == true, id != display else { return }
         if controlling { toggleControl() }
-        frame = nil
+        frame = pictures[id]
         display = id
     }
 
@@ -431,13 +389,21 @@ private final class ScreenWatch {
         lastTap.removeAll()
     }
 
+    func release() {
+        if controlling { toggleControl() }
+        else if changing { close() }
+        else { clearMark(); clearInput() }
+    }
+
     func close(dismissing: Bool = false) {
         guard watching || dismissing else { return }
         state = dismissing ? .dismissed : .ended
         clearMark()
         clearInput()
         frame = nil
+        pictures = [:]
         status = nil
+        stream?.cancel()
     }
 }
 
@@ -474,6 +440,7 @@ private struct WatchedPicture: View {
 private struct WorkspaceScreenViewer: View {
     @Environment(\.workspaceStrings) private var ui
     @State private var watch: ScreenWatch
+    private let shared: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     #if os(iOS)
@@ -491,8 +458,9 @@ private struct WorkspaceScreenViewer: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    init(client: WorkspaceClient, session: WorkspaceSession) {
-        _watch = State(initialValue: ScreenWatch(client, session: session))
+    init(client: WorkspaceClient, session: WorkspaceSession, sharing watch: ScreenWatch?) {
+        _watch = State(initialValue: watch ?? ScreenWatch(client, session: session))
+        shared = watch != nil
     }
 
     var body: some View {
@@ -547,8 +515,8 @@ private struct WorkspaceScreenViewer: View {
         .onChange(of: watch.display) { _, _ in zoom = 1 }
         .onChange(of: watch.status?.viewer) { _, _ in showActions = false }
         .onChange(of: showActions) { _, open in if open { watch.finishSwitch(); watch.clearMark() } }
-        .task(id: watch.watching) { if watch.watching && phase == .active { await watch.watch() } }
-        .onDisappear { watch.close() }
+        .task(id: watch.watching) { if watch.watching && phase == .active { watch.start() } }
+        .onDisappear { if !shared { watch.close() } }
         .interactiveDismissDisabled()
         .sheet(item: $talk) { target in
             WorkspaceVoiceView(mode: .talk, session: watch.session, watch: .init(target: target, current: {
@@ -577,7 +545,7 @@ private struct WorkspaceScreenViewer: View {
     }
 
     private func finish() {
-        watch.close(dismissing: true)
+        if shared { watch.release() } else { watch.close(dismissing: true) }
         dismiss()
     }
 

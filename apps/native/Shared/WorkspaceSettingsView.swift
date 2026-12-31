@@ -1,1196 +1,931 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
-extension Theme {
-    #if os(macOS)
-    static let settingsBackground = Color(light: 0xFCFCFC, dark: 0x28292B)
-    #else
-    static let settingsBackground = Color(light: 0xF7F7F7, dark: 0x272829)
-    #endif
-    static let settingsCard = Color(light: 0xEAEAEA, dark: 0x424345)
-    static let settingsRule = Color(light: 0xD5D5D5, dark: 0x555758)
-    static var settingsDivider: some View {
-        settingsRule.frame(height: 1).padding(.horizontal, 18).accessibilityHidden(true)
-    }
-}
+/// Decision 0313: the places of the Settings, by the page's own addresses (apps/linux/web/settings.ts).
+enum SettingsPlace: String {
+    case general, browser, services, secrets, permissions, security, data, voice, help, legal
+    case models, connections, profile, repositories, about, websearch, shopping, voiceinput
 
-struct WorkspaceSettingsCard<Content: View>: View {
-    var verticalInset: CGFloat = 0
-    @ViewBuilder var content: () -> Content
+    static let tabs: [Self] = [.general, .browser, .services, .secrets, .permissions, .security, .data, .voice, .help, .legal]
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0, content: content)
-            .padding(.vertical, verticalInset)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 16))
-    }
-}
-
-private struct WorkspaceSettingLabel: View {
-    let title: String
-    var value: String?
-    let symbol: String
-    var symbolSize: CGFloat = 12
-    var leadingIcon: String?
-    var detail: String?
-    @ScaledMetric(relativeTo: .caption) private var caption: CGFloat = 12
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        HStack(spacing: 12) {
-            if let leadingIcon, !typeSize.isAccessibilitySize {
-                Image(systemName: leadingIcon).font(.system(size: 16)).frame(width: 18)
-                    .foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
-            }
-            let stacked = typeSize >= .xxLarge
-            let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
-            layout {
-                if let detail {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
-                        Text(verbatim: detail).font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                } else { Text(verbatim: title).layoutPriority(1) }
-                if !stacked { Spacer(minLength: 0) }
-                if let value, !value.isEmpty { Text(verbatim: value).foregroundStyle(Theme.workspaceSecondary) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: symbol).font(.system(size: symbolSize, weight: .medium))
-                .foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
-        }
-        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 12).padding(.horizontal, 18).frame(minHeight: 56).contentShape(Rectangle())
-    }
-}
-
-struct WorkspaceSettingLink: View {
-    @Environment(\.workspaceStrings) private var ui
-    let title: String
-    let id: String
-    var value: String?
-    var external = false
-    var leadingIcon: String?
-    var detail: String?
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            WorkspaceSettingLabel(title: title, value: value, symbol: external ? "arrow.up.forward" : "chevron.right",
-                                  leadingIcon: leadingIcon, detail: detail)
-        }
-        .buttonStyle(WorkspacePress())
-        .accessibilityHint(external ? ui("Open full workspace") : "")
-        .accessibilityIdentifier("workspace.\(id)")
-    }
-}
-
-struct WorkspaceSettingsHeader: View {
-    @Environment(\.workspaceStrings) private var ui
-    let title: String
-    var wide = false
-    var list = false
-    var back: (() -> Void)?
-    var closeID = "settings-close"
-    var targetSize: CGFloat = 44
-    let close: () -> Void
-    @ScaledMetric(relativeTo: .headline) private var heading: CGFloat = 18
-
-    var body: some View {
-        HStack(spacing: 4) {
-            if let back {
-                button(ui("Back"), icon: "chevron.left", id: "settings-back", action: back)
-            } else if !wide && !list { Color.clear.frame(width: targetSize, height: targetSize).accessibilityHidden(true) }
-            Text(verbatim: title).font(.system(size: min(heading, 26), weight: .semibold))
-                .multilineTextAlignment(wide || list ? .leading : .center)
-                .frame(maxWidth: .infinity, alignment: wide || list ? .leading : .center)
-                .accessibilityAddTraits(.isHeader)
-            button(ui("Close"), icon: "xmark", id: closeID, action: close)
-                .keyboardShortcut(.cancelAction)
-        }
-        .padding(.leading, list ? 12 : wide && back == nil ? 24 : 8).padding(.trailing, list ? 12 : 8)
-        .frame(minHeight: 60).padding(.top, wide ? 0 : 12)
-    }
-
-    private func button(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: 15, weight: .medium))
-                .frame(width: wide ? 28 : 44, height: wide ? 28 : 44)
-                .background(list ? Color.clear : Theme.settingsCard, in: Circle())
-                .frame(width: targetSize, height: targetSize).contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspacePress()).accessibilityLabel(title).help(title).accessibilityIdentifier("workspace.\(id)")
-    }
-}
-
-private extension WorkspaceClient.SettingsSection {
-    var symbol: String {
+    var tab: Self {
         switch self {
-        case .general: "gearshape"
+        case .websearch, .shopping: .browser
+        case .voiceinput: .voice
+        case .models, .connections, .profile, .repositories, .about: .general
+        default: self
+        }
+    }
+
+    var glyph: String {
+        switch self {
         case .browser: "globe"
-        case .services: "square.grid.2x2"
-        case .secrets: "lock.shield"
-        case .permissions: "hand.raised"
-        case .security: "laptopcomputer.and.iphone"
+        case .services: "grid"
+        case .secrets: "safe"
+        case .permissions: "hand"
+        case .security: "devices"
         case .data: "lock"
         case .voice: "phone"
-        case .help: "questionmark.circle"
-        case .legal: "checkmark.shield"
+        case .help: "help"
+        case .legal: "shieldCheck"
+        default: "gear"
         }
     }
+
+    func title(_ ui: WorkspaceStrings) -> String {
+        switch self {
+        case .general: ui["settingsGeneral"]
+        case .browser: ui["browserPill"]
+        case .services: ui["museConnectors"]
+        case .secrets: ui["museSecureStore"]
+        case .permissions: ui["permissions"]
+        case .security: ui["devices"]
+        case .data: ui["museDataControls"]
+        case .voice: ui["museVoiceAvatar"]
+        case .help: ui["museHelpSupport"]
+        case .legal: ui["museLegalInfo"]
+        case .models: ui["models"]
+        case .connections: ui["hostConnections"]
+        case .profile: ui["settingsProfile"]
+        case .repositories: ui["repositories"]
+        case .about: ui["settingsAbout"]
+        case .websearch: ui["museSearch"]
+        case .shopping: ui["shopStores"]
+        case .voiceinput: ui["voiceInput"]
+        }
+    }
+}
+
+/// What the Settings keep while the window is open, as the page keeps it for its session: where they open, what the Host last said, and requests
+/// whose end isn't known. Never what someone wrote.
+@MainActor @Observable
+final class SettingsMemory {
+    /// Where they were last asked to open, and how often that was: the same address again is a new opening.
+    private(set) var address = "settings"
+    private(set) var openings = 0
+    func open(_ address: String) { self.address = address; openings += 1 }
+    @ObservationIgnored var state: SettingsState?
+    @ObservationIgnored var leaving = false
+    @ObservationIgnored var requests: [String: [String: String]] = [:]
+    /// How often the Host said that something of this kind changed.
+    private(set) var heard: [String: Int] = [:]
+    func hear(_ kind: String) { heard[kind, default: 0] += 1 }
+}
+
+/// The open Settings: where they are, what the Host says, and what is on its way.
+@MainActor @Observable
+final class SettingsDesk {
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    let stage = SettingsStage()
+    private(set) var state: SettingsState?
+    private(set) var trouble: (any Error)?
+    private(set) var place: SettingsPlace?
+    /// What the address asked for, once.
+    private(set) var asked: [String: String] = [:]
+    private(set) var visit = 0
+    private(set) var pending = 0
+    /// Set by a page that can't be left yet.
+    @ObservationIgnored var held: () -> Bool = { false }
+
+    init(client: WorkspaceClient, session: WorkspaceSession) {
+        self.client = client
+        self.session = session
+        state = session.settings.state?.profile.id == client.connection ? session.settings.state : nil
+        go(to: session.settings.address)
+        stage.close = { [weak self] in self?.close() }
+    }
+
+    var ui: WorkspaceStrings { session.ui }
+    /// Nobody between here and the Host can read what is sent. Passwords and keys go no other way.
+    var sealed: Bool { session.host.origin.scheme == "https" || HostAddress.isLoopback(session.host.origin) }
+    func heard(_ kind: String) -> Int { session.settings.heard[kind] ?? 0 }
+    var current: Bool { session.uses(client) && session.settingsPresented }
+    var idle: Bool { pending == 0 && !session.saving && !session.sending && !held() }
+
+    func has(_ feature: String) -> Bool { state?.has(feature) == true }
+
+    func load() async {
+        do { apply(try await client.settingsState()); trouble = nil }
+        catch { if !Task.isCancelled, current { trouble = error } }
+    }
+
+    func apply(_ next: SettingsState) {
+        state = next
+        session.settings.state = next
+        session.settingsChanged(next)
+    }
+
+    /// Counts what is on its way, so that nothing leaves before its answer.
+    func keep<Answer>(_ work: () async throws -> Answer) async rethrows -> Answer {
+        pending += 1
+        defer { pending -= 1 }
+        return try await work()
+    }
+
+    /// Sends a change of the Settings themselves and shows what the Host then says. False, and said, where it didn't go through.
+    @discardableResult
+    func change(_ method: String, _ path: String, _ body: SettingsPayload = [:]) async -> Bool {
+        do {
+            let next = try await keep { try await client.changeSettings(method, path, body) }
+            guard current else { return false }
+            apply(next)
+            return true
+        } catch {
+            if current { stage.fail(error, ui) }
+            return false
+        }
+    }
+
+    func go(_ next: SettingsPlace?, asked: [String: String] = [:]) {
+        guard pending == 0, !held() else { return }
+        self.asked = asked
+        place = next
+        visit += 1
+        stage.closeMenu()
+    }
+
+    func go(to address: String) {
+        let parts = address.split(separator: "?", maxSplits: 1), path = parts[0].split(separator: "/").map(String.init)
+        var asked: [String: String] = [:]
+        if parts.count == 2 {
+            for item in URLComponents(string: "?" + parts[1])?.queryItems ?? [] { asked[item.name] = item.value ?? "" }
+        }
+        if path.count > 2 { asked["path"] = path.dropFirst(2).joined(separator: "/") }
+        go(path.count > 1 ? SettingsPlace(rawValue: path[1]) : nil, asked: asked)
+    }
+
+    func take(_ name: String) -> String? { asked.removeValue(forKey: name) }
+
+    func close() {
+        guard idle else { return }
+        stage.clear()
+        session.settingsPresented = false
+    }
+
+    // MARK: Files and pages of the Host
+
+    private(set) var picking: (types: [UTType], done: (URL?) -> Void)?
+    private(set) var saving: (file: SettingsFile, name: String, done: (Bool) -> Void)?
+    /// A page of the Host's own browser, shown above the Settings.
+    var viewing: WorkspaceClient.BrowserTask?
+
+    func pick(_ types: [UTType]) async -> URL? {
+        guard picking == nil else { return nil }
+        return await withCheckedContinuation { done in picking = (types, { done.resume(returning: $0) }) }
+    }
+    func picked(_ url: URL?) { let done = picking?.done; picking = nil; done?(url) }
+
+    /// Asks where to keep a file. False where it was left.
+    @discardableResult func save(_ data: Data, name: String) async -> Bool {
+        guard saving == nil else { return false }
+        return await withCheckedContinuation { done in saving = (SettingsFile(data: data), name, { done.resume(returning: $0) }) }
+    }
+    func saved(_ kept: Bool) { let done = saving?.done; saving = nil; done?(kept) }
+
+    func view(_ page: UUID, for name: String) { viewing = .signIn(page, for: name) }
+
+    /// Closes the Settings and goes to another page of the workspace.
+    func leave(to path: String) {
+        guard idle else { return }
+        close()
+        session.navigate(path)
+    }
+}
+
+nonisolated struct SettingsFile: FileDocument {
+    static let readableContentTypes: [UTType] = [.data]
+    let data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
 
 struct WorkspaceSettingsView: View {
-    @Environment(\.workspaceStrings) private var ui
-    private typealias Section = WorkspaceClient.SettingsSection
-    private enum Pane: Hashable {
-        case general, language, voice, input, reading, services, store
-        case access(WorkspaceAccessView.Page)
-        case browser(WorkspaceBrowserSettings.Page)
-        case data(WorkspaceDataSettings.Page)
-        case setup(WorkspaceSetupSettings.Page)
-        case reference(Section, URL)
-
-        var section: Section {
-            switch self {
-            case .general, .language, .setup: .general
-            case .browser: .browser
-            case .services: .services
-            case .store: .secrets
-            case .access(.permissions): .permissions
-            case .access(.devices): .security
-            case .data: .data
-            case .voice, .input, .reading: .voice
-            case .reference(let section, _): section
-            }
-        }
-
-        var parent: Pane? {
-            switch self {
-            case .language, .setup: .general
-            case .browser(.search), .browser(.shopping): .browser(.overview)
-            case .data(.privacy), .data(.archived): .data(.overview)
-            case .input, .reading: .voice
-            case .general, .browser(.overview), .services, .store, .access, .data(.overview), .voice, .reference: nil
-            }
-        }
-
-        func title(_ ui: WorkspaceStrings) -> String {
-            switch self {
-            case .input: ui("Voice input")
-            case .reading: ui("Voice")
-            case .language: ui("Language")
-            case .browser(.search): ui("Search")
-            case .browser(.shopping): ui("Shopping stores")
-            case .store: ui("Secure credentials store")
-            case .data(.privacy): ui("How your content is used")
-            case .data(.archived): ui("Archived chats")
-            case .setup(let page): page.title(ui)
-            case .general, .browser(.overview), .services, .access, .data(.overview), .voice, .reference: section.title(ui)
-            }
-        }
-    }
-
     let client: WorkspaceClient
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
-    @State private var pane: Pane?
-    @State private var choosingModel = false
-    @State private var notifying = false
-    @State private var routineEditor: WorkspaceClient.Routine?
-    @State private var connectorCategory: WorkspaceClient.Connector.Category?
-    @State private var access: WorkspaceAccessView.Page?
-    #if os(macOS)
-    @State private var help: WorkspaceRailHelp?
-    #else
-    @State private var reporting = false
-    #endif
-    @State private var readingHelp = true
-    @State private var saving = false
-    @State private var voiceName: String?
-    @State private var readingName: String?
-    @State private var hover: Section?
-    @FocusState private var focused: Section?
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var rowSize: CGFloat = 14
-    @ScaledMetric(relativeTo: .body) private var compactSize: CGFloat = 16
-    @ScaledMetric(relativeTo: .footnote) private var caption: CGFloat = 12
+    @State private var desk: SettingsDesk
 
-    private var busy: Bool { saving || session.saving || session.sending }
-    private var current: Bool { session.uses(client) && session.settingsPresented && session.index?.settingsSections.isEmpty == false }
-    private var offersSignOut: Bool { index.signOutReview && AppModel.nativeHostSwitch && client.matchesAccessHost(session.host) }
+    init(client: WorkspaceClient, session: WorkspaceSession, index: WorkspaceClient.Index) {
+        self.client = client
+        self.session = session
+        self.index = index
+        _desk = State(initialValue: SettingsDesk(client: client, session: session))
+    }
+
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Group {
             #if os(macOS)
             GeometryReader { bounds in
+                let wide = bounds.size.width >= 900
                 ZStack {
-                    Button(action: close) {
-                        Color.black.opacity(scheme == .dark ? 0.4 : 0.1).ignoresSafeArea().contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).accessibilityHidden(true).disabled(busy)
-                    layout(wide: bounds.size.width >= 900 && !typeSize.isAccessibilitySize,
-                           shortcuts: index.desktopShell && bounds.size.width >= 768)
-                        .frame(width: min(800, max(1, bounds.size.width - 32)), height: min(600, max(1, bounds.size.height - 40)))
-                        .background(Theme.settingsBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 32, style: .circular))
+                    Color.black.opacity(scheme == .dark ? 0.4 : 0.1).contentShape(Rectangle()).onTapGesture { desk.close() }.accessibilityHidden(true)
+                    frame(wide: wide)
+                        .frame(width: wide ? 800 : bounds.size.width, height: wide ? min(600, max(1, bounds.size.height - 40)) : bounds.size.height)
+                        .clipShape(RoundedRectangle(cornerRadius: wide ? 32 : 0, style: .circular))
+                        .settingsCovered(!desk.stage.layers.isEmpty)
+                    SettingsLayers(stage: desk.stage)
                 }
+                .frame(width: bounds.size.width, height: bounds.size.height)
             }
+            .ignoresSafeArea()
             #else
-            layout(wide: false).presentationBackground(Theme.settingsBackground)
+            ZStack {
+                frame(wide: false).settingsCovered(!desk.stage.layers.isEmpty)
+                SettingsLayers(stage: desk.stage)
+            }
+            .presentationBackground(Theme.settingsBackground)
             #endif
         }
-        .font(.system(size: rowSize)).foregroundStyle(Theme.text)
+        .environment(desk).environment(desk.stage).environment(\.settingsAccent, session.palette)
+        // Any spacing of its own keeps brackets and quotes as wide among Chinese words as they are on the page.
+        .kerning(0.001)
+        .foregroundStyle(Theme.settingsText)
         .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
-        .accessibilityIdentifier("workspace.settings-panel").accessibilityAction(.escape, close)
-        .interactiveDismissDisabled(busy)
-        .onChange(of: pane) { _, value in if value != .services { connectorCategory = nil } }
-        .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
-        .sheet(isPresented: $notifying) { WorkspaceNotificationSettings(client: client, session: session) { notifying = false } }
-        .sheet(item: $routineEditor) { item in
-            WorkspaceRoutineEditor(item: item, client: client, session: session) { routineEditor = nil }
+        .accessibilityIdentifier("workspace.settings-panel").accessibilityAction(.escape) { desk.close() }
+        .interactiveDismissDisabled(!desk.idle)
+        .fileImporter(isPresented: Binding(get: { desk.picking != nil }, set: { if !$0 { desk.picked(nil) } }), allowedContentTypes: desk.picking?.types ?? [.data]) { desk.picked(try? $0.get()) }
+        .fileExporter(isPresented: Binding(get: { desk.saving != nil }, set: { if !$0 { desk.saved(false) } }), document: desk.saving?.file, contentType: .data, defaultFilename: desk.saving?.name) { desk.saved((try? $0.get()) != nil) }
+        .sheet(item: $desk.viewing) { page in
+            WorkspaceBrowserViewer(client: client, session: session, item: page, control: true)
+                #if os(macOS)
+                .frame(minWidth: 460, idealWidth: 860, maxWidth: 1180, minHeight: 380, idealHeight: 640, maxHeight: 860)
+                #endif
         }
-        .sheet(item: $access) { WorkspaceAccessView(page: $0, client: client, session: session) }
-        #if os(macOS)
-        .sheet(item: $help) { WorkspaceRailHelpView(item: $0) }
-        #else
-        .alert(ui("Report an issue"), isPresented: $reporting) {
-            Button(ui("OK"), role: .cancel) {}.accessibilityIdentifier("workspace.report-close")
-        } message: {
-            Text(ui("A support submission channel is not configured for this preview. Nothing will be sent."))
-        }
-        #endif
+        .task { await desk.load() }
+        // Asked for again while they are open, or before they were gone.
+        .onChange(of: session.settings.openings) { if desk.idle { desk.stage.clear(); desk.go(to: session.settings.address) } }
+        .onDisappear { desk.stage.clear() }
     }
 
-    private func close() {
-        if !busy { session.settingsPresented = false }
-    }
-
-    private func full(_ path: String) {
-        guard current, !busy else { return }
-        close()
-        session.openFull(path)
-    }
-
-    private func layout(wide: Bool, shortcuts: Bool = false) -> some View {
-        let page = pane ?? (wide ? .general : nil)
+    private func frame(wide: Bool) -> some View {
+        let place = desk.place ?? (wide ? .general : nil)
         return HStack(spacing: 0) {
-            if wide || page == nil {
-                navigation(wide: wide, page: page)
-                    .frame(width: wide ? 224 : nil)
-                    .disabled(busy)
-            }
-            if case .access(let destination) = page {
-                WorkspaceAccessView(page: destination, client: client, session: session,
-                                    panel: .init(wide: wide, saving: $saving, back: { pane = nil }, close: close, full: full))
-                    .id(destination)
-                    .disabled(busy)
-            } else if let page {
-                let category = page == .services ? connectorCategory : nil
-                VStack(spacing: 0) {
-                    WorkspaceSettingsHeader(title: category?.title(ui) ?? page.title(ui), wide: wide,
-                        back: category != nil || page.parent != nil || !wide ? {
-                            if category != nil { connectorCategory = nil } else { pane = page.parent }
-                        } : nil, close: close)
-                        .disabled(busy)
-                    if page == .services {
-                        WorkspaceConnectorSettings(client: client, session: session, category: $connectorCategory, wide: wide, full: full)
-                            .disabled(busy)
-                    } else if page == .input {
-                        WorkspaceVoiceOptions(client: client, session: session, saving: $saving, polished: true) {
-                            full("settings/voiceinput")
-                        }
-                    } else {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: page == .voice ? 24 : 20) {
-                                if case .reference(let section, let url) = page {
-                                    reference(section, url: url, shortcuts: shortcuts)
-                                } else if case .browser(let child) = page {
-                                    WorkspaceBrowserSettings(page: child, client: client, session: session, saving: $saving,
-                                                             show: { pane = .browser($0) }, full: full)
-                                } else if page == .store {
-                                    WorkspaceStoreSettings(client: client, session: session, full: full)
-                                } else if case .data(let child) = page {
-                                    WorkspaceDataSettings(page: child, client: client, session: session, saving: $saving,
-                                                          show: { pane = .data($0) }, full: full)
-                                } else if case .setup(let child) = page {
-                                    WorkspaceSetupSettings(page: child, client: client, session: session, full: full)
-                                } else if page == .language { language }
-                                else if page == .voice { voice }
-                                else if page == .reading {
-                                    if index.readingVoices {
-                                        WorkspaceReadingOptions(client: client, session: session, saving: $saving)
-                                    } else {
-                                        WorkspaceSettingLink(title: ui("Read aloud"), id: "settings-voices", external: true) {
-                                            full("settings/voice")
-                                        }
-                                    }
-                                }
-                                else { general(wide: wide) }
-                            }
-                            .padding(.horizontal, wide ? 24 : 20).padding(.bottom, 24)
-                        }
-                        .id(page)
-                        .disabled(busy)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if wide || place == nil { SettingsTabs(wide: wide, place: place) }
+            if let place {
+                SettingsRoot(place: place, index: index)
+                    .id(desk.visit).environment(\.settingsBack, wide && place.tab == place ? nil : { desk.go(place.tab == place ? nil : place.tab) })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.settingsBackground)
+        .overlay(alignment: .bottom) { SettingsSayings(stage: desk.stage).frame(maxWidth: 420).padding(16) }
+        .environment(\.settingsWide, wide)
     }
+}
 
-    private func accessPage(_ section: Section) -> WorkspaceAccessView.Page? {
-        AppModel.nativeAccessSettings && client.device != nil ? WorkspaceAccessView.Page(rawValue: section.path) : nil
-    }
+private struct SettingsBack: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+extension EnvironmentValues {
+    /// Where a page's own "Back" goes, if it has one.
+    var settingsBack: (() -> Void)? { get { self[SettingsBack.self] } set { self[SettingsBack.self] = newValue } }
+}
 
-    private func detail(_ section: Section) -> Pane? {
-        if index.accessPanels, let destination = accessPage(section) { return .access(destination) }
-        switch section {
-        case .general: return .general
-        case .browser where index.browserSettings: return .browser(.overview)
-        case .services where index.connectorSettings: return .services
-        case .secrets where index.storeSettings: return .store
-        case .data where index.dataSettings: return .data(.overview)
-        case .voice where index.voiceInput || index.readingVoices: return .voice
-        default:
-            guard AppModel.nativeSettingsSupport, let url = index.reference(for: section) else { return nil }
-            return .reference(section, url)
+/// One of the Settings' pages.
+private struct SettingsRoot: View {
+    let place: SettingsPlace
+    let index: WorkspaceClient.Index
+    @Environment(SettingsDesk.self) private var desk
+    @Environment(\.settingsBack) private var back
+    @Environment(\.workspaceStrings) private var ui
+
+    var body: some View {
+        switch place {
+        case .general: SettingsGeneral(index: index)
+        case .models: SettingsModels()
+        case .services: SettingsServices(index: index)
+        case .repositories: SettingsRepositories()
+        case .permissions: SettingsRulesPage()
+        case .browser: SettingsBrowser(index: index)
+        case .websearch: SettingsWebSearch()
+        case .shopping: SettingsShopping()
+        case .secrets: SettingsStore()
+        case .security: SettingsDevices()
+        case .data: SettingsData()
+        case .voice: SettingsVoice()
+        case .voiceinput: SettingsVoiceInput()
+        case .connections: SettingsConnections()
+        case .profile: SettingsProfile()
+        case .about: SettingsAbout()
+        case .help: SettingsHelp()
+        case .legal: SettingsLegal()
         }
     }
+}
 
-    private func choose(_ section: Section) {
-        guard current, !busy else { return }
-        if section == .services { connectorCategory = nil }
-        if let page = detail(section) { pane = page }
-        else if let page = accessPage(section) { access = page }
-        else { full(section.path) }
-    }
+// MARK: - The list at its side
 
-    private func navigation(wide: Bool, page: Pane?) -> some View {
+private struct SettingsTabs: View {
+    let wide: Bool
+    let place: SettingsPlace?
+    @Environment(SettingsDesk.self) private var desk
+    @Environment(\.workspaceStrings) private var ui
+    @State private var hovered: SettingsPlace?
+    @FocusState private var focused: SettingsPlace?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if wide {
-                Text(ui("Settings")).font(.system(size: 18, weight: .semibold))
-                    .padding(.leading, 24).frame(height: 60).accessibilityAddTraits(.isHeader)
-            } else {
-                WorkspaceSettingsHeader(title: ui("Settings"), list: true, close: close)
-                    .padding(.bottom, 6)
+            HStack {
+                Text(ui["settings"]).pageText(wide ? 17.5 : 17, 24, .semibold).frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+                if !wide {
+                    Button { desk.close() } label: { GlyphIcon("close", size: 20).frame(width: 44, height: 44).contentShape(Circle()) }
+                        .buttonStyle(WorkspacePress()).settingsShortcut(.cancelAction).accessibilityLabel(ui["close"]).accessibilityIdentifier("workspace.settings-close").padding(-8)
+                }
             }
+            .padding(.horizontal, 7).frame(minHeight: 28).padding(.bottom, 16)
             ScrollView {
-                VStack(spacing: wide ? 4 : 0) {
-                    ForEach(index.settingsSections) { section in
-                        let selected = page?.section == section
-                        let external = detail(section) == nil && accessPage(section) == nil
-                        Button { choose(section) } label: {
-                            HStack(spacing: wide ? 11 : 12) {
-                                Image(systemName: section.symbol).font(.system(size: 15))
-                                    .frame(width: 16).accessibilityHidden(true)
-                                Text(verbatim: section.title(ui)).multilineTextAlignment(.leading)
-                                    .font(.system(size: wide ? rowSize : compactSize))
-                                Spacer(minLength: 0)
-                                if external {
-                                    Image(systemName: "arrow.up.forward").font(.system(size: 12))
-                                        .foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
-                                }
-                            }
-                            .padding(.horizontal, wide ? 10 : 12).padding(.vertical, wide ? 4 : 10)
-                            .frame(minHeight: wide ? 32 : 48).contentShape(Rectangle())
-                            .overlay(alignment: .top) {
-                                if !wide, section != .general {
-                                    Theme.outline.frame(height: 1).padding(.leading, 48).allowsHitTesting(false)
-                                }
-                            }
-                            .background(selected ? Theme.settingsCard : hover == section ? Theme.settingsRule.opacity(0.45) : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 12))
-                            .overlay {
-                                if focused == section {
-                                    RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.workspaceAccent, lineWidth: 2)
-                                }
-                            }
+                VStack(spacing: wide ? 4 : 0) { ForEach(SettingsPlace.tabs, id: \.self, content: tab) }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            SettingsSignOut(wide: wide)
+        }
+        .padding(16).frame(width: wide ? 223 : nil).frame(maxHeight: .infinity)
+        .overlay(alignment: .trailing) { if wide { Theme.settingsRound.frame(width: 1).offset(x: 1).accessibilityHidden(true) } }
+        .padding(.trailing, wide ? 1 : 0)
+    }
+
+    private func tab(_ id: SettingsPlace) -> some View {
+        let chosen = place?.tab == id
+        return Button { desk.go(id) } label: { SettingsTabLabel(glyph: id.glyph, title: id.title(ui), wide: wide, chosen: chosen, hovered: hovered == id) }
+            .buttonStyle(WorkspacePress()).focused($focused, equals: id).focusEffectDisabled()
+            .overlay { if focused == id { RoundedRectangle(cornerRadius: 8, style: .circular).strokeBorder(Theme.link, lineWidth: 2) } }
+            .onHover { hovered = $0 ? id : hovered == id ? nil : hovered }
+            .accessibilityAddTraits(chosen ? .isSelected : []).accessibilityIdentifier("workspace.destination.settings/\(id.rawValue)")
+    }
+}
+
+private struct SettingsTabLabel: View {
+    let glyph, title: String
+    let wide: Bool
+    var chosen = false
+    let hovered: Bool
+    var body: some View {
+        HStack(spacing: 11) {
+            GlyphIcon(glyph, size: 16, line: 1.5)
+            Text(verbatim: title).pageText(wide ? 14 : 16, wide ? 20 : 22).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10).frame(height: wide ? 32 : 48)
+        .background(chosen ? Theme.settingsCard : hovered ? Theme.settingsHover : .clear, in: RoundedRectangle(cornerRadius: 8, style: .circular)).contentShape(Rectangle())
+    }
+}
+
+/// Ends this device's session at the Host, after asking; what the Host keeps stays. Where the answer didn't come, it only looks again.
+private struct SettingsSignOut: View {
+    let wide: Bool
+    @Environment(SettingsDesk.self) private var desk
+    @Environment(\.workspaceStrings) private var ui
+    @State private var said: (id: String, text: String)?
+    @State private var working = false
+    @State private var hovered = false
+
+    var body: some View {
+        let checking = desk.session.settings.leaving
+        VStack(alignment: .leading, spacing: 0) {
+            if let note = said ?? (checking ? ("signout-unknown", unknown) : nil) {
+                Text(verbatim: note.text).pageText(13, 18).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8).padding(.vertical, 10).accessibilityIdentifier("workspace.\(note.id)")
+            }
+            Button { Task { await leave() } } label: {
+                SettingsTabLabel(glyph: "logout", title: checking ? ui["feedCheckRun"] : ui["museLogOut"], wide: wide, hovered: hovered && !working).frame(minHeight: 44)
+            }
+            .buttonStyle(WorkspacePress()).disabled(working).opacity(working ? 0.4 : 1).onHover { hovered = $0 }
+            .accessibilityIdentifier(checking ? "workspace.signout-check" : "workspace.settings-logout")
+        }
+    }
+
+    private var unknown: String { ui["signOutUnknown"] }
+    private var held: (String, String) { ("signout-held", ui["signOutHeld"]) }
+    private var clear: Bool { desk.current && desk.idle && !desk.session.holdsSignOut }
+
+    private func leave() async {
+        guard !working else { return }
+        working = true
+        said = nil
+        defer { working = false }
+        let memory = desk.session.settings, client = desk.client
+        if !memory.leaving {
+            guard clear, let state = desk.state else { said = held; return }
+            let local = client.device == "local-host"
+            guard await desk.stage.ask(ui["signOutReviewTitle", ["host": state.host.id]],
+                                       local ? ui["signOutLocal"]
+                                           : ui["signOutPaired"],
+                                       confirm: ui["museLogOut"], danger: true) else { return }
+            guard clear else { said = held; return }
+            memory.leaving = true
+            do { try await desk.keep { try await client.signOut() } } catch { /* The session itself says how it ended. */ }
+        }
+        do {
+            let paired = try await client.stillPaired()
+            memory.leaving = false
+            if paired { said = ("signout-still-paired", ui["signOutPairedStill"]) } else { desk.session.signedOut() }
+        } catch { said = ("signout-unknown", unknown) }
+    }
+}
+
+// MARK: - General
+
+private struct SettingsGeneral: View {
+    let index: WorkspaceClient.Index
+    @Environment(SettingsDesk.self) private var desk
+    @Environment(\.settingsBack) private var back
+    @Environment(\.settingsWide) private var wide
+    @Environment(\.workspaceStrings) private var ui
+    @State private var routines: [WorkspaceClient.Routine]?
+    @State private var finishedLine: Bool?
+    @State private var minutes: Int?
+    @State private var read = false
+    @State private var failed = false
+    @State private var working: WorkspaceClient.Routine.Kind?
+    /// A change of a brief whose end isn't known.
+    @State private var unknown: [WorkspaceClient.Routine.Kind: String] = [:]
+    @State private var saving: String?
+
+    private var session: WorkspaceSession { desk.session }
+    private var client: WorkspaceClient { desk.client }
+
+    var body: some View {
+        SettingsPage(title: SettingsPlace.general.title(ui), back: back) {
+            if read || !index.routineSettings && !index.runLimits { content } else { SettingsPreview() }
+        }
+        .task { await refresh() }
+    }
+
+    @ViewBuilder private var content: some View {
+        let look = session.appearance
+        SettingsGroup(top: 0) {
+            SettingsRow(title: ui["language"]) {
+                SettingsChoice(label: ui["language"], options: WorkspaceAppearance.Language.allCases.map { .init(id: $0.rawValue, title: $0.title(ui)) },
+                               value: (look?.language ?? .auto).rawValue, id: "setting-language") { value in
+                    if let language = WorkspaceAppearance.Language(rawValue: value) { choose(.language(language)) }
+                }
+                .settingsDisabled(look?.offersLanguage != true)
+            }
+        }
+        SettingsGroup(title: ui["appearance"]) {
+            HStack(spacing: 12) {
+                SettingsWords(title: ui["museMode"])
+                HStack(spacing: 0) { ForEach(WorkspaceAppearance.Mode.allCases, id: \.self) { mode($0, chosen: (look?.mode ?? .system) == $0) } }
+                    .padding(2).background(Color(light: 0xD6D6D6, dark: 0x595B5E), in: Capsule(style: .circular))
+            }
+            .padding(.horizontal, 18).padding(.vertical, 10).frame(minHeight: 56).settingsLine()
+            colors(look?.accent ?? .auto).settingsLine()
+        }
+        .disabled(look == nil)
+        if let order = session.index?.order, let removed = order.removed {
+            let pages = WorkspaceClient.Order.removable.filter { order.all.contains($0) || removed.contains($0) }
+            if !pages.isEmpty {
+                SettingsGroup(title: ui["appTabsShown"]) {
+                    ForEach(pages, id: \.self) { key in
+                        SettingsToggle(title: WorkspaceDestination(key, in: index, ui: ui).title, on: !removed.contains(key),
+                                       id: "tab-shown-\(key)", accent: session.palette, off: session.saving || session.loading) { on in
+                            session.setTab(key, shown: on)
                         }
-                        .buttonStyle(WorkspacePress()).focused($focused, equals: section)
-                        .onHover { hover = $0 ? section : nil }
-                        .animation(reduced ? nil : .easeOut(duration: 0.1), value: hover == section)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityHint(external ? ui("Open full workspace") : "")
-                        .accessibilityIdentifier("workspace.destination.\(section.path)")
                     }
                 }
-                .background(wide ? Color.clear : Theme.surface, in: RoundedRectangle(cornerRadius: 24))
-                .padding(.horizontal, 16)
-                if typeSize.isAccessibilitySize { footer(wide: false).padding(.top, 20) }
-            }
-            if !typeSize.isAccessibilitySize { footer(wide: wide).padding(.top, 8) }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .trailing) {
-            if wide { Color(light: 0xE4E4E4, dark: 0x424345).frame(width: 1).accessibilityHidden(true) }
-        }
-    }
-
-    private func footer(wide: Bool) -> some View {
-        VStack(spacing: 0) {
-            if offersSignOut {
-                let held = session.holdsSignOut
-                let review = {
-                    if current, !busy, !session.holdsSignOut, session.index?.signOutReview == true, offersSignOut {
-                        full("settings?review=logout")
-                    }
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    if held {
-                        Text(ui("Finish drafts, uploads and pending checks before logging out."))
-                            .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
-                            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10)
-                            .accessibilityIdentifier("workspace.signout-held")
-                    }
-                    Button(action: review) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "rectangle.portrait.and.arrow.right").font(.system(size: 15)).accessibilityHidden(true)
-                            Text(ui("Review sign-out")).multilineTextAlignment(.leading)
-                                .font(.system(size: wide ? 13 : rowSize)).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            Image(systemName: "arrow.up.forward").font(.system(size: 12)).accessibilityHidden(true)
-                        }
-                        .padding(.horizontal, wide ? 10 : 12).padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, minHeight: wide ? 44 : 48, alignment: .leading)
-                        .background(wide ? Color.clear : Theme.surface, in: RoundedRectangle(cornerRadius: 12))
-                        .contentShape(Rectangle()).foregroundStyle(held ? Theme.workspaceSecondary : Theme.text)
-                    }
-                    .buttonStyle(WorkspacePress()).disabled(held).accessibilityIdentifier("workspace.review-signout")
-                    .accessibilityHint(ui("Open the full workspace to review logging out on this device."))
-                }
-                .padding(.horizontal, 16).padding(.bottom, wide ? 0 : 8)
-            }
-            fullWorkspace(wide: wide)
-        }
-    }
-
-    private func fullWorkspace(wide: Bool) -> some View {
-        Button { full("settings") } label: {
-            Label(ui("Open full workspace"), systemImage: "arrow.up.forward")
-                .font(.system(size: wide ? 13 : rowSize)).multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, wide ? 10 : 12)
-                .frame(maxWidth: .infinity, minHeight: wide ? (offersSignOut ? 44 : 36) : 48, alignment: .leading)
-                .background(wide ? Color.clear : Theme.surface, in: RoundedRectangle(cornerRadius: 12))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspacePress()).padding(.horizontal, 16).padding(.bottom, 14)
-        .accessibilityIdentifier("workspace.settings-full")
-    }
-
-    @ViewBuilder private func general(wide: Bool) -> some View {
-        if let notice = session.notice { Text(ui(notice)).font(.callout) }
-        WorkspaceAppearance.Controls(client: client, session: session, wide: wide, language: { pane = .language }) {
-            full("settings/general")
-        }
-        if let enabled = session.index?.automaticHelp {
-            WorkspaceSettingsCard {
-                Toggle(isOn: Binding(get: { session.index?.automaticHelp ?? enabled }, set: session.changeAutomaticHelp)) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(ui("Automatic help"))
-                        Text(enabled ? ui("Get relevant updates when something changes. Your reminders and schedules are separate.") :
-                                ui("Automatic suggestions are paused. Reminders and scheduled tasks still run."))
-                            .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                .toggleStyle(WorkspaceSwitch(accent: session.palette))
-                .padding(.horizontal, 18).padding(.vertical, 14).frame(minHeight: 56)
-                .disabled(readingHelp || session.loading).accessibilityIdentifier("workspace.automatic-help")
-            }
-            .task {
-                readingHelp = true
-                await session.refreshAutomaticHelp()
-                readingHelp = false
+                SettingsFootnote(ui["appTabsShownNote"])
+                if let problem = session.orderProblem { SettingsFootnote(ui(problem)) }
             }
         }
-        if let shown = session.index?.showActivity {
-            WorkspaceSettingsCard {
-                Toggle(isOn: Binding(get: { session.index?.showActivity ?? shown }, set: session.changeShowActivity)) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(ui("Show activity"))
-                        Text(ui("List the steps taken for each request in a chat. When this is off, a chat shows only the replies."))
-                            .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
+        if let shown = index.showActivity {
+            SettingsGroup {
+                SettingsToggle(title: ui["showActivity"], detail: ui["showActivityBody"],
+                               on: session.index?.showActivity ?? shown, id: "show-activity", accent: session.palette, off: saving == "show-activity") { on in
+                    Task { saving = "show-activity"; await desk.change("PUT", "settings/show-activity", ["enabled": .flag(on)]); saving = nil }
                 }
-                .toggleStyle(WorkspaceSwitch(accent: session.palette))
-                .padding(.horizontal, 18).padding(.vertical, 14).frame(minHeight: 56)
-                .disabled(session.loading || session.saving).accessibilityIdentifier("workspace.show-activity")
+            }
+        }
+        if let help = index.automaticHelp {
+            let on = session.index?.automaticHelp ?? help
+            SettingsGroup {
+                SettingsToggle(title: ui["automaticHelp"],
+                               detail: on ? ui["automaticHelpOn"]
+                                   : ui["automaticHelpOff"],
+                               on: on, id: "automatic-help", accent: session.palette, off: saving == "automatic-help") { next in
+                    Task { saving = "automatic-help"; await desk.change("PUT", "settings/quiet-discovery", ["enabled": .flag(next)]); saving = nil }
+                }
             }
         }
         if index.notificationSettings {
-            WorkspaceSettingsCard {
-                WorkspaceSettingLink(title: ui("Notifications on this device"), id: "settings-notifications") {
-                    if current, !busy, session.index?.notificationSettings == true { notifying = true }
-                }
-            }
+            SettingsGroup { SettingsDrill(title: ui["notificationsThisDevice"], id: "settings-notifications") { SettingsNotices.open(desk) } }
         }
         if index.routineSettings {
-            WorkspaceRoutineSettings(client: client, session: session, saving: $saving, editing: $routineEditor)
-        }
-        if index.finishedLine || index.runLimits {
-            WorkspaceTaskPreferences(client: client, session: session, index: index, saving: $saving, polished: true)
-        }
-        VStack(alignment: .leading, spacing: 8) {
-            Text(ui("Advanced local setup")).font(.system(size: rowSize))
-                .foregroundStyle(Theme.workspaceSecondary).accessibilityAddTraits(.isHeader)
-            WorkspaceSettingsCard {
-                WorkspaceSettingLink(title: ui("Models"), id: "destination.settings/models",
-                                     value: index.defaultModel?.modelId, external: !index.modelChoice) {
-                    if index.modelChoice { choosingModel = true } else { full("settings/models") }
+            if let routines { ForEach(routines) { brief($0) } }
+            else if failed {
+                SettingsGroup {
+                    SettingsRow(title: ui["routinesUnavailable"]) {
+                        Button(ui["connTryAgain"]) { Task { await refresh() } }.buttonStyle(SettingsButtonStyle(small: true, height: 32)).accessibilityIdentifier("workspace.routine-retry")
+                    }
                 }
-                if index.setupUsage { setupLink(.usage) }
-                setupLink(.connections, session.host.name)
-                setupLink(.profile)
-                setupLink(.repositories)
-                setupLink(.about)
             }
+        }
+        if let finishedLine {
+            SettingsGroup(title: ui["finishedLine"]) {
+                SettingsToggle(title: ui["finishedLineTitle"],
+                               detail: ui[finishedLine ? "finishedLineOnBody" : "finishedLineOffBody"],
+                               on: finishedLine, id: "finished-line", accent: session.palette, off: saving == "finished-line") { on in
+                    set("finished-line", said: ui[on ? "finishedLineOn" : "finishedLineOff"]) { try await client.setFinishedLine(on); self.finishedLine = on }
+                }
+            }
+            SettingsFootnote(ui["finishedLineWhere"])
+        }
+        if let minutes {
+            SettingsGroup(title: ui["longRuns"]) {
+                SettingsRow(title: ui["longRunsTitle"]) {
+                    SettingsChoice(label: ui["longRunsTitle"], options: [
+                        .init(id: "30", title: ui["longRuns30"]), .init(id: "60", title: ui["longRuns60"]), .init(id: "120", title: ui["longRuns120"]),
+                        .init(id: "240", title: ui["longRuns240"]), .init(id: "480", title: ui["longRuns480"]),
+                    ], value: String(minutes), id: "run-limit") { value in
+                        guard let next = Int(value) else { return }
+                        set("run-limit") { try await client.setRunLimit(next); self.minutes = next }
+                    }
+                    .settingsDisabled(saving == "run-limit")
+                }
+            }
+            SettingsFootnote(ui["longRunsWhere"])
+        }
+        SettingsGroup(title: ui["museAdvanced"]) {
+            link(.models, value: desk.state.map { $0.modelLabel($0.defaultModel ?? $0.unavailableDefault, empty: ui["awayChooseModel"], ui) })
+            if desk.state?.modelUsage == true { SettingsDrill(title: ui["usageTitle"], id: "destination.settings/usage") { desk.go(.models, asked: ["usage": "general"]) } }
+            link(.connections)
+            link(.profile)
+            link(.repositories)
+            link(.about)
+        }
+        SettingsFootnote(ui["generalSettingsScope"], inset: 0, last: 8)
+    }
+
+    private func link(_ place: SettingsPlace, value: String? = nil) -> some View {
+        SettingsDrill(title: place.title(ui), id: "destination.settings/\(place.rawValue)", value: value) { desk.go(place) }
+    }
+
+    // MARK: Appearance
+
+    private func choose(_ choice: WorkspaceAppearance.Choice) {
+        Task {
+            if session.appearanceStatus == .unavailable { await session.checkAppearance(using: client) }
+            await session.checkAppearance(using: client, choosing: choice)
+            guard desk.current, session.appearance.map(choice.matches) != true else { return }
+            if case .language = choice { desk.stage.fail(ui["languageNotChanged"]) } else { desk.stage.fail(ui("Couldn’t confirm the appearance on this device.")) }
         }
     }
 
-    @ViewBuilder private func setupLink(_ page: WorkspaceSetupSettings.Page, _ value: String? = nil) -> some View {
-        let key = page.rawValue
-        Theme.settingsDivider
-        WorkspaceSettingLink(title: page.title(ui), id: "destination.settings/\(key)", value: value, external: !index.setupSettings) {
-            if index.setupSettings { pane = .setup(page) }
-            else { full("settings/" + key) }
+    private func mode(_ mode: WorkspaceAppearance.Mode, chosen: Bool) -> some View {
+        Button { choose(.mode(mode)) } label: {
+            GlyphIcon(mode == .light ? "sun" : mode == .dark ? "moon" : "monitor", size: 18).foregroundStyle(chosen ? Theme.settingsText : Theme.settingsNote)
+                .frame(width: wide ? 30 : 44, height: wide ? 32 : 44).background(chosen ? Color(light: 0xF9F9F9, dark: 0x727477) : .clear, in: Ellipse()).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityLabel(mode.title(ui)).help(mode.title(ui)).accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier("workspace.appearance.mode.\(mode.rawValue)")
+    }
+
+    private func colors(_ chosen: WorkspaceAppearance.Accent) -> some View {
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+        return layout {
+            SettingsWords(title: ui["museThemeColor"])
+            if wide {
+                HStack(spacing: 0) { ForEach(WorkspaceAppearance.Accent.allCases, id: \.self) { swatch($0, chosen: chosen == $0) } }.padding(.trailing, 2)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(44), spacing: 8), count: 5), spacing: 8) {
+                    ForEach(WorkspaceAppearance.Accent.allCases, id: \.self) { swatch($0, chosen: chosen == $0) }
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 10).frame(minHeight: 56)
+    }
+
+    private func swatch(_ accent: WorkspaceAppearance.Accent, chosen: Bool) -> some View {
+        Button { choose(.accent(accent)) } label: {
+            ZStack {
+                if accent == .auto {
+                    Circle().fill(Color(light: 0x1893FF, dark: 0x1893FF)).overlay { Image("Mark").resizable().scaledToFill().clipShape(Circle()) }.frame(width: 24, height: 24)
+                } else {
+                    Circle().fill(accent.fill).overlay { Circle().strokeBorder(.white.opacity(0.2)) }.frame(width: 24, height: 24)
+                    if chosen { Circle().stroke(Theme.workspaceSecondary, lineWidth: 2).frame(width: 30, height: 30) }
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if chosen, accent == .auto {
+                    GlyphIcon("check", size: 8).foregroundStyle(Theme.settingsText).frame(width: 12, height: 12).background(Color.workspaceBackground, in: Circle())
+                        .overlay { Circle().strokeBorder(Theme.settingsNote) }.offset(x: 6, y: 4)
+                }
+            }
+            .frame(width: wide ? 32 : 44, height: wide ? 32 : 44).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityLabel(accent.title(ui)).help(accent.title(ui)).accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier("workspace.appearance.accent.\(accent.rawValue)")
+    }
+
+    // MARK: What the Host keeps
+
+    private func refresh() async {
+        async let limit = index.runLimits ? try? client.preferences(index) : nil
+        var briefs: [WorkspaceClient.Routine]?
+        if index.routineSettings { briefs = try? await client.routines() }
+        let options = await limit
+        guard !Task.isCancelled, desk.current else { return }
+        failed = index.routineSettings && briefs == nil
+        routines = briefs
+        finishedLine = options?.finishedLine ?? nil
+        minutes = options?.minutes ?? nil
+        unknown = [:]
+        read = true
+    }
+
+    private func set(_ id: String, said: String? = nil, _ work: @escaping () async throws -> Void) {
+        guard saving == nil else { return }
+        saving = id
+        Task {
+            do {
+                try await desk.keep(work)
+                if let said { desk.stage.say(said) }
+            } catch { if desk.current { desk.stage.fail(error, ui) } }
+            saving = nil
         }
     }
 
-    private func reference(_ section: Section, url: URL, shortcuts: Bool) -> some View {
-        let legal = section == .legal
-        return VStack(alignment: .leading, spacing: legal ? 20 : 24) {
-            if legal {
-                Text(ui("AI responses can be inaccurate. Check important information before acting on it."))
-                    .font(.system(size: caption)).fixedSize(horizontal: false, vertical: true).frame(minHeight: 20)
-                    .accessibilityIdentifier("workspace.legal-warning")
-            }
-            WorkspaceSettingsCard(verticalInset: legal ? 0 : 6) {
-                Link(destination: url) {
-                    WorkspaceSettingLabel(title: legal ? ui("Open-source license") : ui("Help center"), symbol: "arrow.up.forward")
+    // MARK: The daily briefs
+
+    private func brief(_ item: WorkspaceClient.Routine) -> some View {
+        let morning = item.kind == .morning, id = morning ? "daily-note" : "wrap-up", busy = working == item.kind, still = item.waiting || busy
+        return VStack(alignment: .leading, spacing: 0) {
+            SettingsGroup(title: morning ? ui["dailyNote"] : ui["wrapUp"]) {
+                if let problem = unknown[item.kind] {
+                    HStack(spacing: 12) {
+                        Text(verbatim: problem).pageText(14, 21).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                        Button(ui["feedCheckRun"]) { Task { await refresh() } }.buttonStyle(SettingsButtonStyle(height: 44)).accessibilityIdentifier("workspace.\(id)-check")
+                    }
+                    .padding(.horizontal, 18).padding(.vertical, 16).frame(minHeight: 56)
+                } else {
+                    SettingsToggle(title: ui[morning ? "dailyNoteTitle" : "wrapUpTitle"], detail: status(item), on: item.enabled, id: "\(id)-switch",
+                                   accent: session.palette) { _ in act(item, run: false) }
+                        .contentShape(Rectangle()).onTapGesture { act(item, run: false) }.disabled(!item.ready || busy).opacity(!item.ready || busy ? 0.7 : 1)
+                    if item.enabled, item.ready {
+                        SettingsDrill(title: ui[morning ? "routineTimeCity" : "wrapUpTime"], id: "\(id)-edit",
+                                      detail: [item.time, item.timeZone, item.city ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")) { edit(item) }
+                            .disabled(still).opacity(still ? 0.7 : 1)
+                        SettingsDrill(title: ui[morning ? "dailyNoteSend" : "wrapUpSend"], id: "\(id)-send", glyph: "play") { act(item, run: true) }
+                            .disabled(still).opacity(still ? 0.7 : 1)
+                    }
+                    if busy {
+                        Text(ui["dialogSubmitting"]).pageText(14, 21).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 18).padding(.vertical, 16).frame(minHeight: 56).settingsLine().padding(.vertical, 14)
+                    }
                 }
-                .buttonStyle(WorkspacePress()).foregroundStyle(Theme.text)
-                .accessibilityHint(ui("Open in browser"))
-                .accessibilityIdentifier(legal ? "workspace.license" : "workspace.help-center")
-                .modifier(WorkspaceLinkReview())
+            }
+            SettingsFootnote(ui[morning ? "dailyNoteWhere" : "wrapUpWhere"])
+        }
+    }
+
+    private func status(_ item: WorkspaceClient.Routine) -> String {
+        let morning = item.kind == .morning
+        if item.review.state == .custom { return ui["routineCustom"] }
+        if item.review.state == .busy { return ui["routineWriting"] }
+        guard item.enabled else { return ui[morning ? "dailyNoteOffBody" : "wrapUpOffBody"] }
+        var parts: [String] = []
+        if item.waiting { parts.append(ui[morning ? "dailyNoteWaiting" : "wrapUpWaiting"]) }
+        else if let next = item.nextFireAt {
+            var style = Date.FormatStyle(locale: ui.formatLocale, timeZone: TimeZone(identifier: item.timeZone) ?? .current)
+            style = style.weekday(.abbreviated).hour().minute()
+            parts.append(ui[morning ? "dailyNoteNext" : "wrapUpNext", ["when": Date(timeIntervalSince1970: Double(next) / 1_000).formatted(style)]])
+        }
+        if item.lastOutcome == "failed", let reason = item.lastError { parts.append(ui[morning ? "dailyNoteFailed" : "wrapUpFailed", ["reason": ui.host(reason)]]) }
+        return parts.joined(separator: " ")
+    }
+
+    private var writing: String { ui.code == "zh-Hans" ? "zh-Hans" : "en" }
+
+    private func act(_ item: WorkspaceClient.Routine, run: Bool) {
+        guard item.ready, working == nil else { return }
+        working = item.kind
+        Task {
+            do {
+                if run {
+                    try await desk.keep { try await client.requestRoutine(item) }
+                    desk.stage.say(ui["routineRequested"])
+                } else { _ = try await desk.keep { try await client.changeRoutine(item, .enabled(!item.enabled), language: writing) } }
+                await refresh()
+            } catch {
+                guard desk.current else { return }
+                let refused = !run && (error as? ComputerAPI.Failure)?.status == 400 && !item.enabled && item.scheduleId == nil
+                unknown[item.kind] = ui[refused ? "routineNeedsModel" : run ? "routineRunUnknown" : "routineUnknown"]
+            }
+            working = nil
+        }
+    }
+
+    private func edit(_ item: WorkspaceClient.Routine) {
+        guard item.enabled, item.ready, !item.waiting, working == nil else { return }
+        let morning = item.kind == .morning, id = morning ? "daily-note" : "wrap-up"
+        var fields = [SettingsForm.Field(name: "time", label: ui[morning ? "dailyNoteTime" : "wrapUpTime"], value: item.time, hint: "HH:mm", id: "\(id)-time")]
+        if morning { fields.append(.init(name: "city", label: ui["dailyNoteCity"], value: item.city ?? "", help: ui["dailyNoteCityBody"], limit: 80, id: "daily-note-city")) }
+        let ui = ui, client = client, desk = desk, writing = writing
+        final class Draft { var original: WorkspaceClient.Routine; var uncertain = false; init(_ item: WorkspaceClient.Routine) { original = item } }
+        let draft = Draft(item)
+        Task {
+            _ = await desk.stage.form(morning ? ui["dailyNote"] : ui["wrapUp"], message: item.timeZone, fields: fields, confirm: { draft.uncertain ? ui["feedCheckRun"] : ui["save"] },
+                                      id: "\(id)-editor", protect: true) { given in
+                let time = given["time"] ?? "", typed = (given["city"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines), city = morning && !typed.isEmpty ? typed : nil
+                if draft.uncertain {
+                    guard let row = try await client.routines().first(where: { $0.kind == item.kind }), row.scheduleId == item.scheduleId, row.canRequest
+                    else { throw SettingsForm.Refusal(ui["routineReopen"]) }
+                    draft.original = row
+                    draft.uncertain = false
+                    if row.time == time, row.city == city, row.language == writing { return }
+                    throw SettingsForm.Refusal(ui["routineCurrent", ["value": [row.time, row.city ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")]])
+                }
+                guard WorkspaceClient.ReminderPreference.valid(time) else { throw SettingsForm.Refusal(ui["routineInvalidTime"]) }
+                if let city, !WorkspaceClient.Routine.validCity(city) { throw SettingsForm.Refusal(ui["routineInvalidCity"]) }
+                if draft.original.time == time, draft.original.city == city { return }
+                do { _ = try await desk.keep { try await client.changeRoutine(draft.original, .details(time: time, city: city), language: writing) } }
+                catch { draft.uncertain = true; throw SettingsForm.Refusal(ui["routineUnknown"]) }
+            }
+            await refresh()
+        }
+    }
+}
+
+/// Where a page's rows will stand while they are read.
+struct SettingsPreview: View {
+    @Environment(\.workspaceStrings) private var ui
+    @State private var shown = false
+    var body: some View {
+        VStack(spacing: 20) {
+            ForEach(0..<3) { index in
+                VStack(alignment: .leading, spacing: 10) {
+                    bar(width: index == 1 ? 0.38 : 0.52, height: 14, ink: 0.12)
+                    bar(width: 0.82, height: 10, ink: 0.08)
+                }
+                .padding(.horizontal, 20).padding(.vertical, 16).frame(maxWidth: .infinity, minHeight: index == 1 ? 112 : 66, alignment: .leading)
+                .background(Color(light: 0xF4F4F4, dark: 0x272829), in: RoundedRectangle(cornerRadius: 16, style: .circular))
+            }
+        }
+        .opacity(shown ? 1 : 0).task { try? await Task.sleep(for: .milliseconds(180)); shown = true }
+        .accessibilityElement(children: .ignore).accessibilityLabel(ui["previewLoading"]).accessibilityIdentifier("workspace.settings-loading")
+    }
+    private func bar(width: CGFloat, height: CGFloat, ink: Double) -> some View {
+        RoundedRectangle(cornerRadius: 5, style: .circular).fill(Theme.settingsText.opacity(ink)).frame(height: height).containerRelativeFrame(.horizontal) { room, _ in (room - 88) * width }
+    }
+}
+
+// MARK: - Help and legal
+
+private struct SettingsHelp: View {
+    @Environment(SettingsDesk.self) private var desk
+    @Environment(\.settingsBack) private var back
+    @Environment(\.workspaceStrings) private var ui
+
+    var body: some View {
+        SettingsPage(title: SettingsPlace.help.title(ui), back: back) {
+            SettingsGroup(top: 0) {
+                SettingsLink(title: ui["museHelpCenter"], id: "settings-help-center", address: URL(string: "https://github.com/ppanwin10/openox-spark#readme")!)
+                SettingsDrill(title: ui["museReportIssue"], id: "settings-report") {
+                    desk.stage.tell(ui["museReportIssue"], ui["museSupportUnavailable"], confirm: ui["ok"], id: "report")
+                }
                 #if os(macOS)
-                if !legal && shortcuts {
-                    Theme.settingsDivider
-                    WorkspaceSettingLink(title: WorkspaceRailHelp.shortcuts.title(ui), id: "settings-shortcuts") { help = .shortcuts }
+                SettingsDrill(title: ui["museKeyboardShortcuts"], id: "settings-shortcuts") {
+                    desk.stage.present(width: 420) { close in SettingsShortcuts(close: close) }
                 }
                 #endif
             }
-            if !legal {
-                WorkspaceSettingsCard(verticalInset: 6) {
-                    Button {
-                        #if os(macOS)
-                        help = .report
-                        #else
-                        reporting = true
-                        #endif
-                    } label: {
-                        WorkspaceSettingLabel(title: ui("Report an issue"), symbol: "ladybug", symbolSize: 16)
-                    }
-                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.report")
-                }
-            }
-        }
-        .disabled(!current)
-    }
-
-    @ViewBuilder private var language: some View {
-        Text(ui("Applies only on this device. Your messages won’t be translated."))
-            .fixedSize(horizontal: false, vertical: true).frame(minHeight: 20)
-        if let appearance = session.appearance, appearance.offersLanguage {
-            WorkspaceSettingsCard(verticalInset: 6) {
-                ForEach(WorkspaceAppearance.Language.allCases, id: \.self) { option in
-                    let selected = appearance.language == option
-                    Button {
-                        guard !selected else { return }
-                        Task {
-                            guard current, pane == .language, session.appearance == appearance else { return }
-                            await session.checkAppearance(using: client, choosing: .language(option))
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Text(verbatim: option.title(ui)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            Circle().strokeBorder(selected ? Theme.text : Theme.workspaceSecondary, lineWidth: selected ? 6 : 2)
-                                .frame(width: 24, height: 24)
-                                .accessibilityHidden(true)
-                        }
-                        .padding(.horizontal, 18).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspacePress()).accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("workspace.language.\(option.rawValue)")
-                }
-            }
-            .disabled(session.appearanceStatus != .idle || session.loading)
-        }
-        if session.appearanceStatus == .checking {
-            ProgressView(ui("Checking…")).frame(minHeight: 44)
-        } else if session.appearanceStatus == .unavailable || session.appearance?.offersLanguage != true {
-            WorkspaceSettingsCard {
-                Text(ui("Couldn’t confirm the language. Return to the chat, finish any edits and check again."))
-                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 18).padding(.top, 14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button { Task { await session.checkAppearance(using: client) } } label: {
-                    HStack(spacing: 12) {
-                        Text(ui("Check result")).fontWeight(.medium)
-                        Spacer(minLength: 0)
-                        Image(systemName: "arrow.clockwise").accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, 18).frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.language-check")
-                Theme.settingsDivider
-                WorkspaceSettingLink(title: ui("Open full workspace"), id: "language-full", external: true) {
-                    full("settings/general")
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var voice: some View {
-        if index.voiceInput {
-            WorkspaceSettingsCard {
-                WorkspaceSettingLink(title: ui("Voice input"), id: "destination.settings/voiceinput", value: voiceName) {
-                    if current, index.voiceInput { pane = .input }
-                }
-            }
-            .task {
-                voiceName = nil
-                do {
-                    let choice = try await client.voiceSettings().checked()
-                    guard !Task.isCancelled, current else { return }
-                    voiceName = WorkspaceVoiceOptions.name(choice.engine, ui: ui)
-                } catch {
-                    guard !Task.isCancelled, current else { return }
-                    voiceName = ui("Unavailable")
-                    session.accessFailed(error, from: client)
-                }
-            }
-        }
-        WorkspaceSettingsCard {
-            WorkspaceSettingLink(title: ui("Read aloud"), id: "settings-voices",
-                                 value: index.readingVoices ? readingName ?? ui("Checking…") : nil, external: !index.readingVoices) {
-                if current, index.readingVoices { pane = .reading }
-                else { full("settings/voice") }
-            }
-        }
-        .task(id: session.reload) {
-            readingName = nil
-            guard current, index.readingVoices else { return }
-            do {
-                let list = try await client.readingVoices()
-                guard !Task.isCancelled, current, session.index?.readingVoices == true else { return }
-                if let choice = list.current(in: ui) {
-                    readingName = list.selected == nil ? "\(choice.name) · \(ui("Default"))" : choice.name
-                } else { readingName = ui("Unavailable") }
-            } catch {
-                guard !Task.isCancelled, current else { return }
-                readingName = ui("Unavailable")
-                session.accessFailed(error, from: client)
-            }
         }
     }
 }
 
-private struct WorkspaceStoreSettings: View {
-    let client: WorkspaceClient
-    let session: WorkspaceSession
-    let full: (String) -> Void
+private struct SettingsLegal: View {
+    @Environment(\.settingsBack) private var back
     @Environment(\.workspaceStrings) private var ui
-    @Environment(\.scenePhase) private var phase
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .footnote) private var caption: CGFloat = 13
-    @State private var list: WorkspaceClient.StoreOverview?
-    @State private var retry = 0
-    @State private var failed = false
-
-    private var eligible: Bool {
-        phase == .active && session.uses(client) && session.settingsPresented &&
-            session.index?.storeSettings == true && client.matchesAccessHost(session.host)
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            if !eligible { Text(ui("This item is unavailable.")) }
-            else if failed {
-                WorkspaceSettingsCard {
-                    WorkspaceSettingLink(title: ui("Try Again"), id: "store-retry",
-                                         detail: ui("Couldn’t check saved websites. No passwords were changed.")) { retry += 1 }
-                }
-            } else if let list {
-                let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 12))
-                layout {
-                    Text(ui("Store website passwords on this computer.")).fixedSize(horizontal: false, vertical: true)
-                    if typeSize < .xxLarge { Spacer(minLength: 0) }
-                    Button(action: add) {
-                        HStack(spacing: 6) {
-                            Text(ui("Add"))
-                            Image(systemName: "arrow.up.forward").font(.system(size: 12)).accessibilityHidden(true)
-                        }
-                        .padding(.horizontal, 16).padding(.vertical, 8)
-                        .foregroundStyle(session.palette == .auto ? Color.workspaceBackground : session.palette.ink)
-                        .background(session.palette.fill, in: Capsule()).frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.store-add")
-                    .accessibilityHint(ui("Open full workspace"))
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(ui("Passwords")).fontWeight(.medium).foregroundStyle(Theme.workspaceSecondary)
-                        .accessibilityAddTraits(.isHeader)
-                    if list.passwords.isEmpty {
-                        Text(ui("No website passwords saved.")).foregroundStyle(Theme.workspaceSecondary)
-                            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.store-empty")
-                    } else {
-                        LazyVStack(spacing: 0) {
-                            ForEach(list.passwords) { entry in
-                                if entry.id != list.passwords.first?.id { Theme.settingsDivider }
-                                WorkspaceSettingLink(title: entry.site, id: "store-website.\(entry.id)", external: true, leadingIcon: "globe",
-                                                     detail: dependencies(entry.connectedServices)) {
-                                    if eligible { full(entry.settingsPath) }
-                                }
-                                .privacySensitive()
-                            }
-                        }
-                        .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 16))
-                    }
-                }
-                if list.macLogin == .saved || list.macLogin == .unavailable {
-                    WorkspaceSettingsCard {
-                        WorkspaceSettingLink(title: ui("This Mac"), id: "store-mac", external: true, leadingIcon: "desktopcomputer",
-                                             detail: list.macLogin == .saved ? ui("Mac login password in Keychain") :
-                                                ui("Couldn’t check the Mac login. Reconnect the Mac to check again.")) {
-                            if eligible { full("settings/secrets") }
-                        }
-                    }
-                }
-                Text(ui("Website passwords stay in private files on this computer. Saving one doesn’t sign you in or grant access."))
-                    .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
-                WorkspaceSettingsCard {
-                    if session.index?.storeExtensions == true {
-                        WorkspaceSettingLink(title: ui("Browser extensions"), id: "store-extensions", external: true) {
-                            if eligible { full("settings/secrets?review=extensions") }
-                        }
-                        Theme.settingsDivider
-                    }
-                    WorkspaceSettingLink(title: ui("Advanced API and generic secrets"), id: "store-advanced", external: true) {
-                        if eligible { full("settings/secrets?review=advanced") }
-                    }
-                }
-            } else { ProgressView(ui("Checking…")).frame(minHeight: 44) }
+        SettingsPage(title: SettingsPlace.legal.title(ui), back: back) {
+            SettingsFootnote(ui["museAIWarning"], inset: 0, top: 0)
+            SettingsGroup { SettingsLink(title: ui["museLicense"], id: "settings-license", address: URL(string: "https://github.com/ppanwin10/openox-spark/blob/main/LICENSE")!) }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: "\(eligible):\(retry):\(session.reload):\(session.storeRevision):\(session.computerRevision)") {
-            guard eligible else { list = nil; return }
-            failed = false
-            do {
-                let result = try await client.storeOverview()
-                guard eligible, !Task.isCancelled else { return }
-                list = result
-            } catch {
-                guard eligible, !Task.isCancelled else { return }
-                list = nil
-                failed = true
-                session.accessFailed(error, from: client)
-            }
-        }
-    }
-
-    private func dependencies(_ count: Int) -> String? {
-        guard count > 0 else { return nil }
-        return count == 1 ? ui("1 dependent connection") : ui("\(count.formatted()) dependent connections")
-    }
-
-    private func add() {
-        guard eligible, list != nil else { return }
-        full("settings/secrets?review=add")
     }
 }
 
-private struct WorkspaceNotificationSettings: View {
-    private enum Status {
-        case editing, reading, saving, saved, checked, unavailable, unconfirmed, conflict
-        var busy: Bool { self == .reading || self == .saving }
-        var needsCheck: Bool { self == .unavailable || self == .unconfirmed || self == .conflict }
-    }
-
-    let client: WorkspaceClient
-    let session: WorkspaceSession
-    let dismiss: () -> Void
+private struct SettingsShortcuts: View {
+    let close: () -> Void
     @Environment(\.workspaceStrings) private var ui
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @FocusState private var focused: Bool
-    @State private var original: WorkspaceClient.ReminderPreference?
-    @State private var status = Status.editing
-    @State private var text = ""
-    @State private var discard = false
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 15
-
-    private var eligible: Bool {
-        session.settingsPresented && session.uses(client) && session.index?.notificationSettings == true
+    var body: some View {
+        SettingsDialog(title: ui["museKeyboardShortcuts"]) {
+            VStack(spacing: 0) {
+                row(ui["museSearch"], "Cmd / Ctrl + K")
+                row(ui["settings"], "Cmd / Ctrl + ,")
+                row(ui["museKeyboardShortcuts"], "Cmd / Ctrl + /")
+                row(ui["close"], "Esc")
+            }
+            SettingsDialogActions(confirm: ui["ok"], id: "shortcuts", start: .confirm, act: close)
+        }
+        .accessibilityIdentifier("workspace.shortcuts")
     }
-    private var planning: Bool { eligible && session.index?.proactiveAgent == true }
-    private var dirty: Bool { original != nil && text != (original?.time ?? "") }
-    private var valid: Bool { text.isEmpty || WorkspaceClient.ReminderPreference.valid(text) }
-    private var canSave: Bool { planning && dirty && valid && !status.busy && !status.needsCheck }
+    private func row(_ name: String, _ keys: String) -> some View {
+        HStack { Text(verbatim: name).pageText(14, 21); Spacer(); Text(verbatim: keys).pageText(14, 21).monospaced() }.padding(.vertical, 10)
+    }
+}
+
+// MARK: - Notifications of this device
+
+/// The time a reminder comes at when only its day was said, and what this device can say.
+struct SettingsNotices: View {
+    let close: () -> Void
+    let leave: SettingsForm.Leave
+    @Environment(SettingsDesk.self) private var desk
+    @Environment(\.workspaceStrings) private var ui
+    @State private var baseline: WorkspaceClient.ReminderPreference?
+    @State private var time = ""
+    @State private var busy = true
+    @State private var uncertain = false
+    @State private var checkable = false
+    @State private var note = ""
+    @State private var problem: String?
+    @FocusState private var focused: String?
+
+    static func open(_ desk: SettingsDesk) {
+        let leave = SettingsForm.Leave()
+        desk.stage.present(width: 560, leave: { leave.ask() }) { close in SettingsNotices(close: close, leave: leave) }
+    }
+
+    private var value: String? { time.isEmpty ? nil : time }
+    private var valid: Bool { value.map(WorkspaceClient.ReminderPreference.valid) != false }
+    private var dirty: Bool { baseline != nil && value != baseline?.time }
 
     var body: some View {
-        VStack(spacing: 0) {
-            WorkspaceSettingsHeader(title: ui("Notifications"), closeID: "notice-close", targetSize: 48) {
-                if dirty { discard = true } else { dismiss() }
-            }
-            .disabled(status.busy)
-            ScrollView {
-                VStack(spacing: 20) {
-                    if planning {
-                        form
-                        Theme.settingsRule.frame(height: 1).accessibilityHidden(true)
+        SettingsSheet(title: ui["notifications"], id: "notifications", inset: 0, top: 0, touch: 44, close: attempt) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: ui["pfDefaultTime"]).pageText(13, 18, .medium).foregroundStyle(Theme.workspaceSecondary).padding(.bottom, 6)
+                SettingsTimeField(label: ui["pfDefaultTime"], text: $time, id: "reminder-default-time", focused: $focused, submit: save)
+                    .frame(width: 180).settingsDisabled(busy || baseline == nil)
+                Text(verbatim: ui["pfDefaultWorkspace"]).pageText(15, 21).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true).padding(.vertical, 16)
+                HStack(spacing: 8) {
+                    Button(ui["pfAskEachTime"]) { time = ""; note = "" }.buttonStyle(SettingsButtonStyle(height: 44)).settingsDisabled(busy || baseline == nil || time.isEmpty)
+                        .accessibilityIdentifier("workspace.reminder-default-clear")
+                    Button(ui["save"], action: save).buttonStyle(SettingsButtonStyle(kind: .primary, height: 44, accent: desk.session.palette))
+                        .settingsDisabled(busy || !dirty || uncertain || !valid).accessibilityIdentifier("workspace.reminder-default-save")
+                    if checkable {
+                        Button(ui["pfDefaultCheck"]) { Task { await read(first: baseline == nil) } }.buttonStyle(SettingsButtonStyle(height: 44)).settingsDisabled(busy)
+                            .accessibilityIdentifier("workspace.reminder-default-check")
                     }
-                    VStack(spacing: 12) {
-                        Text(ui("Stay notified")).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                        Text(ui("This app can’t send system notifications for this workspace."))
-                            .accessibilityIdentifier("workspace.notice-device")
-                        Text(ui("Check Activity for updates.")).foregroundStyle(Theme.workspaceSecondary)
-                    }
-                    .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center)
                 }
-                .frame(maxWidth: .infinity).padding(.horizontal, 24).padding(.bottom, 24)
+                .padding(.top, 12)
+                if !note.isEmpty { Text(verbatim: note).pageText(15, 21).foregroundStyle(Theme.workspaceSecondary).padding(.top, 16).accessibilityIdentifier("workspace.reminder-default-status") }
+                if let problem { SettingsProblem(problem, id: "reminder-default-error").padding(.top, 16) }
             }
-        }
-        .font(.system(size: size)).foregroundStyle(Theme.text)
-        .background(Theme.settingsBackground)
-        .interactiveDismissDisabled(dirty || status.busy)
-        .alert(ui("Discard changes?"), isPresented: $discard) {
-            Button(ui("Discard"), role: .destructive, action: dismiss).accessibilityIdentifier("workspace.reminder-discard")
-            Button(ui("Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.reminder-keep")
-        }
-        .task(id: planning) {
-            if !planning {
-                focused = false
-                if status.busy { status = .unavailable }
-            } else if original == nil { await load() }
-        }
-        #if os(macOS)
-        .frame(width: 560, height: planning ? 448 : 228)
-        #else
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
-        .presentationDragIndicator(.visible).presentationCornerRadius(24)
-        .presentationBackground(Theme.settingsBackground)
-        #endif
-    }
-
-    private var form: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(ui("Default reminder time")).fontWeight(.medium)
-            let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
-            layout {
-                TextField("HH:mm", text: $text, prompt: Text(verbatim: "HH:mm").foregroundStyle(Theme.workspaceSecondary))
-                    .textFieldStyle(.plain).monospacedDigit().focused($focused)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .keyboardType(.numbersAndPunctuation)
-                    #endif
-                    .onSubmit { focused = false }
-                    .onChange(of: text) { _, _ in if status == .saved || status == .checked { status = .editing } }
-                    .padding(.horizontal, 14).frame(maxWidth: typeSize >= .xxLarge ? .infinity : 180, minHeight: 48)
-                    .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 12))
-                    .contentShape(Rectangle()).onTapGesture { focused = true }
-                    .overlay {
-                        if focused { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.workspaceAccent, lineWidth: 2).allowsHitTesting(false) }
-                    }
-                    .disabled(original == nil || status.busy)
-                    .accessibilityLabel(ui("Default reminder time")).accessibilityIdentifier("workspace.reminder-time")
-                Button(action: clear) {
-                    Text(ui("Ask each time")).fontWeight(.medium).multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.vertical, 8)
-                        .frame(minHeight: 48).background(Theme.settingsCard, in: Capsule()).contentShape(Capsule())
-                }
-                .buttonStyle(WorkspacePress()).disabled(status.busy || text.isEmpty)
-                .foregroundStyle(text.isEmpty ? Theme.workspaceSecondary : Theme.text)
-                .accessibilityIdentifier("workspace.reminder-clear")
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.top, 16).padding(.bottom, 16)
+            .overlay(alignment: .bottom) { Theme.outline.frame(height: 1) }
+            VStack(spacing: 12) {
+                Text(verbatim: ui["stayNotified"]).pageText(20, 26, .semibold).accessibilityAddTraits(.isHeader)
+                Text(verbatim: ui["notifyPaired"]).pageText(15, 21).foregroundStyle(Theme.workspaceSecondary)
+                Text(verbatim: ui["notifyActivity"]).pageText(15, 21).foregroundStyle(Theme.workspaceSecondary)
             }
-            Text(ui("For new plans in this workspace with a date but no time. Leave blank to ask each time."))
-                .fixedSize(horizontal: false, vertical: true).foregroundStyle(Theme.workspaceSecondary)
-            if !valid {
-                Text(ui("Enter a 24-hour time, for example 08:45."))
-                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.reminder-invalid")
-            }
-            feedback
-            if status.needsCheck {
-                Button(action: check) { actionLabel(ui("Check current setting"), enabled: true) }
-                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.reminder-check")
-            } else {
-                Button(action: save) { actionLabel(ui("Save"), enabled: canSave) }
-                    .buttonStyle(WorkspacePress()).disabled(!canSave).accessibilityIdentifier("workspace.reminder-save")
-            }
+            .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.horizontal, 24).padding(.top, 16).padding(.bottom, 12)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("workspace.notifications")
+        .onAppear { leave.ask = attempt }.onDisappear { leave.ask = {} }
+        .task { await read(first: true) }
+        .onChange(of: time) { if !busy { note = "" } }
     }
 
-    private func actionLabel(_ label: String, enabled: Bool) -> some View {
-        Text(verbatim: label).fontWeight(.semibold).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: .infinity, minHeight: 48)
-            .foregroundStyle(enabled ? Color.workspaceBackground : Theme.workspaceSecondary)
-            .background(enabled ? Theme.text : Theme.settingsCard, in: Capsule()).contentShape(Capsule())
+    private func attempt() {
+        guard !busy || baseline == nil else { return }
+        guard dirty else { close(); return }
+        Task { if await desk.stage.ask(ui["discardChanges"], ui["todoCloseBody"], confirm: ui["discard"], danger: true, id: "discard") { close() } }
     }
 
-    @ViewBuilder private var feedback: some View {
-        switch status {
-        case .reading: ProgressView(ui("Checking…"))
-        case .saving: ProgressView(ui("Saving…"))
-        case .unavailable: Text(ui("Couldn’t check the reminder time. Reconnect and try again."))
-        case .conflict: Text(ui("This setting changed. Check the current time before saving."))
-        case .unconfirmed: Text(ui("Save not confirmed. Check the result before making another change."))
-        case .saved: Text(ui("Reminder setting saved.")).accessibilityIdentifier("workspace.reminder-saved")
-        case .checked:
-            if dirty {
-                let current = original?.time ?? ui("Ask each time")
-                Text(ui("Current setting: \(current). Your unsaved value is kept."))
-            } else { Text(ui("Current setting checked.")) }
-        case .editing: EmptyView()
-        }
-    }
+    private func different(_ current: String?) -> String { ui["pfDefaultDifferent", ["time": current ?? ui["pfAskEachTime"]]] }
 
-    private func clear() {
-        focused = false
-        text = ""
-    }
-
-    private func check() {
-        guard planning, !status.busy else { return }
-        focused = false
-        Task { await load() }
-    }
-
-    private func load() async {
-        guard planning, !status.busy else { return }
-        status = .reading
+    private func read(first: Bool) async {
+        busy = true
+        problem = nil
+        note = ""
+        defer { busy = false }
         do {
-            let latest = try await client.reminderPreference()
-            guard !Task.isCancelled, planning else { return }
-            let initial = original == nil
-            original = latest
-            if initial { text = latest.time ?? "" }
-            status = initial ? .editing : .checked
-        } catch {
-            guard !Task.isCancelled, planning else { return }
-            status = .unavailable
-            session.accessFailed(error, from: client)
-        }
+            let current = try await desk.client.reminderPreference()
+            baseline = current
+            if first { time = current.time ?? "" }
+            uncertain = false
+            checkable = false
+            note = first ? "" : value == current.time ? ui["pfDefaultChecked"] : different(current.time)
+        } catch { if !Task.isCancelled { problem = ui["pfDefaultUnavailable"]; checkable = true } }
     }
 
     private func save() {
-        guard canSave, let previous = original else { return }
-        let next = text.isEmpty ? nil : text
-        focused = false
-        status = .saving
+        guard !busy, dirty, !uncertain, valid, let baseline else { return }
+        busy = true
+        problem = nil
+        note = ""
         Task {
+            defer { busy = false }
             do {
-                let confirmed = try await client.setReminderTime(next, replacing: previous)
-                guard planning else { return }
-                original = confirmed
-                status = .saved
+                self.baseline = try await desk.keep { try await desk.client.setReminderTime(value, replacing: baseline) }
+                checkable = false
+                note = ui["saved"]
             } catch {
-                guard planning else { return }
-                status = (error as? ComputerAPI.Failure)?.status == 409 ? .conflict : .unconfirmed
-                session.accessFailed(error, from: client)
-            }
-        }
-    }
-}
-
-private struct WorkspaceReadingOptions: View {
-    private enum StateOfList {
-        case checking, ready(WorkspaceClient.ReadingVoices), unavailable, uncertain
-    }
-
-    let client: WorkspaceClient
-    let session: WorkspaceSession
-    @Binding var saving: Bool
-    @Environment(\.workspaceStrings) private var ui
-    @Environment(\.scenePhase) private var phase
-    @State private var state = StateOfList.checking
-    @State private var refresh = 0
-    @State private var query = ""
-    @FocusState private var searching: Bool
-    @ScaledMetric(relativeTo: .footnote) private var caption: CGFloat = 12
-
-    private var eligible: Bool {
-        session.uses(client) && session.settingsPresented && session.index?.readingVoices == true
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            switch state {
-            case .checking: ProgressView(ui("Checking…")).frame(minHeight: 44)
-            case .unavailable:
-                issue(ui("Couldn’t load voices. Check the connection and try again."), id: "voice-unavailable")
-            case .uncertain:
-                issue(ui("Couldn’t confirm the change. Check which option is selected before trying again."), id: "voice-unknown", uncertain: true)
-            case .ready(let list):
-                if list.voices.isEmpty { issue(ui("There are no reading voices on this Host yet."), id: "voice-empty") }
-                else { choices(list) }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(WorkspaceReadingOutput(session: session, playing: .constant(false)))
-        .task(id: refresh) {
-            guard eligible, !saving else { return }
-            state = .checking
-            do {
-                let list = try await client.readingVoices()
-                guard !Task.isCancelled, eligible else { return }
-                state = .ready(list)
-                if session.reader.offer?.voice != (list.selected ?? "") { await session.reader.prepare(in: session) }
-            } catch {
-                guard !Task.isCancelled, eligible else { return }
-                state = .unavailable
-                session.accessFailed(error, from: client)
-            }
-        }
-        .onChange(of: session.reload) { _, _ in
-            if !saving, case .ready = state { refresh += 1 }
-        }
-        .onChange(of: eligible) { _, current in if !current { session.reader.stop() } }
-        .onChange(of: query) { _, _ in session.reader.stop() }
-        .onDisappear { session.reader.stop() }
-    }
-
-    private func issue(_ message: String, id: String, uncertain: Bool = false) -> some View {
-        let retry: () -> Void = { if eligible, !saving { refresh += 1 } }
-        return WorkspaceSettingsCard {
-            Text(verbatim: message).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 18).padding(.top, 14)
-                .accessibilityIdentifier("workspace.\(id)")
-            Button(action: retry) {
-                HStack(spacing: 12) {
-                    Text(uncertain ? ui("Check result") : ui("Try Again")).fontWeight(.medium)
-                    Spacer(minLength: 0)
-                    Image(systemName: "arrow.clockwise").accessibilityHidden(true)
-                }
-                .padding(.horizontal, 18).frame(minHeight: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(WorkspacePress())
-            .accessibilityIdentifier(uncertain ? "workspace.voice-choice-check" : "workspace.voice-list-retry")
-        }
-    }
-
-    @ViewBuilder private func choices(_ list: WorkspaceClient.ReadingVoices) -> some View {
-        let selected = list.current(in: ui)?.id
-        let matches = list.matching(query, ui: ui)
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
-            TextField(ui("Search voices"), text: $query, prompt: Text(ui("Search voices")).foregroundColor(Theme.workspaceSecondary))
-                .textFieldStyle(.plain).autocorrectionDisabled().focused($searching)
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .frame(minHeight: 44).accessibilityLabel(ui("Search voices")).accessibilityIdentifier("workspace.voice-search")
-            if !query.isEmpty {
-                Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(WorkspacePress()).accessibilityLabel(ui("Clear search")).accessibilityIdentifier("workspace.voice-search-clear")
-            }
-        }
-        .padding(.leading, 14).padding(.trailing, query.isEmpty ? 14 : 0).frame(minHeight: 44)
-        .background(Theme.settingsCard, in: Capsule())
-        .overlay {
-            if searching {
-                Capsule().strokeBorder(Theme.workspaceAccent, lineWidth: 2).allowsHitTesting(false).accessibilityHidden(true)
-            }
-        }
-        if list.selected != nil && selected == nil {
-            Text(ui("Your saved voice is no longer available. Choose another voice."))
-                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.voice-missing")
-        }
-        if saving { ProgressView(ui("Saving voice…")) }
-        if matches.isEmpty {
-            Text(ui("No matching voices. Try a different name or language."))
-                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.voice-no-matches")
-        } else {
-            WorkspaceSettingsCard(verticalInset: 5) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(matches) { voice in
-                        if voice.id != matches.first?.id { Theme.settingsDivider }
-                        row(voice, in: list, selected: selected == voice.id)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func row(_ voice: WorkspaceClient.ReadingVoice, in list: WorkspaceClient.ReadingVoices, selected: Bool) -> some View {
-        let reader = session.reader
-        let active = reader.sample == voice.id
-        let preview: () -> Void = {
-            guard eligible, phase == .active, !saving else { return }
-            searching = false
-            reader.preview(voice, from: list, in: session)
-        }
-        let select: () -> Void = { choose(voice, in: list) }
-        HStack(spacing: 2) {
-            Button(action: preview) {
-                Group {
-                    if active && reader.playback == nil { ProgressView().controlSize(.small) }
-                    else { Image(systemName: active ? "stop.fill" : "play.fill").font(.system(size: 12)) }
-                }
-                .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(WorkspacePress())
-            .accessibilityLabel(active ? ui("Stop previewing \(voice.name)") : ui("Preview \(voice.name)"))
-            .accessibilityIdentifier("workspace.voice-preview.\(voice.id)")
-            Button(action: select) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: voice.name)
-                        let detail = [voice.description, voice.languageName(ui), selected && list.selected == nil ? ui("Default") : ""]
-                            .filter { !$0.isEmpty }.joined(separator: " · ")
-                        if !detail.isEmpty {
-                            Text(verbatim: detail).font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
-                        }
-                    }
-                    .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                    Image(systemName: "checkmark").opacity(selected ? 1 : 0).frame(width: 20).accessibilityHidden(true)
-                }
-                .padding(.vertical, 8).frame(minHeight: 54).contentShape(Rectangle())
-            }
-            .buttonStyle(WorkspacePress()).accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier("workspace.voice-choose.\(voice.id)")
-        }
-        .padding(.leading, 12).padding(.trailing, 18)
-        if reader.failedSample == voice.id {
-            Text(ui("Couldn’t play this voice. Check the connection and try again."))
-                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 18).padding(.bottom, 12)
-                .accessibilityIdentifier("workspace.voice-sample-error")
-        }
-    }
-
-    private func choose(_ voice: WorkspaceClient.ReadingVoice, in list: WorkspaceClient.ReadingVoices) {
-        guard eligible, phase == .active, !saving, list.selected != voice.id else { return }
-        searching = false
-        session.reader.stop()
-        saving = true
-        Task {
-            defer { saving = false }
-            do {
-                let latest = try await client.selectVoice(voice, in: list)
-                guard eligible else { return }
-                state = .ready(latest)
-                await session.reader.prepare(in: session)
-            } catch {
-                guard eligible else { return }
-                state = .uncertain
-                session.accessFailed(error, from: client)
+                uncertain = true
+                problem = ui[(error as? ComputerAPI.Failure)?.status == 409 ? "pfDefaultChanged" : "pfDefaultSaveUnknown"]
+                checkable = true
             }
         }
     }

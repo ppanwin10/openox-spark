@@ -61,7 +61,7 @@ nonisolated struct ComputerAPI: Sendable {
     }
 
     func events() throws -> AsyncThrowingStream<Event, any Error> {
-        struct Conversation: Decodable { let id: Int }
+        struct Conversation: Decodable { let id, conversationId: Int? }
         let request = try authorized("GET", "/api/events")
         return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(64)) { stream in
             let task = Task {
@@ -81,8 +81,8 @@ nonisolated struct ComputerAPI: Sendable {
                         } else if let name = event, line.hasPrefix("data: ") {
                             event = nil
                             guard name != "ping", name != "stream" else { continue }
-                            let id = name == "conversation" ? try JSONDecoder().decode(Conversation.self, from: Data(line.dropFirst(6).utf8)).id : nil
-                            stream.yield(Event(name: name, conversationID: id))
+                            let chat = ["conversation", "commands"].contains(name) ? try JSONDecoder().decode(Conversation.self, from: Data(line.dropFirst(6).utf8)) : nil
+                            stream.yield(Event(name: name, conversationID: chat?.id ?? chat?.conversationId))
                         }
                     }
                     stream.finish()
@@ -242,6 +242,53 @@ nonisolated struct ComputerAPI: Sendable {
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
             output.finish(throwing: error)
         }
+    }
+
+    private func reading(_ path: String, contentEpoch: Int) throws -> URLRequest {
+        var request = try authorized("GET", path)
+        request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
+        request.setValue("page", forHTTPHeaderField: "X-OpenOx-View")
+        return request
+    }
+
+    /// An HTML file with the policy that the Host has it run under.
+    func framePage(_ path: String, contentEpoch: Int) async throws -> (page: Data, policy: String?) {
+        let connection = session(timeout: 30, resource: 120)
+        defer { connection.finishTasksAndInvalidate() }
+        let (page, response) = try await connection.data(for: reading(path, contentEpoch: contentEpoch))
+        let answer = response as? HTTPURLResponse
+        guard answer?.statusCode == 200 else { throw Failure(status: answer?.statusCode ?? 0, code: nil, message: "No page", reach: nil) }
+        return (page, answer?.value(forHTTPHeaderField: "Content-Security-Policy"))
+    }
+
+    func part(_ path: String, from start: Int64, count: Int, contentEpoch: Int) async throws -> (data: Data, total: Int64, type: String?) {
+        var request = try reading(path, contentEpoch: contentEpoch)
+        request.setValue("bytes=\(start)-\(start + Int64(count) - 1)", forHTTPHeaderField: "Range")
+        let connection = session(timeout: 30, resource: 120)
+        defer { connection.finishTasksAndInvalidate() }
+        let (data, response) = try await connection.data(for: request)
+        guard let answer = response as? HTTPURLResponse, [200, 206].contains(answer.statusCode) else {
+            throw Failure(status: (response as? HTTPURLResponse)?.statusCode ?? 0, code: nil, message: "No part", reach: nil)
+        }
+        if answer.statusCode == 200 {
+            guard start < data.count else { throw URLError(.badServerResponse) }
+            return (data[Int(start)..<min(data.count, Int(start) + count)], Int64(data.count), answer.mimeType)
+        }
+        guard let whole = answer.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last.flatMap({ Int64($0) }) else { throw URLError(.badServerResponse) }
+        return (data, whole, answer.mimeType)
+    }
+
+    func download(_ path: String, contentEpoch: Int) async throws -> URL {
+        let connection = session(timeout: 30, resource: 86_400)
+        defer { connection.finishTasksAndInvalidate() }
+        let (file, response) = try await connection.download(for: reading(path, contentEpoch: contentEpoch))
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            let answer = (try? JSONSerialization.jsonObject(with: Data(contentsOf: file))) as? [String: Any]
+            try? FileManager.default.removeItem(at: file)
+            throw Failure(status: status, code: answer?["code"] as? String, message: answer?["error"] as? String ?? "HTTP \(status)", reach: nil)
+        }
+        return file
     }
 
     func cardImage(_ url: URL, contentEpoch: Int) async throws -> Data {
