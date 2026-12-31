@@ -9,6 +9,21 @@ import { fixture, focused, shot } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 
+test("NWO-11 the desktop rail cannot clip a Feed post's icon at the layout breakpoint", () => fixture(async f => {
+  const { post } = await discoveryConversation(f);
+  const page = await f.open(f.mac, 900, { hash: "#/feed" });
+  const mark = page.getByTestId(`feed-post-${post}`).locator(".feed-post-icon");
+  await mark.waitFor();
+  for (const width of [900, 899, 1200]) {
+    await page.setViewportSize({ width, height: 700 });
+    const visible = await mark.evaluate(icon => {
+      const page = icon.closest(".muse-discovery-page")!.getBoundingClientRect(), box = icon.getBoundingClientRect();
+      return box.width > 0 && box.left >= page.left && box.right <= page.right;
+    });
+    expect({ width, visible }).toEqual({ width, visible: true });
+  }
+}, { ...discoverySettings, OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" }), 45_000);
+
 test("NXW-81/84: browser discussions use the actual chat results and stay unsent", () => fixture(async f => {
   const { model, post, other } = await discoveryConversation(f);
   const requests = model.requests.length;
